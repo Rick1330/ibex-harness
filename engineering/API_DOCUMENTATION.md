@@ -14,7 +14,7 @@
 | D1 context and Overview reads | **Mounted; local contract and RLS integration-tested** | `GET /v1/operator/context` and `GET /v1/operator/overview` are documented below and included in the OpenAPI snapshot. This does not certify the full staged operator topology or milestone. |
 | Platform-health and operator-events D1 composition | **Mounted-but-provisional** | Health/SSE path and rendering checks exist locally; hosted health freshness, SSE buffering/reconnect/drain, and operator-origin evidence remain release gates. |
 | D2 metadata trace list/detail | **Mounted-but-provisional** | `GET /v1/operator/traces` and `GET /v1/operator/traces/{trace_id}` are read-only, tenant-scoped, no-store metadata routes. Full provenance panels, content, score explanations, replay, and actions remain planned and unaccepted. |
-| Operator agent summary/detail and lifecycle | **Mounted; local contract and RLS integration-tested; mutations unit-tested** | `GET /v1/operator/agents` and `GET /v1/operator/agents/{agent_id}` are read-only, tenant-scoped projections of the management agent record; `POST /v1/operator/agents/{agent_id}/activate`, `/pause`, and `/archive` apply lifecycle mutations under an owner/admin operator session with `ORG_SETTINGS_WRITE`, CSRF, and optional `Idempotency-Key`. All responses exclude `org_id`, `config`, and `metadata`. |
+| Operator agent summary/detail and lifecycle | **Mounted; local contract and RLS integration-tested; mutations unit-tested** | `GET /v1/operator/agents` and `GET /v1/operator/agents/{agent_id}` are read-only, tenant-scoped projections of the management agent record; `POST /v1/operator/agents/{agent_id}/activate`, `/pause`, and `/archive` apply lifecycle mutations under an owner/admin operator session with `ORG_SETTINGS_WRITE`, CSRF, a per-action `X-IBEX-Step-Up` proof, and optional `Idempotency-Key`. All responses exclude `org_id`, `config`, and `metadata`. |
 | Memory service create/search/forget routes | **Mounted but provisional for GAP-007 lifecycle** | Runtime route and local tests exist; migration, PostgreSQL/RLS integration evidence, review, and contract acceptance remain open. See provisional forget endpoint below. |
 | Directive mutation/CRUD, session mutation/CRUD, analytics, incidents, actions, billing UI writes | **Specified-not-implemented unless an implementation record says otherwise** | The reference sections below are schemas/design guidance, not route evidence. The mounted directive routes are metadata-only reads listed below; `GET /v1/operator/sessions` and `GET /v1/operator/sessions/{session_id}` are mounted metadata reads, not session management. |
 | Provider, webhook, export, deletion, replay, and advanced governance surfaces | **Deferred or separately gated** | Require explicit owner, permission, audit, redaction, and rollback evidence. |
@@ -485,14 +485,14 @@ Both routes require an AuthService-backed operator session outside development, 
 
 ### POST /v1/operator/agents/{agent_id}/activate, /pause, /archive
 
-These operator-session lifecycle mutations apply the same CAS transitions as the management routes and return the `OperatorAgent` projection (never `org_id`, `config`, or `metadata`). Each requires a verified operator session whose subject is an owner/admin in `ibex_core.users` for the session organization, carries `ORG_SETTINGS_WRITE`, enforces the CSRF double-submit and origin policy, and accepts an optional `Idempotency-Key`. A replay returns the stored `OperatorAgent` response without re-running the transition; archive revokes agent tokens and publishes revocation after commit. Missing or cross-tenant agents return `NOT_FOUND` (HTTP 404).
+These operator-session lifecycle mutations apply the same CAS transitions as the management routes and return the `OperatorAgent` projection (never `org_id`, `config`, or `metadata`). Each requires a verified operator session whose subject is an owner/admin in `ibex_core.users` for the session organization, carries `ORG_SETTINGS_WRITE`, enforces the CSRF double-submit and origin policy, and accepts an optional `Idempotency-Key`. Each also requires a per-action `X-IBEX-Step-Up` proof bound to the operator subject, organization, session, action, and `ORG_SETTINGS_WRITE`: `operator.agent.activate`, `operator.agent.pause`, or `operator.agent.archive` (beta breaking change; mint it with `POST /v1/auth/step-up/session`). A missing, expired, replayed, wrong-action, or wrong-session proof returns `403 INSUFFICIENT_PERMISSIONS` with `Step-up authentication required` before any idempotency claim, mutation, or audit write; Auth unavailability returns `503 SERVICE_DEGRADED`. A replay returns the stored `OperatorAgent` response without re-running the transition; archive revokes agent tokens and publishes revocation after commit. Missing or cross-tenant agents return `NOT_FOUND` (HTTP 404).
 
 ### Mounted operator route inventory
 
 The routes below are mounted in `services/api` and appear in `services/api/scripts/route_inventory.json`; each row's
 contract ID is the registry value, not a name chosen here. Every operator route requires the operator access cookie and
 is non-cacheable; `GET` reads require `OPERATOR_METADATA_READ`, and the agent lifecycle `POST` mutations require an
-owner/admin role plus `ORG_SETTINGS_WRITE` and CSRF; every route derives the organization from verified session claims. Request and response models are maintained in `services/api/openapi.snapshot.json` and feed the generated Console client, types, and runtime Zod schemas; the provisional operator session endpoints are typed in `services/api/app/schemas/operator_session.py`.
+owner/admin role plus `ORG_SETTINGS_WRITE`, CSRF, and a per-action `X-IBEX-Step-Up` proof; every route derives the organization from verified session claims. Request and response models are maintained in `services/api/openapi.snapshot.json` and feed the generated Console client, types, and runtime Zod schemas; the provisional operator session endpoints are typed in `services/api/app/schemas/operator_session.py`.
 
 | Method | Path | Contract ID | Router |
 | --- | --- | --- | --- |
@@ -570,6 +570,7 @@ its router enforces; the tenant is `{org_id}` or derived from the token.
 | `DELETE` | `/v1/tokens/{token_id}` | `management.tokens.delete.v1` | `tokens.py` |
 | `GET` | `/v1/tenant/ping` | `management.tenant.ping.v1` | `tenant.py` |
 | `POST` | `/v1/auth/step-up` | `management.auth.step-up.v1` | `step_up.py` |
+| `POST` | `/v1/auth/step-up/session` | `management.auth-step-up-session.create.v1` | `step_up.py` |
 
 **Management list compatibility and pagination.** `GET /v1/organizations/{org_id}/capture-policies` and
 `GET /v1/organizations/{org_id}/legal-holds` remain compatible array responses. Paginated clients should use the
@@ -595,14 +596,14 @@ did not have.
 
 | Field | Meaning |
 | --- | --- |
-| `action` | The mutation the proof is for. Closed set; an unknown value is `400 INVALID_REQUEST`. |
+| `action` | The mutation the proof is for. Closed set containing only `org.delete`; any other value (including the session-only `operator.agent.*` actions) is `400 INVALID_REQUEST`. |
 | `code` | The current TOTP code. An invalid code is `401 INVALID_TOKEN`; the attempt gate is `429 RATE_LIMITED`; an Auth outage is `503 SERVICE_DEGRADED`, so a correct code typed during a blip is not reported as wrong. |
 | `token` (response) | The proof to send as `X-IBEX-Step-Up`. Single-use and short-lived. |
 | `expires_at` (response) | When the proof stops being accepted, when Auth reports it. |
 
 The bearer must be **user-scoped**. A token with no user id (a userless PAT) is refused with
-`403 INSUFFICIENT_PERMISSIONS` and `User-scoped token required` before Auth is called: the only registered action is
-owner-role gated, and AuthService issues no proof for a caller with no user. Scripted teardown uses a user-scoped PAT
+`403 INSUFFICIENT_PERMISSIONS` and `User-scoped token required` before Auth is called: the sole action this bearer route
+accepts is owner-role gated, and AuthService issues no proof for a caller with no user. Scripted teardown uses a user-scoped PAT
 plus TOTP, not a userless PAT.
 
 `DELETE /v1/organizations/{org_id}` requires this proof in addition to the bearer: an owner bearer without it is
@@ -611,6 +612,52 @@ another subject, another session, or another action is refused with the same `40
 refusal is not an oracle. The route is owner-role gated, so its bearer is user-scoped for the same reason issuance
 is. `POST /v1/operator/session/login` and the operator cookie surface are unaffected: the bearer stays the only
 credential this route accepts.
+
+### POST /v1/auth/step-up/session
+
+**Mint a session-bound step-up proof**
+
+Issues a short-lived, action-bound `X-IBEX-Step-Up` proof for a verified operator session. Unlike the bearer/PAT
+route above, this route accepts the operator access cookie (never a PAT), requires an active `owner` or `admin` role in
+`ibex_core.users` for the session organization, and requires `ORG_SETTINGS_WRITE`; it also enforces the CSRF
+double-submit and origin policy for the cookie-bearing POST and returns `Cache-Control: no-store`.
+
+The request body carries only `action` and `code`. The organization, subject, session, and raw access token the proof
+binds to are read from the verified operator session and its cookie, never from the body. The closed action registry is
+`operator.agent.activate`, `operator.agent.pause`, and `operator.agent.archive`; `org.delete` is accepted only on the
+bearer route, and any other action is `400 INVALID_REQUEST`.
+
+The API calls AuthService `CreateSessionStepUpToken` with the `auth_lifecycle` service credential (per-organization
+when configured) plus `x-ibex-expected-org: <session org>`. AuthService validates the access session, asserts the
+organization matches, and verifies TOTP (enrollment and attempt gate). The raw access token and TOTP code are never
+logged. Session step-up issuance requires a non-development AuthService session: the API's development HMAC sessions
+cannot be validated by AuthService (which verifies RS256 only), so in development the route fails closed with
+`503 SERVICE_DEGRADED` (`session step-up issuance requires a non-development AuthService session`) before calling
+AuthService. Local development proof tests mint HMAC step-up proofs directly.
+
+| Field | Meaning |
+| --- | --- |
+| `action` | The mutation the proof is for. Closed set; an unknown value is `400 INVALID_REQUEST`. |
+| `code` | The current TOTP code. An invalid code, or TOTP not configured or not enrolled, is `403 PERMISSION_ELEVATION_DENIED` with `invalid step-up code`; the attempt gate is `429 RATE_LIMITED`; a missing session JWT issuer or lifecycle (service misconfiguration) or an Auth outage is `503 SERVICE_DEGRADED`. |
+| `token` (response) | The proof to send as `X-IBEX-Step-Up`. Bound to the operator session and action; single-use in staging and production. |
+| `expires_at` (response) | When the proof stops being accepted, when Auth reports it. |
+
+Missing or invalid session cookies return `401 INVALID_TOKEN`; a non-admin role or missing `ORG_SETTINGS_WRITE`
+returns `403 INSUFFICIENT_PERMISSIONS`. A proof minted for another organization, subject, session, or action is
+refused by the consuming mutation with `403 INSUFFICIENT_PERMISSIONS` (`Step-up authentication required`), so the
+refusal is not an oracle.
+
+| Failure | Result |
+| --- | --- |
+| Missing/invalid session cookie | `401 INVALID_TOKEN` |
+| Not owner/admin or missing `ORG_SETTINGS_WRITE` | `403 INSUFFICIENT_PERMISSIONS` |
+| Unknown action | `400 INVALID_REQUEST` |
+| Invalid code, or TOTP not configured/not enrolled | `403 PERMISSION_ELEVATION_DENIED` (`invalid step-up code`) |
+| TOTP attempt limit | `429 RATE_LIMITED` |
+| Development HMAC session; session JWT issuer/lifecycle misconfigured; Auth unavailable | `503 SERVICE_DEGRADED` |
+
+The operator agent lifecycle mutations above now require this proof (`operator.agent.*`); this is a beta breaking
+change for existing callers of those routes.
 
 ---
 

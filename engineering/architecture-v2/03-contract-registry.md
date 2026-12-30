@@ -97,6 +97,7 @@ Every route mounted by `services/api` has exactly one row in [`contracts/rest-ro
 | `management.agents.archive.v1` | `POST /v1/agents/{agent_id}/archive` | stable |
 | `management.agents.pause.v1` | `POST /v1/agents/{agent_id}/pause` | stable |
 | `management.auth.step-up.v1` | `POST /v1/auth/step-up` | stable |
+| `management.auth-step-up-session.create.v1` | `POST /v1/auth/step-up/session` | beta |
 | `operator.agents.activate.v1` | `POST /v1/operator/agents/{agent_id}/activate` | beta |
 | `operator.agents.archive.v1` | `POST /v1/operator/agents/{agent_id}/archive` | beta |
 | `operator.agents.pause.v1` | `POST /v1/operator/agents/{agent_id}/pause` | beta |

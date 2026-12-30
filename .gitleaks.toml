@@ -59,6 +59,13 @@ regexes = [
   # different value and is still reported. This is a value, not a path: a real
   # credential written into that file later is still reported.
   '''^sk-live-abc123$''',
+  # services/console/e2e/real-stack-totp.test.mjs (PR #1682 branch) uses the
+  # published RFC 6238 Appendix B SHA-1 test secret ("12345678901234567890" in
+  # base32) to verify TOTP vectors. gitleaks' generic-api-key heuristic reads
+  # the const assignment as a credential; the value is a public RFC test
+  # vector, not a credential. Anchored to the whole extracted value so a longer
+  # secret containing this text is still reported.
+  '''^GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ$''',
   # C5b upgrade/rollback evidence records immutable container image IDs (64-hex
   # image digests) keyed by service name. Commit 4d21158d used JSON keys `auth`
   # and `api`, so gitleaks' generic-api-key rule read the service key as a
