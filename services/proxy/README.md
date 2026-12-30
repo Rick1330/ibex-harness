@@ -174,8 +174,9 @@ proxy-side property of the verified auth claims.
   (`Evidence is temporarily unavailable`), without the provider completion body.
 - Streaming (`stream=true`) is rejected with `400 VALIDATION_ERROR` (field `stream`, code
   `UNSUPPORTED`) before session resolve, idempotency, or provider work.
-- The provider has already served and been billed on a `503`: the budget hold is settled (never
-  released), and the deterministic `503` is committed under `Idempotency-Key`. A same-key retry
+- If evidence persistence fails after the provider responds, the provider has already served and been
+  billed on a `503`: the budget hold is settled (never released), and the deterministic `503` is
+  committed under `Idempotency-Key`. A same-key retry
   replays that `503` instead of calling the provider again; use a new key to retry. Requests without
   an `Idempotency-Key` are not deduped.
 - Pre-provider session/fence preflight fails closed before budget admission or the provider call,

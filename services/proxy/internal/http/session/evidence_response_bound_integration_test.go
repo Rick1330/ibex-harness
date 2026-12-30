@@ -5,10 +5,12 @@ package session
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/Rick1330/ibex-harness/packages/evidenceoutbox"
+	"github.com/Rick1330/ibex-harness/packages/provider"
 	pkgsession "github.com/Rick1330/ibex-harness/packages/session"
 	httptrace "github.com/Rick1330/ibex-harness/services/proxy/internal/http/trace"
 	"github.com/google/uuid"
@@ -120,6 +122,7 @@ func persistResponseBoundEvidenceE2E(req responseBoundPersistRequestE2E) Evidenc
 
 func countResponseBoundEvidenceRowsE2E(q responseBoundDBQuery) (runs int, outbox int) {
 	q.t.Helper()
+	// nosemgrep: go_sql_rule-concat-sqli -- test-only static SQL over parameterized org_id/request_id values; no untrusted input.
 	if err := q.db.QueryRowContext(q.ctx, `
 SELECT count(*) FROM ibex_core.evidence_runs WHERE org_id = $1 AND request_id = $2`,
 		q.orgID, q.requestID).Scan(&runs); err != nil {
@@ -217,6 +220,95 @@ func TestIntegration_ResponseBoundEvidencePersistsAndReplays(t *testing.T) {
 	replay := persistResponseBoundEvidenceE2E(req)
 	assertReplayMatchesFirstE2E(t, replay, first)
 	assertResponseBoundRowCountE2E(q, 1, 1, "after replay")
+}
+
+func mismatchedResponseBoundInputE2E(
+	snap httptrace.AssembleInput, meta SnapshotMeta, extras EvidenceExtras,
+) (httptrace.AssembleInput, SnapshotMeta, EvidenceExtras) {
+	snap.TraceID = newE2ETraceID()
+	snap.Model = "gpt-4o-mini"
+	snap.Usage = &provider.Usage{InputTokens: 7, OutputTokens: 3, TotalTokens: 10}
+	meta.TraceID = snap.TraceID
+	return snap, meta, extras
+}
+
+func TestIntegration_ResponseBoundEvidenceRejectsReplayMismatch(t *testing.T) {
+	fx := newResponseBoundEvidencePGFixtureE2E(t)
+	tenant := fx.seedTenant(t)
+	ctx := context.Background()
+	preflightActiveSessionE2E(t, ctx, fx, tenant)
+	reqID := "req-e2e-response-bound-mismatch-" + uuid.NewString()
+
+	snap, meta, extras := responseBoundEvidenceInputE2E(
+		tenant.orgID, tenant.agentID, tenant.sessionID, reqID,
+	)
+	first := persistResponseBoundEvidenceE2E(responseBoundPersistRequestE2E{
+		ctx: ctx, fx: fx, snap: snap, meta: meta, extras: extras,
+	})
+	assertFirstPersistDurableE2E(t, first)
+	q := responseBoundDBQuery{t: t, ctx: ctx, db: fx.admin, orgID: tenant.orgID, requestID: reqID}
+	assertResponseBoundRowCountE2E(q, 1, 1, "after first persist")
+
+	badSnap, badMeta, badExtras := mismatchedResponseBoundInputE2E(snap, meta, extras)
+	mismatch := persistResponseBoundEvidenceE2E(responseBoundPersistRequestE2E{
+		ctx: ctx, fx: fx, snap: badSnap, meta: badMeta, extras: badExtras,
+	})
+	assertDeniedPersistOutcome(t, mismatch)
+	assertResponseBoundRowCountE2E(q, 1, 1, "after mismatched replay")
+
+	otherReqID := "req-e2e-response-bound-other-" + uuid.NewString()
+	otherSnap, otherMeta, otherExtras := responseBoundEvidenceInputE2E(
+		tenant.orgID, tenant.agentID, tenant.sessionID, otherReqID,
+	)
+	second := persistResponseBoundEvidenceE2E(responseBoundPersistRequestE2E{
+		ctx: ctx, fx: fx, snap: otherSnap, meta: otherMeta, extras: otherExtras,
+	})
+	assertFirstPersistDurableE2E(t, second)
+	otherQ := responseBoundDBQuery{t: t, ctx: ctx, db: fx.admin, orgID: tenant.orgID, requestID: otherReqID}
+	assertResponseBoundRowCountE2E(otherQ, 1, 1, "after distinct request")
+	assertResponseBoundPersistedRowIDsE2E(otherQ, second.Result)
+}
+
+// sameTraceMismatchedInputE2E keeps the request UUID, trace and session
+// identity intact while changing the replay-bound model and token usage. The
+// outbox must reject it as a replay mismatch, and reconciliation must not turn
+// that mismatch into a successful replay of the original run.
+func sameTraceMismatchedInputE2E(
+	snap httptrace.AssembleInput, meta SnapshotMeta, extras EvidenceExtras,
+) (httptrace.AssembleInput, SnapshotMeta, EvidenceExtras) {
+	snap.Model = "gpt-4o-mini"
+	snap.Usage = &provider.Usage{InputTokens: 7, OutputTokens: 3, TotalTokens: 10}
+	return snap, meta, extras
+}
+
+func TestIntegration_ResponseBoundEvidenceRejectsMismatchedReplayWithSameTrace(t *testing.T) {
+	fx := newResponseBoundEvidencePGFixtureE2E(t)
+	tenant := fx.seedTenant(t)
+	ctx := context.Background()
+	preflightActiveSessionE2E(t, ctx, fx, tenant)
+	reqID := "req-e2e-response-bound-same-trace-" + uuid.NewString()
+
+	snap, meta, extras := responseBoundEvidenceInputE2E(
+		tenant.orgID, tenant.agentID, tenant.sessionID, reqID,
+	)
+	first := persistResponseBoundEvidenceE2E(responseBoundPersistRequestE2E{
+		ctx: ctx, fx: fx, snap: snap, meta: meta, extras: extras,
+	})
+	assertFirstPersistDurableE2E(t, first)
+	q := responseBoundDBQuery{t: t, ctx: ctx, db: fx.admin, orgID: tenant.orgID, requestID: reqID}
+	assertResponseBoundRowCountE2E(q, 1, 1, "after first persist")
+	assertResponseBoundPersistedRowIDsE2E(q, first.Result)
+
+	badSnap, badMeta, badExtras := sameTraceMismatchedInputE2E(snap, meta, extras)
+	mismatch := persistResponseBoundEvidenceE2E(responseBoundPersistRequestE2E{
+		ctx: ctx, fx: fx, snap: badSnap, meta: badMeta, extras: badExtras,
+	})
+	assertDeniedPersistOutcome(t, mismatch)
+	if !errors.Is(mismatch.Err, evidenceoutbox.ErrReplayMismatch) {
+		t.Fatalf("mismatch err=%v want ErrReplayMismatch", mismatch.Err)
+	}
+	assertResponseBoundRowCountE2E(q, 1, 1, "after same-trace mismatched replay")
+	assertResponseBoundPersistedRowIDsE2E(q, first.Result)
 }
 
 func assertResponseBoundPersistedRowIDsE2E(q responseBoundDBQuery, result evidenceoutbox.PersistResult) {

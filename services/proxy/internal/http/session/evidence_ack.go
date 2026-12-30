@@ -49,6 +49,15 @@ func PersistEvidenceForProfile(ctx context.Context, p EvidencePersister, in evid
 		err = errors.New("evidence commit outcome is unknown")
 	}
 	out.Err = err
+	if errors.Is(err, evidenceoutbox.ErrReplayMismatch) {
+		// A replay mismatch means durable evidence already exists for this
+		// org/request/trace with a different binding (model, tokens, session,
+		// etc). Reconciliation matches only the identity subset and could
+		// otherwise report the stale run as a successful replay, so fail
+		// closed without reconciling.
+		out.Status = EvidenceAckUnavailable
+		return out
+	}
 	req := reconcileRequest{persister: p, input: in, profile: profile, outcome: out}
 	if reconciled, ok := reconcileBounded(ctx, req); ok {
 		return reconciled

@@ -2,11 +2,13 @@ package http
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/Rick1330/ibex-harness/packages/idempotency"
+	"github.com/Rick1330/ibex-harness/services/proxy/internal/validation"
 	"github.com/google/uuid"
 )
 
@@ -98,6 +100,52 @@ func TestUnit_FinishIdempotencyCommitted_LedgerFinalizesDeterministic503(t *test
 	}
 }
 
+func TestUnit_FinishIdempotencyCommitted_LedgerFinalizeFailureKeepsClaimBlocked(t *testing.T) {
+	t.Parallel()
+	ledger := &bridgeLedger{finalizeErr: errors.New("ledger down")}
+	h := chatCompletionHandler{terminationLedger: ledger}
+	claimToken := idempotency.ClaimToken{ID: uuid.New(), Key: "k"}
+	claim := &idempotencyClaim{
+		OrgID: uuid.New(), Key: "k", FP: "fp", RequestID: "req-1", Ledger: &claimToken,
+		Heartbeat: idempotency.StartHeartbeat(context.Background(), idempotency.HeartbeatOptions{
+			Ledger: ledger, Claim: claimToken, Interval: time.Hour,
+		}),
+	}
+	t.Cleanup(func() { stopClaimHeartbeat(claim) })
+	h.finishIdempotencyCommitted(claim, http.StatusServiceUnavailable, []byte(`{"error":"unavailable"}`))
+	if ledger.finalized != 1 {
+		t.Fatalf("finalized=%d want 1", ledger.finalized)
+	}
+	if ledger.released != 0 {
+		t.Fatalf("released=%d want 0 on finalize failure", ledger.released)
+	}
+	if claim.Heartbeat == nil {
+		t.Fatal("heartbeat stopped; pending claim would expire and allow re-billing")
+	}
+}
+
+func TestUnit_FinishIdempotencyCommitted_OversizeBodyKeepsClaimBlocked(t *testing.T) {
+	t.Parallel()
+	ledger := &bridgeLedger{}
+	h := chatCompletionHandler{terminationLedger: ledger}
+	claimToken := idempotency.ClaimToken{ID: uuid.New(), Key: "k"}
+	claim := &idempotencyClaim{
+		OrgID: uuid.New(), Key: "k", FP: "fp", RequestID: "req-1", Ledger: &claimToken,
+		Heartbeat: idempotency.StartHeartbeat(context.Background(), idempotency.HeartbeatOptions{
+			Ledger: ledger, Claim: claimToken, Interval: time.Hour,
+		}),
+	}
+	t.Cleanup(func() { stopClaimHeartbeat(claim) })
+	body := make([]byte, validation.MaxProviderResponseBytes+1)
+	h.finishIdempotencyCommitted(claim, http.StatusServiceUnavailable, body)
+	if ledger.finalized != 0 || ledger.released != 0 {
+		t.Fatalf("finalized=%d released=%d want 0/0", ledger.finalized, ledger.released)
+	}
+	if claim.Heartbeat == nil {
+		t.Fatal("heartbeat stopped; oversize committed response must leave claim blocked")
+	}
+}
+
 func TestUnit_FinishIdempotencyCommitted_StoreCommitsDeterministic503(t *testing.T) {
 	t.Parallel()
 	store := &bridgeStore{}
@@ -137,6 +185,39 @@ func TestUnit_FinishIdempotencyCommitted_CommitFailureDoesNotRelease(t *testing.
 	}
 	if store.released != 0 {
 		t.Fatalf("released=%d want 0 on commit failure", store.released)
+	}
+}
+
+func TestUnit_FinishIdempotencyCertifiedWrappersMarkCommittedBodies(t *testing.T) {
+	t.Parallel()
+	store := &bridgeStore{}
+	h := chatCompletionHandler{idempotencyStore: store}
+	claim := &idempotencyClaim{OrgID: uuid.New(), Key: "k", FP: "fp"}
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   []byte
+		finish func(*idempotencyClaim, int, []byte)
+	}{
+		{
+			name: "durable 200", status: http.StatusOK, body: []byte(`{"ok":true}`),
+			finish: h.finishIdempotencyCertified,
+		},
+		{
+			name: "committed 503", status: http.StatusServiceUnavailable, body: []byte(`{"error":"unavailable"}`),
+			finish: h.finishIdempotencyCertifiedCommitted,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.finish(claim, tc.status, tc.body)
+			stripped, certified := stripEvidenceCertified(store.lastRecord.Body)
+			if !certified {
+				t.Fatalf("stored body missing certified marker: %q", store.lastRecord.Body)
+			}
+			if string(stripped) != string(tc.body) {
+				t.Fatalf("stripped body=%q want %q", stripped, tc.body)
+			}
+		})
 	}
 }
 
