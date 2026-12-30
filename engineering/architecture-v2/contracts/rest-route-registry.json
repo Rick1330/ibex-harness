@@ -514,6 +514,14 @@
       "evidence": "services/api/app/routers/step_up.py"
     },
     {
+      "key": "POST /v1/auth/step-up/session",
+      "contract_id": "management.auth-step-up-session.create.v1",
+      "owner": "api",
+      "stability": "beta",
+      "status": "shipped",
+      "evidence": "services/api/app/routers/step_up.py"
+    },
+    {
       "key": "POST /v1/operator/agents/{agent_id}/activate",
       "contract_id": "operator.agents.activate.v1",
       "owner": "api",

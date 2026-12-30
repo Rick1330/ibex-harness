@@ -18,6 +18,17 @@ class StepUpRequest(BaseModel):
     code: str = Field(min_length=6, max_length=64)
 
 
+class StepUpSessionRequest(BaseModel):
+    """What a verified operator session asks to elevate to, and its TOTP code.
+
+    The organization, subject, session, and raw access token the proof binds to
+    come from the verified session and its cookie, never from the body.
+    """
+
+    action: str = Field(min_length=1, max_length=128)
+    code: str = Field(min_length=6, max_length=64)
+
+
 class StepUpResponse(BaseModel):
     token: str
     expires_at: datetime | None = None
