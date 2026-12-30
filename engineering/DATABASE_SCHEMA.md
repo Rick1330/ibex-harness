@@ -1884,9 +1884,9 @@ This section records the tables that exist in [`infra/migrations/postgres/`](../
 
 **Purpose.** TOTP secrets for operator step-up, envelope-encrypted with the same scheme as provider credentials.
 
-**Key columns.** `org_id`, `user_id`, `ciphertext`, `wrapped_dek`, `encryption_key_id`, `confirmed_at`, `created_at`, `updated_at`; primary key `(org_id, user_id)`.
+**Key columns.** `org_id`, `user_id`, `ciphertext`, `wrapped_dek`, `encryption_key_id`, `confirmed_at`, `last_used_step` (BIGINT, added `000094`), `created_at`, `updated_at`; primary key `(org_id, user_id)`.
 
-**Tenancy.** RLS enabled and forced; org GUC or the service-account GUC. The composite primary key makes the user's secret tenant-scoped rather than user-global.
+**Tenancy.** RLS enabled and forced; org GUC or the service-account GUC. The composite primary key makes the user's secret tenant-scoped rather than user-global. `last_used_step` records the last accepted TOTP time step; step-up consumption advances it atomically with a conditional `UPDATE` (`last_used_step IS NULL OR last_used_step < $step`), so a replayed code or an older step is refused and concurrent verifications for the same step yield one winner. Re-enrollment resets it to `NULL`.
 
 ##### `ibex_core.operator_action_ledger` (migration `000035`)
 
