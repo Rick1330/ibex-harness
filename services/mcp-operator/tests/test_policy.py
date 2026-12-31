@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -11,6 +12,9 @@ from authclient.policy_snapshot import (
     PolicySnapshotDeniedError,
     PolicySnapshotUnavailableError,
 )
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from mcp_gateway import (
     BitmapPolicyEvaluator,
     GatewayPrincipal,
@@ -26,9 +30,11 @@ from app.policy import (
     build_policy_evaluator,
 )
 from app.policy_snapshot import (
+    PolicyKeySet,
     PolicySnapshotVerifier,
     PolicySnapshotVerifierConfig,
     parse_policy_key_set_json,
+    parse_public_key_pem,
 )
 from app.principal import get_principal
 from app.tools import build_registry
@@ -89,6 +95,83 @@ def _evaluator(
         fetcher=fetcher,
         max_cache_entries=max_cache_entries,
     )
+
+
+def test_policy_keys_reject_weak_rsa_key() -> None:
+    # Throwaway 1024-bit fixture: asserts the verifier-side RSA floor.
+    weak_key = rsa.generate_private_key(
+        public_exponent=65537,
+        key_size=1024,  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- throwaway 1024-bit fixture asserting the verifier floor; never used for signing
+    )
+    weak_public = weak_key.public_key()
+    weak_pem = weak_public.public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
+    with pytest.raises(ValueError, match="too weak"):
+        parse_public_key_pem(weak_pem)
+    weak_cert = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([]))
+        .issuer_name(x509.Name([]))
+        .public_key(weak_public)
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(datetime(2026, 1, 1, tzinfo=UTC))
+        .not_valid_after(datetime(2027, 1, 1, tzinfo=UTC))
+        .sign(weak_key, hashes.SHA256())
+    )
+    weak_cert_pem = weak_cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+    with pytest.raises(ValueError, match="too weak"):
+        parse_public_key_pem(weak_cert_pem)
+    with pytest.raises(ValueError, match="is invalid"):
+        parse_policy_key_set_json(json.dumps({"v1": weak_pem}))
+    with pytest.raises(ValueError, match="is invalid"):
+        parse_policy_key_set_json(json.dumps({"v1": weak_cert_pem}))
+    with pytest.raises(ValueError, match="too weak"):
+        PolicyKeySet({"v1": weak_public})
+    ec_public = ec.generate_private_key(ec.SECP384R1()).public_key()
+    with pytest.raises(TypeError, match="not an RSA public key"):
+        PolicyKeySet({"v1": ec_public})  # type: ignore[dict-item]
+
+
+def test_parse_public_key_pem_rejects_non_rsa() -> None:
+    ec_key = ec.generate_private_key(ec.SECP384R1())
+    ec_pem = ec_key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
+    with pytest.raises(TypeError, match="not RSA"):
+        parse_public_key_pem(ec_pem)
+
+
+def test_policy_key_error_messages_exclude_key_material() -> None:
+    # Throwaway 1024-bit fixture: asserts the verifier-side RSA floor.
+    weak_key = rsa.generate_private_key(
+        public_exponent=65537,
+        key_size=1024,  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- throwaway 1024-bit fixture asserting the verifier floor; never used for signing
+    )
+    weak_pem = weak_key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
+    ec_key = ec.generate_private_key(ec.SECP384R1())
+    ec_pem = ec_key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
+
+    with pytest.raises(ValueError) as weak_exc:
+        parse_public_key_pem(weak_pem)
+    with pytest.raises(ValueError) as weak_json_exc:
+        parse_policy_key_set_json(json.dumps({"v1": weak_pem}))
+    with pytest.raises(TypeError) as non_rsa_exc:
+        parse_public_key_pem(ec_pem)
+
+    for exc, pem in (
+        (weak_exc.value, weak_pem),
+        (weak_json_exc.value, weak_pem),
+        (non_rsa_exc.value, ec_pem),
+    ):
+        message = str(exc)
+        assert "BEGIN" not in message
+        assert "END" not in message
+        assert pem.splitlines()[1] not in message
 
 
 async def test_policy_snapshot_allows_and_reports_linkage() -> None:
