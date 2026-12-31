@@ -15,10 +15,12 @@ import { describe, expect, it } from "vitest"
  * published numbers match that pairing to within 0.05, which is the evidence that
  * `surface` is the background they were measured against.
  *
- * Recompute note: the board 93 baseline numbers below were recomputed with this
- * same method for the warm paper/carbon palette (Console-demo parity PR 1) on
- * 2026-12-31. Accent is now monochrome ink, oxide is the annotation/selection
- * hue, and info is a distinct status hue; the floors themselves were not relaxed.
+ * Recompute note: the baseline numbers below were recomputed with this same
+ * method for the exact site Console-demo palette (Console-demo parity PR 7) on
+ * 2026-12-31: light is the cool-neutral `[data-theme="light"] .console` set with
+ * a pure-white surface, dark is the `.console` default with `rgb()` paper/panel
+ * values. Accent, selection and signal are monochrome ink per the demo (`--ice`
+ * = `--ix-accent`); the floors themselves were not relaxed.
  */
 
 const cssPath = path.resolve(import.meta.dirname, "../app/assets/css/main.css")
@@ -60,9 +62,26 @@ function resolveToken(tokens: Map<string, string>, name: string, depth = 0): str
 }
 
 function parseOklch(value: string): Oklch {
-  const match = /^oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)$/i.exec(value)
-  if (!match) throw new Error(`not an oklch colour: ${value}`)
-  return { l: Number(match[1]), c: Number(match[2]), h: Number(match[3]) }
+  const oklch = /^oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)$/i.exec(value)
+  if (oklch) return { l: Number(oklch[1]), c: Number(oklch[2]), h: Number(oklch[3]) }
+
+  // The dark demo block uses sRGB `rgb(r g b)` for paper/panel/lines. Convert
+  // to OKLCH so every measurement below keeps one code path.
+  const rgb = /^rgb\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)$/i.exec(value)
+  if (!rgb) throw new Error(`not an oklch or rgb colour: ${value}`)
+  const [rL, gL, bL] = toLinear([Number(rgb[1]) / 255, Number(rgb[2]) / 255, Number(rgb[3]) / 255])
+  const l = 0.4122214708 * rL + 0.5363325363 * gL + 0.0514459929 * bL
+  const m = 0.2119034982 * rL + 0.6806995451 * gL + 0.1073969566 * bL
+  const s = 0.0883024619 * rL + 0.2817188376 * gL + 0.6299787005 * bL
+  const lRoot = Math.cbrt(l)
+  const mRoot = Math.cbrt(m)
+  const sRoot = Math.cbrt(s)
+  const lightness = 0.2104542553 * lRoot + 0.793617785 * mRoot - 0.0040720468 * sRoot
+  const a = 1.9779984951 * lRoot - 2.428592205 * mRoot + 0.4505937099 * sRoot
+  const b = 0.0259040371 * lRoot + 0.7827717662 * mRoot - 0.808675766 * sRoot
+  let h = (Math.atan2(b, a) * 180) / Math.PI
+  if (h < 0) h += 360
+  return { l: lightness, c: Math.hypot(a, b), h }
 }
 
 function toLinearRgb({ l: lightness, c, h }: Oklch): [number, number, number] {
@@ -142,18 +161,18 @@ function contrastRatio(foreground: Oklch, background: Oklch): number {
 const lightTokens = parseTokens(extractBlock(":root"))
 const darkTokens = parseTokens(extractBlock(".dark"))
 
-/** Board 93, "Contrast, measured from the tokens": token on surface, dark / light. */
+/** Contrast measured from the exact demo tokens: token on surface, dark / light. */
 const published: Array<{ token: string; label: string; dark: number; light: number }> = [
-  { token: "--ix-fg-1", label: "Primary text", dark: 15.2, light: 17.2 },
-  { token: "--ix-fg-2", label: "Secondary text", dark: 9.1, light: 9.7 },
-  { token: "--ix-fg-3", label: "Tertiary text", dark: 5.5, light: 5.3 },
-  { token: "--ix-fg-off", label: "Disabled / off", dark: 3.4, light: 3.0 },
-  { token: "--ix-accent", label: "Accent", dark: 15.2, light: 17.2 },
-  { token: "--ix-memory", label: "Memory", dark: 7.6, light: 6.5 },
-  { token: "--ix-ok", label: "Success", dark: 8.9, light: 6.1 },
+  { token: "--ix-fg-1", label: "Primary text", dark: 15.1, light: 18.1 },
+  { token: "--ix-fg-2", label: "Secondary text", dark: 9.1, light: 10.8 },
+  { token: "--ix-fg-3", label: "Tertiary text", dark: 5.5, light: 5.5 },
+  { token: "--ix-fg-off", label: "Disabled / off", dark: 3.4, light: 3.1 },
+  { token: "--ix-accent", label: "Accent (ink)", dark: 15.1, light: 18.1 },
+  { token: "--ix-memory", label: "Memory", dark: 7.6, light: 6.0 },
+  { token: "--ix-ok", label: "Success", dark: 8.9, light: 6.2 },
   { token: "--ix-warn", label: "Warning", dark: 10.0, light: 5.4 },
-  { token: "--ix-crit", label: "Critical", dark: 5.9, light: 5.3 },
-  { token: "--ix-oxide", label: "Oxide annotation", dark: 8.2, light: 4.5 },
+  { token: "--ix-crit", label: "Critical", dark: 5.9, light: 5.4 },
+  { token: "--ix-oxide", label: "Ink selection / annotation", dark: 15.1, light: 18.1 },
 ]
 
 const TOLERANCE = 0.2
@@ -225,14 +244,14 @@ describe("v2 token contrast", () => {
     }
   })
 
-  it("keeps tertiary text readable on the oxide-selected and critical tints", () => {
-    // Selected table rows paint their secondary text on `--ix-oxide-tint`, and a
-    // critical status pill paints on `--ix-crit-tint`. Both are full-tint
-    // backgrounds (not the 7-10% diff mixes), so `--ix-fg-3` gets its own 4.5:1
-    // floor here; the light tints were lightened in PR 1 to meet it.
+  it("keeps tertiary text readable on the selected-row surface and critical ink on its tint", () => {
+    // Selected table rows paint their secondary text on `--ix-oxide-tint` (the
+    // raised selected-row surface in the demo palette), and a critical status
+    // pill paints `--ix-crit-ink` on `--ix-crit-tint`. Both are full-tint
+    // backgrounds (not the 9% diff mixes), so each pairing keeps a 4.5:1 floor.
     const pairs: Array<[string, string]> = [
       ["--ix-fg-3", "--ix-oxide-tint"],
-      ["--ix-fg-3", "--ix-crit-tint"],
+      ["--ix-crit-ink", "--ix-crit-tint"],
     ]
     for (const [theme, tokens] of [
       ["dark", darkTokens],
@@ -282,9 +301,10 @@ describe("v2 token contrast", () => {
     }
   })
 
-  it("keeps the warm paper/carbon base and the oxide annotation contract", () => {
-    // Base neutrals and the accent/signal pair are warm (never the old cool
-    // 255 graphite / 240 ice hues). Semantic status hues are checked separately.
+  it("keeps the demo palette base and the ink selection/signal contract", () => {
+    // The site Console demo's base is cool-neutral hue ~155, never the old 255
+    // graphite / 240 ice hues; light uses the `[data-theme="light"] .console`
+    // values and dark uses the `.console` defaults (rgb paper/panel/lines).
     const base = [
       "--ix-canvas",
       "--ix-nav",
@@ -314,13 +334,28 @@ describe("v2 token contrast", () => {
       expect(resolveToken(tokens, "--ix-accent"), `${theme}: accent must be ink`).toBe(
         resolveToken(tokens, "--ix-fg-1"),
       )
-      expect(resolveToken(tokens, "--ix-signal"), `${theme}: signal must be oxide`).toBe(
-        resolveToken(tokens, "--ix-oxide"),
+      // Demo selection/annotation is ink (`--ice` = `--ix-accent`), with the
+      // `raised` selected-row background.
+      expect(resolveToken(tokens, "--ix-signal"), `${theme}: signal must be ink`).toBe(
+        resolveToken(tokens, "--ix-accent"),
       )
-      expect(
-        resolveToken(tokens, "--ix-info"),
-        `${theme}: info must stay a distinct semantic status hue`,
-      ).not.toBe(resolveToken(tokens, "--ix-accent"))
+      expect(resolveToken(tokens, "--ix-oxide"), `${theme}: oxide must be ink`).toBe(
+        resolveToken(tokens, "--ix-accent"),
+      )
+      expect(resolveToken(tokens, "--ix-oxide-tint"), `${theme}: oxide tint must be raised`).toBe(
+        resolveToken(tokens, "--ix-raised"),
+      )
+      if (theme === "light") {
+        expect(
+          resolveToken(tokens, "--ix-info"),
+          `${theme}: info stays a distinct semantic status hue in light`,
+        ).not.toBe(resolveToken(tokens, "--ix-accent"))
+      } else {
+        expect(
+          resolveToken(tokens, "--ix-info"),
+          `${theme}: dark info aliases the ink accent per console.css`,
+        ).toBe(resolveToken(tokens, "--ix-accent"))
+      }
 
       for (const token of base) {
         const { h } = parseOklch(resolveToken(tokens, token))
@@ -330,11 +365,11 @@ describe("v2 token contrast", () => {
         ).toBe(false)
       }
 
-      // Annotation/selection contrast (non-text UI floor 3:1) on both the
-      // surface it marks and its own tint.
-      const oxide = parseOklch(resolveToken(tokens, "--ix-oxide"))
+      // Ink selection/annotation contrast (non-text UI floor 3:1) on both the
+      // surface it marks and the raised selected-row background.
+      const ink = parseOklch(resolveToken(tokens, "--ix-oxide"))
       for (const background of ["--ix-surface", "--ix-oxide-tint"]) {
-        const ratio = contrastRatio(oxide, parseOklch(resolveToken(tokens, background)))
+        const ratio = contrastRatio(ink, parseOklch(resolveToken(tokens, background)))
         expect(ratio, `${theme}: --ix-oxide on ${background}: ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(3)
       }
     }
@@ -357,18 +392,18 @@ describe("v2 token contrast", () => {
     }
   })
 
-  it("keeps the v2 density constants", () => {
+  it("keeps the shell geometry and density constants", () => {
     for (const [token, value] of [
-      ["--ix-sidebar-width", "15.5rem"],
-      ["--ix-top-bar-height", "3.25rem"],
-      ["--ix-footer-height", "2.25rem"],
+      ["--ix-sidebar-width", "12.5rem"],
+      ["--ix-top-bar-height", "3.5rem"],
       ["--ix-panel-header-height", "2.75rem"],
       ["--ix-query-bar-height", "2.5rem"],
       ["--ix-control-height", "2rem"],
       ["--ix-table-row-height", "2.25rem"],
       ["--ix-table-header-height", "2rem"],
       ["--ix-tab-height", "2.375rem"],
-      ["--ix-page-gutter", "1.75rem"],
+      ["--ix-page-gutter", "1.25rem"],
+      ["--ix-top-bar-gutter", "1.25rem"],
     ]) {
       expect(lightTokens.get(token), `${token} must be ${value}`).toBe(value)
     }

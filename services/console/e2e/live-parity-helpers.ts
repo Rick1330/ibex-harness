@@ -141,6 +141,6 @@ export async function waitForBrandMark(page: Page, mark: string): Promise<void> 
 
 
 export const THEMES = [
-  { name: "light", dark: false, canvas: "#f8f7f2", fg1: "#181b19", mark: "ibex-mark-light.png" },
+  { name: "light", dark: false, canvas: "#f8fbf9", fg1: "#131714", mark: "ibex-mark-light.png" },
   { name: "dark", dark: true, canvas: "#131615", fg1: "#f0f3f1", mark: "ibex-mark-dark.png" },
 ] as const

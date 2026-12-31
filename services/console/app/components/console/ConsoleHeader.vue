@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import {
-  ChevronRight,
   Command,
   Ellipsis,
   Lock,
@@ -27,9 +26,10 @@ import ContentModeControl from "@/components/console/shell/ContentModeControl.vu
 import LiveTailControl from "@/components/console/shell/LiveTailControl.vue"
 
 /**
- * Top bar, 52px (board 02 `.top`, spec §4; board 94 for the narrow drawings).
+ * Top bar, 56px (site Console demo `.crumb`: min-height 56, padding 8px 20px,
+ * 13px type; board 94 for the narrow drawings).
  *
- * Left: the navigation control and `Group › Page [› Object] [› Tab]` breadcrumbs.
+ * Left: the navigation control and `Group / Page [/ Object] [/ Tab]` breadcrumbs.
  * Right: the ⌘K search field (340px), the capture-policy chip, the time range, the
  * live tail, the theme control and the org/role chip.
  *
@@ -102,19 +102,26 @@ const range = computed({
     <nav class="ix-crumbs" aria-label="Breadcrumb">
       <ol class="ix-crumbs-list">
         <li class="ix-crumb-group">{{ crumb.group }}</li>
-        <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
+        <li aria-hidden="true" class="ix-crumb-sep">/</li>
         <template v-if="crumb.parent">
           <li class="ix-crumb-page">{{ crumb.parent }}</li>
-          <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
+          <li aria-hidden="true" class="ix-crumb-sep">/</li>
         </template>
-        <li class="ix-crumb-page">{{ crumb.label }}</li>
+        <li
+          class="ix-crumb-page"
+          :aria-current="!crumb.object && !crumb.tab ? 'page' : undefined"
+        >{{ crumb.label }}</li>
         <template v-if="crumb.object">
-          <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
-          <li class="ix-crumb-object" :class="{ 'ix-crumb-object-name': !crumb.objectIsId }">{{ crumb.object }}</li>
+          <li aria-hidden="true" class="ix-crumb-sep">/</li>
+          <li
+            class="ix-crumb-object"
+            :class="{ 'ix-crumb-object-name': !crumb.objectIsId }"
+            :aria-current="!crumb.tab ? 'page' : undefined"
+          >{{ crumb.object }}</li>
         </template>
         <template v-if="crumb.tab">
-          <li aria-hidden="true" class="ix-crumb-sep"><ChevronRight :size="13" :stroke-width="1.75" /></li>
-          <li class="ix-crumb-page">{{ crumb.tab }}</li>
+          <li aria-hidden="true" class="ix-crumb-sep">/</li>
+          <li class="ix-crumb-page" aria-current="page">{{ crumb.tab }}</li>
         </template>
       </ol>
     </nav>
@@ -245,13 +252,14 @@ const range = computed({
   top: 0;
   z-index: 20;
   display: flex;
-  height: var(--ix-top-bar-height);
+  min-height: var(--ix-top-bar-height);
   flex: none;
   align-items: center;
   gap: 0.625rem;
   border-bottom: 1px solid var(--ix-line);
-  padding: 0 var(--ix-top-bar-gutter);
+  padding: 0.5rem var(--ix-top-bar-gutter);
   background: var(--ix-canvas);
+  font-size: 0.8125rem;
 }
 
 .ix-top-bar-actions {
@@ -291,24 +299,24 @@ const range = computed({
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.375rem;
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 0.84375rem;
+  font-size: 0.8125rem;
 }
 
 .ix-crumb-group {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ix-fg-3);
+  color: var(--ix-fg-2);
 }
 
 .ix-crumb-sep {
   display: flex;
   flex: none;
-  color: var(--ix-fg-3);
+  color: var(--ix-fg-2);
 }
 
 .ix-crumb-page {
@@ -316,7 +324,7 @@ const range = computed({
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
-  color: var(--ix-fg-1);
+  color: var(--ix-fg-2);
 }
 
 .ix-crumb-object {
@@ -325,7 +333,7 @@ const range = computed({
   white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 0.75rem;
-  color: var(--ix-fg-3);
+  color: var(--ix-fg-2);
 }
 
 /* A published display name is a name, not an identifier. */

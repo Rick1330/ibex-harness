@@ -1,0 +1,28 @@
+[WebServer] (node:787455) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  (node:787513) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use node --trace-warnings ... to show where the warning was created)
+[WebServer] 
+
+Running 12 tests using 1 worker
+
+(node:788105) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 e2e/live-d1.spec.ts:200:1 › live D1 renders tenant-scoped API data and forwards only the access cookie (13.4s)
+  ✓   2 e2e/live-d1.spec.ts:214:1 › live D2 Explore and run inspector stay fixture-free with axe coverage (15.1s)
+  ✓   3 e2e/live-d1.spec.ts:237:1 › live Platform renders readiness, dependency state, and snapshot evidence (7.0s)
+  ✓   4 e2e/live-d1.spec.ts:256:1 › live Agents renders the operator inventory and detail with axe coverage (7.6s)
+  ✓   5 e2e/live-d1.spec.ts:293:1 › live Memories renders the metadata index and detail with axe coverage (7.5s)
+  ✓   6 e2e/live-d1.spec.ts:327:1 › live Sessions renders the turn ledger and trace link with axe coverage (7.8s)
+  ✓   7 e2e/live-d1.spec.ts:364:1 › live Sessions joins the agent, segments by status, and filters without inventing a total (7.8s)
+  ✓   8 e2e/live-d1.spec.ts:423:1 › live Sessions keeps the extraction pointer an index and prints no ratio (8.0s)
+  ✓   9 e2e/live-d1.spec.ts:450:1 › live Sessions retries the agents read on refresh (6.0s)
+  ✓  10 e2e/live-d1.spec.ts:473:1 › live Sessions filters by an agent UUID outside the listed page (6.4s)
+[WebServer] 
+[WebServer]  WARN  [console.warn] Warning: Missing Description or aria-describedby="undefined" for DialogContent.
+[WebServer] 
+  ✓  11 e2e/live-d1.spec.ts:498:1 › live Sessions is axe-clean at the narrow viewport, filters open (6.1s)
+  ✓  12 e2e/live-d1.spec.ts:510:1 › live Sessions returns from an agent to the filtered list it came from (6.4s)
+
+  12 passed (2.1m)
