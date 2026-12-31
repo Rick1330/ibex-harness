@@ -88,17 +88,23 @@ to bump** — never a bare 500.
    - Then best-effort cache update + vector upsert/index refresh
 4. On unique violation for active `(org_id, agent_id, content_hash)`: call the
    existing bump path and return `409` with `existing_memory_id` per API docs.
-5. Escalation durability — finalized schema (migration `000019`):
+5. Escalation durability — finalized schema (migrations `000019` + `000020`):
 
    ```sql
+   CREATE TYPE ibex_core.memory_conflict_escalation_status AS ENUM (
+       'pending',
+       'resolved',
+       'dismissed'
+   );
+
    CREATE TABLE ibex_core.memory_conflict_escalations (
        id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
        org_id              UUID NOT NULL REFERENCES ibex_core.organizations(id),
        new_memory_id       UUID NOT NULL,
        candidate_memory_id UUID NOT NULL,
        conflict_type       TEXT NOT NULL,   -- ConflictOutcome (e.g. escalate_pending)
-       status              TEXT NOT NULL DEFAULT 'pending'
-                           CHECK (status IN ('pending', 'resolved', 'dismissed')),
+       status              ibex_core.memory_conflict_escalation_status NOT NULL
+                           DEFAULT 'pending'::ibex_core.memory_conflict_escalation_status,
        subject_key         TEXT,
        reason              TEXT,
        created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
