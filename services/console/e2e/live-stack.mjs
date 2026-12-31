@@ -888,16 +888,57 @@ const TIMESERIES_BUCKET_WIDTHS_MS = {
   "6h": 6 * 60 * 60 * 1000,
   "1d": 24 * 60 * 60 * 1000,
 }
-const TIMESERIES_WINDOW_MS = 24 * 60 * 60 * 1000
+const TIMESERIES_BUCKET_ORDER = ["15m", "1h", "6h", "1d"]
+const DAY_MS = 24 * 60 * 60 * 1000
+const TIMESERIES_DEFAULT_RANGE_MS = DAY_MS
+const TIMESERIES_MAX_RANGE_MS = 90 * DAY_MS
+const TIMESERIES_RETENTION_MS = 90 * DAY_MS
+const TIMESERIES_MAX_POINTS = 750
+
+function timeseriesDefaultBucket(spanMs) {
+  if (spanMs <= DAY_MS) return "15m"
+  if (spanMs <= 7 * DAY_MS) return "1h"
+  if (spanMs <= 30 * DAY_MS) return "6h"
+  return "1d"
+}
+
+/** Matches `_retention_floor`: UTC midnight - 90d + 1d, measured from observation. */
+function timeseriesRetentionFloorMs(observedMs) {
+  const dayStart = Math.floor(observedMs / DAY_MS) * DAY_MS
+  return dayStart - TIMESERIES_RETENTION_MS + DAY_MS
+}
+
+function timeseriesFloorMs(ms, widthMs) {
+  return Math.floor(ms / widthMs) * widthMs
+}
+
+function timeseriesGridCount(coversFloorMs, gridEndMs, widthMs) {
+  return Math.ceil((gridEndMs - timeseriesFloorMs(coversFloorMs, widthMs)) / widthMs)
+}
+
+function timeseriesWidenBucket(requested, coversFloorMs, gridEndMs) {
+  for (let index = TIMESERIES_BUCKET_ORDER.indexOf(requested); index < TIMESERIES_BUCKET_ORDER.length; index += 1) {
+    const bucket = TIMESERIES_BUCKET_ORDER[index]
+    const widthMs = TIMESERIES_BUCKET_WIDTHS_MS[bucket]
+    if (timeseriesGridCount(coversFloorMs, gridEndMs, widthMs) <= TIMESERIES_MAX_POINTS) {
+      if (bucket === requested) return { bucket, sampled: false, sampleReason: null }
+      return { bucket, sampled: true, sampleReason: `bucket widened ${requested} to ${bucket}` }
+    }
+  }
+  const widest = TIMESERIES_BUCKET_ORDER[TIMESERIES_BUCKET_ORDER.length - 1]
+  return { bucket: widest, sampled: true, sampleReason: `bucket widened ${requested} to ${widest}` }
+}
 
 /**
  * The test-only `operator.timeseries.read.v1` fixture for live chart coverage.
  *
- * The default window is the last 24 hours in 1 h buckets. A caller's explicit
- * `from`/`to` bounds are honoured so the page's 24 h request and the response
- * describe the same window. The response validates against the shared schema:
- * each point carries `at`, `value`, `n` and `complete`, and `covers_from` is a
- * timestamp, not null, because the strict contract requires it.
+ * Mirrors the producer policy in `services/api/app/services/operator_timeseries.py`:
+ * observed time is captured independently of the requested window; the default
+ * 24 h window selects 15m buckets; spans over 90 days are rejected; a grid over
+ * 750 points widens the bucket instead of truncating; retention is measured from
+ * the observation time (a pre-retention window has no points and pushes
+ * `covers_from` forward); and every bucket start is grid-aligned with clipped
+ * edges marked `complete: false`.
  */
 function timeseriesFixture(metric, searchParams) {
   if (metric !== "runs" && metric !== "latency" && metric !== "sessions") {
@@ -906,49 +947,58 @@ function timeseriesFixture(metric, searchParams) {
       payload: errorEnvelope("INVALID_QUERY", "metric must be runs, latency or sessions"),
     }
   }
-  const now = Date.now()
-  const bucket = searchParams.get("bucket") ?? "1h"
-  if (!Object.hasOwn(TIMESERIES_BUCKET_WIDTHS_MS, bucket)) {
-    return {
-      status: 400,
-      payload: errorEnvelope("INVALID_QUERY", "bucket must be 15m, 1h, 6h or 1d"),
-    }
-  }
-  const bucketMs = TIMESERIES_BUCKET_WIDTHS_MS[bucket]
+  const observedMs = Date.now()
   const toRaw = searchParams.get("to")
   const fromRaw = searchParams.get("from")
-  const toMs = toRaw ? Date.parse(toRaw) : now
-  const fromMs = fromRaw ? Date.parse(fromRaw) : toMs - TIMESERIES_WINDOW_MS
+  const toMs = toRaw ? Date.parse(toRaw) : observedMs
+  const fromMs = fromRaw ? Date.parse(fromRaw) : toMs - TIMESERIES_DEFAULT_RANGE_MS
   if (!Number.isFinite(toMs) || !Number.isFinite(fromMs) || fromMs >= toMs) {
     return {
       status: 400,
       payload: errorEnvelope("INVALID_QUERY", "from must be before to"),
     }
   }
-  const from = new Date(fromMs).toISOString()
-  const to = new Date(toMs).toISOString()
-  const count = Math.min(4096, Math.max(1, Math.ceil((toMs - fromMs) / bucketMs)))
+  if (toMs - fromMs > TIMESERIES_MAX_RANGE_MS) {
+    return {
+      status: 400,
+      payload: errorEnvelope("INVALID_QUERY", "Timeseries time range exceeds maximum of 90 days"),
+    }
+  }
+  const spanMs = toMs - fromMs
+  const requested = searchParams.get("bucket") ?? timeseriesDefaultBucket(spanMs)
+  if (!Object.hasOwn(TIMESERIES_BUCKET_WIDTHS_MS, requested)) {
+    return {
+      status: 400,
+      payload: errorEnvelope("INVALID_QUERY", "bucket must be 15m, 1h, 6h or 1d"),
+    }
+  }
+  const gridEndMs = Math.min(toMs, observedMs)
+  const coversFloorMs = Math.max(fromMs, timeseriesRetentionFloorMs(observedMs))
+  const widened = timeseriesWidenBucket(requested, coversFloorMs, gridEndMs)
+  const bucket = widened.bucket
+  const widthMs = TIMESERIES_BUCKET_WIDTHS_MS[bucket]
+  const coversFromMs = coversFloorMs >= observedMs ? coversFloorMs : timeseriesFloorMs(coversFloorMs, widthMs)
+  const starts = []
+  for (let start = coversFromMs; start < gridEndMs; start += widthMs) starts.push(start)
+  const completeAt = (start) =>
+    start >= coversFloorMs && start + widthMs <= observedMs && start + widthMs <= gridEndMs
+  const coversFrom = new Date(coversFromMs).toISOString()
   const base = {
     schema_version: "operator.timeseries.read.v1",
     metric,
     bucket,
-    sampled: false,
-    sample_reason: null,
-    from,
-    to,
-    observed_at: to,
+    sampled: widened.sampled,
+    sample_reason: widened.sampleReason,
+    from: new Date(fromMs).toISOString(),
+    to: new Date(toMs).toISOString(),
+    observed_at: new Date(observedMs).toISOString(),
   }
+  const runPoints = starts.map((start, index) => {
+    const total = 8 + ((index * 5) % 17)
+    const errored = index % 4 === 0 ? Math.min(total, 1 + (index % 3)) : 0
+    return { at: new Date(start).toISOString(), total, errored, complete: completeAt(start) }
+  })
   if (metric === "runs") {
-    const runs = []
-    const errors = []
-    for (let index = 0; index < count; index += 1) {
-      const at = new Date(fromMs + index * bucketMs).toISOString()
-      const complete = fromMs + (index + 1) * bucketMs <= toMs
-      const total = 8 + ((index * 5) % 17)
-      const errored = index % 4 === 0 ? Math.min(total, 1 + (index % 3)) : 0
-      runs.push({ at, value: total, n: total, complete })
-      errors.push({ at, value: errored, n: errored, complete })
-    }
     return {
       status: 200,
       payload: {
@@ -959,29 +1009,22 @@ function timeseriesFixture(metric, searchParams) {
             label: "Runs",
             unit: "runs",
             bucket,
-            covers_from: from,
-            points: runs,
+            covers_from: coversFrom,
+            points: runPoints.map(({ at, total, complete }) => ({ at, value: total, n: total, complete })),
           },
           {
             key: "errors",
-            label: "Errored",
-            unit: "runs",
+            label: "Errors",
+            unit: "count",
             bucket,
-            covers_from: from,
-            points: errors,
+            covers_from: coversFrom,
+            points: runPoints.map(({ at, errored, complete }) => ({ at, value: errored, n: errored, complete })),
           },
         ],
       },
     }
   }
   if (metric === "sessions") {
-    const sessions = []
-    for (let index = 0; index < count; index += 1) {
-      const at = new Date(fromMs + index * bucketMs).toISOString()
-      const complete = fromMs + (index + 1) * bucketMs <= toMs
-      const value = 2 + ((index * 3) % 5)
-      sessions.push({ at, value, n: value, complete })
-    }
     return {
       status: 200,
       payload: {
@@ -992,20 +1035,15 @@ function timeseriesFixture(metric, searchParams) {
             label: "Sessions",
             unit: "count",
             bucket,
-            covers_from: from,
-            points: sessions,
+            covers_from: coversFrom,
+            points: starts.map((start, index) => {
+              const value = 2 + ((index * 3) % 5)
+              return { at: new Date(start).toISOString(), value, n: value, complete: completeAt(start) }
+            }),
           },
         ],
       },
     }
-  }
-  const p50 = []
-  const p95 = []
-  for (let index = 0; index < count; index += 1) {
-    const at = new Date(fromMs + index * bucketMs).toISOString()
-    const complete = fromMs + (index + 1) * bucketMs <= toMs
-    p50.push({ at, value: 240 + ((index * 37) % 260), n: 12 + (index % 8), complete })
-    p95.push({ at, value: 900 + ((index * 113) % 1200), n: 12 + (index % 8), complete })
   }
   return {
     status: 200,
@@ -1014,25 +1052,34 @@ function timeseriesFixture(metric, searchParams) {
       series: [
         {
           key: "latency_p50",
-          label: "p50",
+          label: "Latency p50",
           unit: "ms",
           bucket,
-          covers_from: from,
-          points: p50,
+          covers_from: coversFrom,
+          points: starts.map((start, index) => ({
+            at: new Date(start).toISOString(),
+            value: 240 + ((index * 37) % 260),
+            n: 12 + (index % 8),
+            complete: completeAt(start),
+          })),
         },
         {
           key: "latency_p95",
-          label: "p95",
+          label: "Latency p95",
           unit: "ms",
           bucket,
-          covers_from: from,
-          points: p95,
+          covers_from: coversFrom,
+          points: starts.map((start, index) => ({
+            at: new Date(start).toISOString(),
+            value: 900 + ((index * 113) % 1200),
+            n: 12 + (index % 8),
+            complete: completeAt(start),
+          })),
         },
       ],
     },
   }
 }
-
 function resolveFixtureBody(pathname, org, searchParams) {
   const bodies = fixtureBodies(org)
   if (pathname === "/v1/operator/sessions") return { status: 200, payload: bodies.sessions }

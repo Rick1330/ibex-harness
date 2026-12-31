@@ -37,11 +37,18 @@ const BOTTOM = 228
 
 const geometry = computed(() => latencyGeometry(props.series))
 const points = computed(() => geometry.value.points)
-const selectedIndex = ref<number | null>(null)
+const selectedAt = ref<string | null>(null)
+
+/** Resolve the selected timestamp against refreshed points, not a stale index. */
+const selectedIndex = computed(() => {
+  if (!selectedAt.value) return null
+  const index = points.value.findIndex((point) => point.at === selectedAt.value)
+  return index >= 0 ? index : null
+})
 
 const selectedPoint = computed(() => {
   const index = selectedIndex.value
-  if (index === null || index < 0 || index >= points.value.length) return null
+  if (index === null) return null
   const point = points.value[index]!
   const source = props.series.points.find((entry) => entry.at === point.at) ?? null
   return { point, source }
@@ -80,30 +87,35 @@ function nearestIndex(event: PointerEvent): number | null {
   return best
 }
 
+function selectPoint(index: number | null): void {
+  if (index === null) return
+  selectedAt.value = points.value[index]?.at ?? null
+}
+
 function onPointerMove(event: PointerEvent): void {
-  const index = nearestIndex(event)
-  if (index !== null) selectedIndex.value = index
+  selectPoint(nearestIndex(event))
 }
 
 function onPointerDown(event: PointerEvent): void {
   const index = nearestIndex(event)
   const target = event.currentTarget as HTMLElement
   target.focus({ preventScroll: true })
-  if (index !== null) selectedIndex.value = index
+  selectPoint(index)
 }
 
 function onKeydown(event: KeyboardEvent): void {
   const list = points.value
   if (list.length === 0) return
   const last = list.length - 1
+  const current = selectedIndex.value
   let next: number | null = null
-  if (event.key === "ArrowRight") next = selectedIndex.value === null ? 0 : Math.min(last, selectedIndex.value + 1)
-  else if (event.key === "ArrowLeft") next = selectedIndex.value === null ? last : Math.max(0, selectedIndex.value - 1)
+  if (event.key === "ArrowRight") next = current === null ? 0 : Math.min(last, current + 1)
+  else if (event.key === "ArrowLeft") next = current === null ? last : Math.max(0, current - 1)
   else if (event.key === "Home") next = 0
   else if (event.key === "End") next = last
   if (next === null) return
   event.preventDefault()
-  selectedIndex.value = next
+  selectPoint(next)
 }
 
 const peak = computed(() => {

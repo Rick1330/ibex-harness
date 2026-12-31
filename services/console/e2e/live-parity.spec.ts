@@ -288,13 +288,19 @@ test("live parity: overview chart readouts, bucket selection and chart data use 
   await chartData.locator("summary").click()
   await expect.poll(() => chartData.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true)
 
-  const runsTable = chartData.getByRole("table", { name: /Runs and errors per 1h bucket/ })
+  const runsTable = chartData.getByRole("table", { name: /Runs and errors per 15m bucket/ })
   await expect(runsTable).toBeVisible()
-  await expect(runsTable.locator("tbody tr")).toHaveCount(24)
-  const latencyTable = chartData.getByRole("table", { name: /p50 and p95 latency per 1h bucket/ })
+  // A rolling 24h window on the API's default 15m bucket policy has 96 or 97
+  // grid-aligned rows depending on whether the observation lands on a boundary.
+  const runRows = await runsTable.locator("tbody tr").count()
+  expect(runRows).toBeGreaterThanOrEqual(96)
+  expect(runRows).toBeLessThanOrEqual(97)
+  const latencyTable = chartData.getByRole("table", { name: /p50 and p95 latency per 15m bucket/ })
   await expect(latencyTable).toBeVisible()
-  await expect(latencyTable.locator("tbody tr")).toHaveCount(24)
-  await expect(chartData.getByText("1h buckets")).toHaveCount(2)
+  const latencyRows = await latencyTable.locator("tbody tr").count()
+  expect(latencyRows).toBeGreaterThanOrEqual(96)
+  expect(latencyRows).toBeLessThanOrEqual(97)
+  await expect(chartData.getByText("15m buckets")).toHaveCount(2)
   await expectNoAxeViolations(page)
 })
 

@@ -58,7 +58,7 @@ const PLOT_HEIGHT = 100
 
 const dragStart = ref<number | null>(null)
 const dragEnd = ref<number | null>(null)
-const selectedIndex = ref<number | null>(null)
+const selectedAt = ref<string | null>(null)
 const plotRoot = ref<HTMLElement | null>(null)
 
 const buckets = computed(() => props.series.buckets)
@@ -66,10 +66,16 @@ const step = computed(() => (buckets.value.length > 0 ? PLOT_WIDTH / buckets.val
 const barWidth = computed(() => Math.max(1, step.value * 0.72))
 const peak = computed(() => Math.max(1, props.series.maximum))
 
+/** Resolve the selected timestamp against the current series, so a refresh keeps identity. */
+const selectedIndex = computed(() => {
+  if (!selectedAt.value) return null
+  const index = buckets.value.findIndex((bucket) => bucket.at === selectedAt.value)
+  return index >= 0 ? index : null
+})
+
 const selectedBucket = computed(() => {
   const index = selectedIndex.value
-  if (index === null || index < 0 || index >= buckets.value.length) return null
-  return buckets.value[index] ?? null
+  return index === null ? null : (buckets.value[index] ?? null)
 })
 
 function bucketInspectionStatus(status: string): string {
@@ -154,7 +160,8 @@ let pointerMoved = false
 
 function selectBucket(index: number): void {
   if (!props.selectable || buckets.value.length === 0) return
-  selectedIndex.value = Math.max(0, Math.min(buckets.value.length - 1, index))
+  const clamped = Math.max(0, Math.min(buckets.value.length - 1, index))
+  selectedAt.value = buckets.value[clamped]?.at ?? null
 }
 
 function onPointerDown(event: PointerEvent): void {
@@ -196,9 +203,9 @@ function onPointerUp(event: PointerEvent): void {
   if (start === null) return
   const low = Math.min(start, end)
   const high = Math.max(start, end)
-  // A click without movement is bucket inspection, not a brush. A real drag
-  // writes the window, including a drag inside one bucket.
-  if (low === high && !moved) return
+  // A press without movement past the threshold is bucket inspection, not a
+  // brush, even when a 1–2 px jitter crosses a bucket boundary.
+  if (!moved) return
   const first = buckets.value[low]
   const after = buckets.value[high + 1]?.at ?? props.series.to
   if (!first || !after) return
@@ -217,9 +224,10 @@ function onPointerCancel(): void {
 function onKeydown(event: KeyboardEvent): void {
   if (!props.selectable || buckets.value.length === 0) return
   const last = buckets.value.length - 1
+  const current = selectedIndex.value
   let next: number | null = null
-  if (event.key === "ArrowRight") next = selectedIndex.value === null ? 0 : Math.min(last, selectedIndex.value + 1)
-  else if (event.key === "ArrowLeft") next = selectedIndex.value === null ? last : Math.max(0, selectedIndex.value - 1)
+  if (event.key === "ArrowRight") next = current === null ? 0 : Math.min(last, current + 1)
+  else if (event.key === "ArrowLeft") next = current === null ? last : Math.max(0, current - 1)
   else if (event.key === "Home") next = 0
   else if (event.key === "End") next = last
   if (next === null) return
