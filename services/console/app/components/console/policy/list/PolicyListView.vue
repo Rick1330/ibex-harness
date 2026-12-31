@@ -20,6 +20,7 @@ import {
   POLICY_TAB_LABELS,
   policyCompareHref,
   policyListHrefV2,
+  policyRuleDetailHref,
   type PolicyListStateV2,
   type PolicyTab,
 } from "@/lib/govern-query"
@@ -79,11 +80,20 @@ const filteredRows = computed(() => {
     )
   })
 })
-const catalogue = computed(() => policyCatalogueRows())
+const catalogue = computed(() => policyCatalogueRows(snapshot.value.id))
 
 const selectedCatalogueId = ref<string | null>(catalogue.value[0]?.id ?? null)
 function selectCatalogue(id: string): void {
   selectedCatalogueId.value = id
+}
+
+function ruleDetailHref(ruleId: string): string {
+  const href = policyRuleDetailHref(ruleId, { tab: "overview", snapshot: snapshot.value.id, rev: null })
+  return `${href}${href.includes("?") ? "&" : "?"}return=${encodeURIComponent(props.returnTo)}`
+}
+
+function openRule(ruleId: string): void {
+  void navigateTo(ruleDetailHref(ruleId))
 }
 
 const decisionWindowMs = computed(() => (props.state.range === "30d" ? 30 : 7) * 86_400_000)
@@ -237,6 +247,8 @@ function retry(): void {
               <PolicyCatalogueTable
                 :rows="catalogue"
                 :selected-id="selectedCatalogueId"
+                :snapshot-id="snapshot.id"
+                :return-to="returnTo"
                 :loading="preview.pending"
                 @select="selectCatalogue"
               />
@@ -249,6 +261,7 @@ function retry(): void {
                 :snapshot-id="snapshot.id"
                 :return-to="returnTo"
                 :loading="preview.pending"
+                @select="openRule"
               />
               <div v-else class="p-4">
                 <div class="rounded-lg border border-line-subtle bg-surface px-4 py-6" role="status">

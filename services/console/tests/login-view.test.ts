@@ -75,6 +75,20 @@ describe("login failure classification", () => {
     })
   })
 
+  it("classifies a 403 ORIGIN_REJECTED as a distinct origin refusal, not a rejected token", () => {
+    const feedback = failureFeedback(
+      bffError(403, "Request origin is not allowed.", "ORIGIN_REJECTED"),
+    )
+    expect(feedback).toEqual({
+      kind: "origin-rejected",
+      message: LOGIN_COPY.originRejected,
+      tone: "warn",
+      icon: "alert",
+      invalidField: false,
+    })
+    expect(feedback.message).not.toBe(LOGIN_COPY.rejected)
+  })
+
   it("renders the rate-limit and unavailable messages verbatim", () => {
     expect(failureFeedback(bffError(429, LOGIN_COPY.rateLimited, "RATE_LIMITED")).message).toBe(
       LOGIN_COPY.rateLimited,

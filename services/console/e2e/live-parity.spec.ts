@@ -48,6 +48,33 @@ async function waitForHydration(page: Page): Promise<void> {
   await page.locator('[data-console-hydrated="true"]').waitFor({ state: "attached" })
 }
 
+async function fixtureRequests(page: Page): Promise<Array<{ path: string }>> {
+  const response = await page.request.get(`${apiOrigin}/__test/requests`)
+  expect(response.ok()).toBe(true)
+  return (await response.json()) as Array<{ path: string }>
+}
+
+async function expectNoHorizontalOverflow(page: Page, label: string): Promise<void> {
+  const containers = await page.evaluate(() => {
+    const roots: Array<[string, Element]> = [["document", document.documentElement]]
+    const body = document.body
+    if (body) roots.push(["body", body])
+    const main = document.querySelector("main")
+    if (main) roots.push(["main", main])
+    return roots.map(([name, element]) => ({
+      name,
+      client: element.clientWidth,
+      scroll: element.scrollWidth,
+    }))
+  })
+  for (const dimensions of containers) {
+    expect(
+      dimensions.scroll,
+      `${label} (${dimensions.name}): ${JSON.stringify(dimensions)}`,
+    ).toBeLessThanOrEqual(dimensions.client)
+  }
+}
+
 async function expectNoAxeViolations(page: Page): Promise<void> {
   await page.addScriptTag({ path: require.resolve("axe-core") })
   const accessibility = await page.evaluate(async () => {
@@ -790,6 +817,329 @@ test("live parity: evidence renders live summary reads, holds at 390 and stays a
   for (const theme of THEMES) {
     await setTheme(page, theme.dark)
     await captureParity(page, `evidence-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+})
+
+test("live parity: platform renders live verdict, dependencies, tabs and re-read in both themes", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto("/platform")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Platform", exact: true })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "1 of 2 dependencies are not reporting ok." })).toBeVisible()
+  const redisRow = page.getByRole("row").filter({ hasText: "Redis" })
+  await expect(redisRow).toBeVisible()
+  await expect(redisRow.getByText("Degraded", { exact: true })).toBeVisible()
+  await expect(page.getByText("Database", { exact: true })).toBeVisible()
+  await expect(page.locator(".ix-list-root").first()).not.toHaveAttribute("tabindex", "0")
+
+  const healthBefore = (await fixtureRequests(page)).filter((entry) => entry.path === "/v1/operator/platform/health").length
+  await page.getByRole("button", { name: "Re-read" }).click()
+  await expect
+    .poll(async () => (await fixtureRequests(page)).filter((entry) => entry.path === "/v1/operator/platform/health").length)
+    .toBeGreaterThan(healthBefore)
+
+  await page.getByRole("tab", { name: "Ingestion and outbox" }).click()
+  await expect(page.getByRole("heading", { name: "Ingestion and outbox" })).toBeVisible()
+  await expect(page.getByText("Serving mode")).toBeVisible()
+  await expect(page.getByText("Normal", { exact: true })).toBeVisible()
+  await expect(page.getByText("Not reported").first()).toBeVisible()
+
+  await page.getByRole("tab", { name: "Recovery and deployment" }).click()
+  await expect(page.getByRole("heading", { name: "Recovery" })).toBeVisible()
+  await expect(page.getByText("30 d", { exact: true })).toBeVisible()
+  await expect(page.getByText("none recorded", { exact: true })).toBeVisible()
+
+  await page.getByRole("tab", { name: "Health overview" }).click()
+  await expect(page.getByRole("heading", { name: "1 of 2 dependencies are not reporting ok." })).toBeVisible()
+  await expect(page.getByText("Acme Corp")).toHaveCount(0)
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `platform-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByRole("heading", { name: "Platform", exact: true })).toBeVisible()
+  await expectNoHorizontalOverflow(page, "platform 390")
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `platform-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+})
+
+test("live parity: settings preview keeps state overrides, section navigation and mobile layout", async ({ page }) => {
+  test.setTimeout(90_000)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto("/settings?section=retention")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("note", { name: "Illustrative preview" })).toContainText("Settings is a design preview.")
+  await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible()
+  await expect(page.getByRole("tab", { name: "Data" })).toHaveAttribute("aria-selected", "true")
+  await expect(page.getByRole("heading", { name: "Retention", exact: true })).toBeVisible()
+
+  const sectionNav = page.getByRole("navigation", { name: "Settings sections" })
+  const activeLink = sectionNav.getByRole("button", { name: "Retention" })
+  await expect(activeLink).toHaveAttribute("aria-current", "page")
+  await expect(activeLink).toHaveAttribute("data-active", "true")
+  await sectionNav.getByRole("button", { name: "Privacy and redaction" }).click()
+  await expect(page).toHaveURL(/section=privacy/)
+  await expect(page.getByRole("heading", { name: "Privacy and redaction", exact: true })).toBeVisible()
+
+  await page.getByRole("tab", { name: "General" }).click()
+  await expect(page).toHaveURL(/\/settings$/)
+  await expect(page.getByRole("heading", { name: "Organization", exact: true })).toBeVisible()
+  await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Agent defaults" }).click()
+  await expect(page).toHaveURL(/section=agent-defaults/)
+
+  await page.goto("/settings?state=empty")
+  await waitForHydration(page)
+  await expect(page.getByText("State preview · Empty")).toBeVisible()
+  await expect(page.getByRole("heading", { name: "No settings section" })).toBeVisible()
+  await page.getByRole("tab", { name: "Access" }).click()
+  await expect(page).toHaveURL(/section=data-mode/)
+  await expect(page).toHaveURL(/state=empty/)
+  await expect(page.getByText("State preview · Empty")).toBeVisible()
+
+  await page.goto("/settings?state=skeleton")
+  await waitForHydration(page)
+  await expect(page.getByText("State preview · Loading")).toBeVisible()
+
+  await page.goto("/settings?state=error")
+  await waitForHydration(page)
+  await expect(page.getByText("State preview · Read failed")).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Settings read failed" })).toBeVisible()
+  await expect(page.getByText(/Not a live read/)).toBeVisible()
+
+  await page.goto("/settings?section=retention")
+  await waitForHydration(page)
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `settings-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/settings?section=retention")
+  await waitForHydration(page)
+  await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible()
+  await expectNoHorizontalOverflow(page, "settings 390 fixture")
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `settings-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+  for (const state of ["empty", "skeleton", "error"] as const) {
+    await page.goto(`/settings?state=${state}`)
+    await waitForHydration(page)
+    await expectNoHorizontalOverflow(page, `settings 390 ${state}`)
+  }
+})
+
+test("live parity: policies catalogue is snapshot-aware and preserves snapshot/return links", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  const snapshotId = "pol_2026_10_24_01"
+  const returnTo = `/policies?snapshot=${snapshotId}`
+  await page.goto(returnTo)
+  await waitForHydration(page)
+
+  await expect(page.getByRole("note", { name: "Illustrative preview" })).toContainText("Policies is a design preview.")
+  await expect(page.getByRole("heading", { name: "Policies", exact: true })).toBeVisible()
+  const catalogue = page.getByRole("table", { name: "Policy catalogue" })
+  await expect(catalogue).toBeVisible()
+  const toolsRow = catalogue.getByRole("row", { name: "Open Tool allowlist" })
+  await expect(toolsRow).toContainText("v4")
+  await expect(catalogue.getByRole("row", { name: "Open Capture policy" })).toContainText("audit only")
+  const toolsLink = toolsRow.getByRole("link", { name: /Tool allowlist/ })
+  const toolsHref = await toolsLink.getAttribute("href")
+  expect(toolsHref).toContain("/policies/rules/tools.approval")
+  expect(toolsHref).toContain(`snapshot=${snapshotId}`)
+  expect(toolsHref).toContain("return=%2Fpolicies%3Fsnapshot%3Dpol_2026_10_24_01")
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `policies-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  const captureRow = catalogue.getByRole("row", { name: "Open Capture policy" })
+  const captureSelect = captureRow.locator("[data-policy-select]")
+  await captureSelect.focus()
+  await page.keyboard.press("Enter")
+  await expect(captureRow).toHaveAttribute("aria-selected", "true")
+  await captureSelect.blur()
+
+  await toolsLink.click()
+  await expect(page).toHaveURL(/\/policies\/rules\/tools\.approval\?/)
+  const detailUrl = new URL(page.url())
+  expect(detailUrl.pathname).toBe("/policies/rules/tools.approval")
+  expect(detailUrl.searchParams.get("snapshot")).toBe(snapshotId)
+  expect(detailUrl.searchParams.get("return")).toBe(returnTo)
+  await expect(page.getByRole("heading", { name: "Refund approval threshold", exact: true })).toBeVisible()
+  await expect(page.getByRole("link", { name: /Back to policies/ })).toHaveAttribute("href", returnTo)
+
+  await page.goto(returnTo)
+  await waitForHydration(page)
+  const rulesTable = page.getByRole("table", { name: "Policy rules in force" })
+  await expect(rulesTable).toBeVisible()
+  const budgetRow = rulesTable.getByRole("row", { name: "Open Workspace budget ceiling" })
+  await expect(budgetRow).toBeVisible()
+  await budgetRow.getByText("Spend", { exact: true }).click()
+  await expect(page).toHaveURL(/\/policies\/rules\/budget\.ceiling\?/)
+  const ruleUrl = new URL(page.url())
+  expect(ruleUrl.searchParams.get("snapshot")).toBe(snapshotId)
+  expect(ruleUrl.searchParams.get("return")).toBe(returnTo)
+})
+
+test("live parity: policies catalogue cards hold at the mobile width in both themes", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const snapshotId = "pol_2026_10_24_01"
+  await page.goto(`/policies?snapshot=${snapshotId}`)
+  await waitForHydration(page)
+
+  await expect(page.getByRole("note", { name: "Illustrative preview" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Policies", exact: true })).toBeVisible()
+  await expect(page.locator('table[aria-label="Policy catalogue"]')).toBeHidden()
+  const toolsCard = page.getByRole("article", { name: "Open policy Tool allowlist" })
+  await expect(toolsCard).toBeVisible()
+  await expect(toolsCard).toContainText("v4")
+  await expect(toolsCard.getByRole("link", { name: /Tool allowlist/ })).toHaveAttribute(
+    "href",
+    new RegExp(`snapshot=${snapshotId}`),
+  )
+  await expect(page.getByRole("article", { name: "Open policy rule Refund approval threshold" })).toBeVisible()
+  await expectNoHorizontalOverflow(page, "policies 390")
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `policies-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+})
+
+test("live parity: login preview states stay read-only, axe-clean and hold at 390", async ({ page }) => {
+  const loginStates = [
+    {
+      state: "empty",
+      label: "Empty submit",
+      note: "client check, nothing sent",
+      alert: "Enter a personal access token.",
+    },
+    {
+      state: "invalid",
+      label: "Token rejected",
+      note: "401 or 403 · same message for both",
+      alert: "That personal access token was not accepted.",
+    },
+    {
+      state: "rate-limited",
+      label: "Rate limited",
+      note: "429",
+      alert: "Too many sign-in attempts. Wait a moment and try again.",
+    },
+    {
+      state: "unavailable",
+      label: "API unavailable",
+      note: "503 · fails closed, nothing cached",
+      alert: "The operator API is unavailable right now. Try again shortly.",
+    },
+    {
+      state: "submitting",
+      label: "Signing in",
+      note: "field disabled, token cleared on success",
+      alert: null,
+    },
+    {
+      state: "expired",
+      label: "Session ended",
+      note: "after sign out or revoked session family",
+      alert: null,
+    },
+  ] as const
+
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  for (const entry of loginStates) {
+    await page.goto(`/login?state=${entry.state}`)
+    await expect(page.getByRole("heading", { name: "Sign in to IBEX Console", exact: true })).toBeVisible()
+    await expect(page.getByText(entry.label, { exact: true })).toBeVisible()
+    await expect(page.getByText(entry.note, { exact: true })).toBeVisible()
+    await expect(page.getByRole("link", { name: "Exit preview" })).toBeVisible()
+    await expect(page.getByLabel("Personal access token")).toHaveValue("")
+    if (entry.alert) {
+      await expect(page.getByRole("alert")).toHaveText(entry.alert)
+    } else if (entry.state === "expired") {
+      await expect(page.locator(".ix-login-card").getByRole("status")).toHaveText("You are signed out.")
+      await expect(page.getByRole("alert")).toHaveCount(0)
+    } else {
+      await expect(page.getByRole("button", { name: "Signing in…" })).toBeDisabled()
+      await expect(page.getByRole("alert")).toHaveCount(0)
+    }
+  }
+
+  await page.goto("/login?state=invalid")
+  await expect(page.getByRole("heading", { name: "Sign in to IBEX Console", exact: true })).toBeVisible()
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `login-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  for (const entry of loginStates) {
+    await page.goto(`/login?state=${entry.state}`)
+    await expect(page.getByRole("heading", { name: "Sign in to IBEX Console", exact: true })).toBeVisible()
+    await expect(page.getByLabel("Personal access token")).toHaveValue("")
+    await expectNoHorizontalOverflow(page, `login 390 ${entry.state}`)
+  }
+  await page.goto("/login?state=invalid")
+  await expect(page.getByRole("heading", { name: "Sign in to IBEX Console", exact: true })).toBeVisible()
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `login-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+})
+
+test("live parity: coverage reports all contracts, summary counts and mobile layout in both themes", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto("/coverage")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Data coverage", exact: true })).toBeVisible()
+  const kpi = (label: string) => page.locator(".ix-kpi").filter({ hasText: label })
+  await expect(kpi("Live contracts")).toContainText("9")
+  await expect(kpi("Live contracts")).toContainText("53%")
+  await expect(kpi("Not served")).toContainText("6")
+  await expect(kpi("Preview")).toContainText("2")
+  await expect(kpi("Pages fully live")).toContainText("8 of 18")
+  await expect(page.locator("table.ix-data-table tbody tr")).toHaveCount(17)
+  await expect(page.getByText("operator.platform.health.v1", { exact: true })).toBeVisible()
+  await expect(page.getByText("operator.settings.read", { exact: true })).toBeVisible()
+  expect(await page.locator(".ix-list-root").first().getAttribute("tabindex")).toBeNull()
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `coverage-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByRole("heading", { name: "Data coverage", exact: true })).toBeVisible()
+  await expect(page.locator(".ix-card-list .ix-card")).toHaveCount(17)
+  await expectNoHorizontalOverflow(page, "coverage 390")
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `coverage-390-${theme.name}`)
     await expectNoAxeViolations(page)
   }
 })

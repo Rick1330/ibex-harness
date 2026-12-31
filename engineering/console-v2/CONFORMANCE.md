@@ -85,7 +85,7 @@ not exist.
 | Cards for hand-rolled tables (`/`, `/agents`, `/explore`, detail tables) | Card renderer exists on `IxDataTable`; these tables are outside it | Per-table follow-up; the primitive is in place |
 | Preview drawer on `/policies` | Not converted | Policies renders a split view, not a three-column body; `/agents` now uses `PreviewDock` (see §12) |
 | Two `Filters` controls at ≥1280 | Both present | One opens the facet panel, one opens the facet popover; collapsing them is a one-line change in three filter bars |
-| Live-suite coverage of preview surfaces | Not applicable | A preview surface issues no request, so there is nothing for the live suite to exercise |
+| Live-suite coverage of preview surfaces | Covered through labelled fixtures | A preview surface issues no request; `/settings` and `/policies` are still rendered in the live-parity suite through their labelled fixtures, preview banner and preview-state overrides (see §14) |
 
 ## 7. Accepted divergences that are not pinned by a spec
 
@@ -308,3 +308,55 @@ scope and left unchanged.
 the run inspector, platform and preview surfaces, broader chart restyling beyond the inspection
 affordances, proposed completeness chart inspection and the evidence range selector, and refreshed
 visual baselines across the remaining boards.
+
+## 14. Console-demo parity (PR 5 — Platform, Settings, Policies, Login + Data coverage)
+
+**Platform (live honesty preserved).** `PlatformDependencyPanel.vue` no longer passes a caller
+`tabindex="0"` to `IxDataTable`; the table's own focusable scroll region remains after PR 4.
+`PlatformView.vue` no longer passes the stray `:resolved` attribute to `PlatformQueuePanel.vue`.
+Live parity now covers the live verdict, dependency rows (Redis degraded), re-read issuing another
+`/v1/operator/platform/health` read, the ingestion/outbox and recovery tabs, both themes at 1600/390,
+390 overflow and axe.
+
+**Settings (preview, still labelled).** `SettingsSectionNav.vue` marks the active section with the oxide
+selection annotation (`bg-oxide-tint` + inset `--ix-oxide` edge, `data-active`) without token changes.
+`pages/settings.vue` preserves a string `?state=` preview override when the router query is updated for
+a section/category change; `?section=` and the `[` / `]` keyboard behaviour are unchanged. No fixture
+values or claims were changed. Live-parity coverage uses the preview surface only (no API request):
+preview banner, category/section navigation, `?state=empty|skeleton|error` labelled overrides, `?state=`
+preserved across category navigation, 1600/390 both themes, 390 overflow and axe.
+
+**Policies (preview, still labelled).** `policyCatalogueRows(snapshotId?)` now derives the catalogue from
+that snapshot's rule view (defaulting to the current snapshot); version, state (`audit only` for the
+advisory capture rule) and effective date follow the selected revision, while effective agents come from
+the rule-level fixture `matches` (unchanged across snapshots). The catalogue
+table accepts `snapshotId`/`returnTo`, builds links through `policyRuleDetailHref` with snapshot and
+return, adds `aria-selected` on the selected desktop row and renders a `<lg` card shape below the desktop
+table (`aria-label="Policy catalogue"` kept). `PolicyRulesTable` links also carry snapshot and return,
+and `PolicyListView` wires the existing rule-row `select` event to the rule detail while keeping nested
+links' `@click.stop`. The split preview rail and contract-name labels are unchanged. Live parity covers a
+superseded snapshot's catalogue version/state, snapshot/return link preservation through open and rule
+row click, 390 cards/no overflow, both themes and axe.
+
+**Login.** `lib/login-view.ts` adds a distinct `origin-rejected` failure classification and copy for a
+403 `ORIGIN_REJECTED` from the BFF's login origin check, classified before the generic token-rejected
+401/403 branch. Existing pinned copy and preview states are intact, and a 403 without `ORIGIN_REJECTED`
+still maps to `invalid` (unit-pinned). Live parity covers preview states `empty`, `invalid`,
+`rate-limited`, `unavailable`, `submitting` and `expired` at 1600/390, keeps the input empty and never
+types a token, checks 390 overflow, axe both themes and captures `login-*`.
+
+**Data coverage.** `CoverageTable.vue` no longer passes a caller `tabindex="0"` to `IxDataTable`. Live
+parity checks the summary counts (`9` live / `53%`, `6` not served, `2` preview, `8 of 18` pages fully
+live), all 17 contract rows, 390 card layout/overflow, both themes, axe and `coverage-*` captures. No URL
+filters were added.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1184 tests); typecheck passed;
+lint had 0 errors (30 existing warnings); `check:surfaces` passed (16 tests). The live parity spec passed
+(21 tests, 4.1m) and `live-d1.spec.ts` passed (12 tests, 1.9m); status vocabulary and docs checks passed.
+Evidence: `engineering/evidence/console-parity/2026-12-31-platform-settings-policies-login/`. No backend,
+shared-contract, generated, dependency, token, density, breakpoint, mutation, status or surface-registry
+changes were made; no existing pinned assertion was changed. Platform and Coverage no longer pass a
+duplicate caller `tabindex` to `IxDataTable`; the `resolved` fallthrough on the queue panel is removed.
+
+**Remaining parity work (PR 6):** the remaining platform-preview/design surfaces, refreshed visual
+baselines across the remaining boards, and any broader visual/system polish left from the parity wave.

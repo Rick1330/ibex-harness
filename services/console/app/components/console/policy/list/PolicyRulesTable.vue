@@ -3,6 +3,7 @@ import { computed } from "vue"
 import { ChevronRight } from "@lucide/vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
 import { formatGovernNumber, formatGovernShortDate } from "@/lib/govern-format"
+import { policyRuleDetailHref } from "@/lib/govern-query"
 import { POLICY_EFFECT_LABELS } from "@/lib/policy-preview"
 import type { PolicyDefinitionRow } from "@/lib/policy-view"
 
@@ -31,7 +32,8 @@ const props = withDefaults(
 const emit = defineEmits<{ select: [id: string] }>()
 
 function ruleHref(row: PolicyDefinitionRow): string {
-  return `/policies/rules/${encodeURIComponent(row.id)}?return=${encodeURIComponent(props.returnTo)}`
+  const href = policyRuleDetailHref(row.id, { tab: "overview", snapshot: props.snapshotId, rev: null })
+  return `${href}${href.includes("?") ? "&" : "?"}return=${encodeURIComponent(props.returnTo)}`
 }
 
 function effectTone(effect: PolicyDefinitionRow["effect"]): "crit" | "warn" | "info" | "neutral" | "memory" {
