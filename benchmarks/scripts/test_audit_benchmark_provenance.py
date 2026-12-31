@@ -63,6 +63,7 @@ def _git_executable() -> str:
 
 
 def _git(root: Path, *args: str) -> str:
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit -- fixed argv, resolved git path, no shell, no user input
     result = subprocess.run(  # nosec B603 B607 - fixed argv, no shell, repo-controlled args
         [_git_executable(), *args],
         cwd=root,

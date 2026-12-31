@@ -121,6 +121,7 @@ class GitProbe:
         self, args: Sequence[str], *, text: bool
     ) -> subprocess.CompletedProcess[Any]:
         try:
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit -- fixed argv, resolved git path, no shell, no user input
             return subprocess.run(  # nosec B603 B607 - fixed argv, no shell, repo-controlled args
                 [self._git, *args],
                 cwd=self.root,
