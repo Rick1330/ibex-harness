@@ -353,20 +353,21 @@ def test_revoked_key_ids_contract() -> None:
             expected_subject_id=SUBJECT,
         )
 
-    rejected: tuple[tuple[object, str], ...] = (
-        ({"v1"}, "sequence of key ids"),
-        ({"v1": "v2"}, "sequence of key ids"),
-        ((raw for raw in ("v1",)), "sequence of key ids"),
-        ("", "must not be empty"),
-        ((123,), "must be text"),
-        ((" ",), "must not be empty"),
-        (("k" * 129,), "decoder limit"),
-        (("\ud800",), "not valid text"),
-        (b"v1", "sequence of key ids"),
-        (bytearray(b"v1"), "sequence of key ids"),
+    rejected: tuple[tuple[object, type[Exception], str], ...] = (
+        ({"v1"}, TypeError, "sequence of key ids"),
+        ({"v1": "v2"}, TypeError, "sequence of key ids"),
+        ((raw for raw in ("v1",)), TypeError, "sequence of key ids"),
+        ("", ValueError, "must not be empty"),
+        ((123,), TypeError, "must be text"),
+        ((" ",), ValueError, "must not be empty"),
+        (("",), ValueError, "must not be empty"),
+        (("k" * 129,), ValueError, "decoder limit"),
+        (("\ud800",), ValueError, "not valid text"),
+        (b"v1", TypeError, "sequence of key ids"),
+        (bytearray(b"v1"), TypeError, "sequence of key ids"),
     )
-    for revoked_key_ids, match in rejected:
-        with pytest.raises(ValueError, match=match):
+    for revoked_key_ids, exc_type, match in rejected:
+        with pytest.raises(exc_type, match=match):
             _verifier(revoked_key_ids=revoked_key_ids)
 
 
@@ -492,25 +493,27 @@ def _verify_at(envelope: PolicySnapshotEnvelope, when: int):
 
 
 @pytest.mark.parametrize(
-    ("overrides", "match"),
+    ("overrides", "exc_type", "match"),
     [
-        ({"min_epoch": -1}, "must be >= 0"),
-        ({"min_epoch": True}, "must be an integer"),
-        ({"min_epoch": 1.0}, "must be an integer"),
-        ({"min_epoch": "1"}, "must be an integer"),
-        ({"min_epoch": 1 << 60}, "out of range"),
-        ({"revoked_key_ids": (" ",)}, "must not be empty"),
-        ({"revoked_key_ids": ("",)}, "must not be empty"),
-        ({"revoked_key_ids": ""}, "must not be empty"),
-        ({"revoked_key_ids": ("k" * 129,)}, "decoder limit"),
-        ({"revoked_key_ids": (123,)}, "must be text"),
-        ({"revoked_key_ids": b"v1"}, "sequence of key ids"),
-        ({"revoked_key_ids": bytearray(b"v1")}, "sequence of key ids"),
-        ({"revoked_key_ids": ("\ud800",)}, "not valid text"),
+        ({"min_epoch": -1}, ValueError, "must be >= 0"),
+        ({"min_epoch": True}, TypeError, "must be an integer"),
+        ({"min_epoch": 1.0}, TypeError, "must be an integer"),
+        ({"min_epoch": "1"}, TypeError, "must be an integer"),
+        ({"min_epoch": 1 << 60}, ValueError, "out of range"),
+        ({"revoked_key_ids": (" ",)}, ValueError, "must not be empty"),
+        ({"revoked_key_ids": ("",)}, ValueError, "must not be empty"),
+        ({"revoked_key_ids": ""}, ValueError, "must not be empty"),
+        ({"revoked_key_ids": ("k" * 129,)}, ValueError, "decoder limit"),
+        ({"revoked_key_ids": (123,)}, TypeError, "must be text"),
+        ({"revoked_key_ids": b"v1"}, TypeError, "sequence of key ids"),
+        ({"revoked_key_ids": bytearray(b"v1")}, TypeError, "sequence of key ids"),
+        ({"revoked_key_ids": ("\ud800",)}, ValueError, "not valid text"),
     ],
 )
-def test_verifier_configuration_validation(overrides: dict, match: str) -> None:
-    with pytest.raises(ValueError, match=match):
+def test_verifier_configuration_validation(
+    overrides: dict, exc_type: type[Exception], match: str
+) -> None:
+    with pytest.raises(exc_type, match=match):
         PolicySnapshotVerifier(_config(**overrides))
 
 

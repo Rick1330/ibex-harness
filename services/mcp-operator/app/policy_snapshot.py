@@ -260,7 +260,7 @@ def _checked_keys(keys: PolicyKeySet) -> PolicyKeySet:
 
 def _checked_min_epoch(min_epoch: object) -> int:
     if isinstance(min_epoch, bool) or not isinstance(min_epoch, int):
-        raise ValueError("policy snapshot min_epoch must be an integer")
+        raise TypeError("policy snapshot min_epoch must be an integer")
     if min_epoch < 0:
         raise ValueError("policy snapshot min_epoch must be >= 0")
     if min_epoch > MAX_SAFE_INTEGER:
@@ -276,13 +276,13 @@ def _normalize_revoked(raw_ids: object) -> frozenset[str]:
     elif isinstance(raw_ids, Sequence) and not isinstance(raw_ids, (bytes, bytearray)):
         entries = raw_ids
     else:
-        raise ValueError("revoked policy key ids must be a sequence of key ids")
+        raise TypeError("revoked policy key ids must be a sequence of key ids")
     return frozenset(_checked_revoked_key_id(raw_id) for raw_id in entries)
 
 
 def _checked_revoked_key_id(raw_id: object) -> str:
     if not isinstance(raw_id, str):
-        raise ValueError("revoked policy key id must be text")
+        raise TypeError("revoked policy key id must be text")
     return _normalize_revoked_key_id(raw_id.strip())
 
 
