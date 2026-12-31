@@ -224,6 +224,11 @@ class Settings(BaseSettings):
                     "IBEX_MCP_OPERATOR_POLICY_REVOKED_KEY_IDS requires "
                     "IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS"
                 )
+            if self.policy_min_epoch > 0:
+                raise ValueError(
+                    "IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH requires "
+                    "IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS"
+                )
             return
         try:
             build_policy_snapshot_verifier(

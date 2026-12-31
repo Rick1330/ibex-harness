@@ -821,9 +821,9 @@ Used by: **`services/mcp-operator/`** — see [MCP operator gateway](/docs/mcp/o
 | `IBEX_MCP_OPERATOR_REDIS_URL` | Protected profiles when enabled | (empty) | Org rate-limit store | Alias `REDIS_URL`; fail closed on outage in protected profiles |
 | `IBEX_MCP_OPERATOR_RATE_LIMIT_RPM` | No | `120` | Org-wide requests per minute | Calendar-minute budget |
 | `IBEX_MCP_OPERATOR_RATE_LIMIT_ORG_OVERRIDES` | No | (empty) | `uuid=rpm,uuid2=rpm2` overrides | Validated at startup |
-| `IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS` | Protected profiles when enabled | (empty; development bitmap fallback) | JSON object mapping policy-signing key ids to PEM RSA public keys from AuthService (`IBEX_AUTH_POLICY_SIGNING_KEY_PEM`) | Keys required in `staging`/`production`; verified against `policy-snapshot.v1`; never contains private keys |
+| `IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS` | Protected profiles when enabled | (empty; development bitmap fallback) | JSON object mapping policy-signing key ids to PEM RSA public keys from AuthService (`IBEX_AUTH_POLICY_SIGNING_KEY_PEM`) | Keys required in `staging`/`production`; verified against `policy-snapshot.v1`; RSA >=2048 public keys with unique trimmed key ids and no duplicate JSON properties; never contains private keys |
 | `IBEX_MCP_OPERATOR_POLICY_REVOKED_KEY_IDS` | No | (empty) | Comma-separated policy key ids rejected even while present in the key set | Requires `IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS`; blank entries ignored |
-| `IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH` | No | `0` | Minimum accepted snapshot epoch | Must be non-negative; `0` accepts any structurally valid epoch |
+| `IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH` | No | `0` | Minimum accepted snapshot epoch | Must be non-negative; positive value requires `IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS`; `0` accepts any structurally valid epoch |
 | `IBEX_MCP_OPERATOR_CLICKHOUSE_URL` | No | (empty) | ClickHouse HTTP endpoint for `ibex.mcp_tool_calls` audit rows | Empty → structured logs only; rich fields persisted when set (migration `000008`) |
 | `IBEX_MCP_OPERATOR_AUDIT_QUEUE_SIZE` | No | `1024` | Async audit queue depth | Drops events when full |
 | `IBEX_MCP_OPERATOR_ALLOWED_HOSTS` / `IBEX_MCP_OPERATOR_ALLOWED_ORIGINS` | No | (empty) | Extra DNS-rebinding allow-list values | Aliases `IBEX_MCP_ALLOWED_HOSTS` / `IBEX_MCP_ALLOWED_ORIGINS` |
