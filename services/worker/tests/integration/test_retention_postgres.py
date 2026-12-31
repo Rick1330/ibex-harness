@@ -39,6 +39,7 @@ _POLICY = RetentionPolicy(
     scrub_after=timedelta(days=7),
     delete_after=timedelta(days=30),
     ledger_after=timedelta(hours=24),
+    terminal_ledger_after=timedelta(days=30),
     keep_months=13,
 )
 _SCRUBBED = "[scrubbed]"
@@ -383,6 +384,7 @@ async def test_the_functions_refuse_a_cutoff_in_the_future(
             store.scrub_failed_tasks,
             store.delete_failed_tasks,
             store.delete_finalized_ledger,
+            store.delete_terminal_ledger,
         ):
             with pytest.raises(DBAPIError) as caught:
                 await window(_now() + timedelta(days=1))

@@ -11,6 +11,7 @@ from app.task_names import (
     TASK_BUDGET_SPENT_ROLLUP,
     TASK_LIFECYCLE_ERASE_MEMORY,
     TASK_MAINTENANCE_RETENTION_SWEEP,
+    TASK_RECONCILE_IDEMPOTENCY,
     TASK_RECONCILE_USAGE_ACTUALS,
 )
 
@@ -31,6 +32,7 @@ def test_beat_schedule_registered() -> None:
         "budget-reservation-sweep",
         "usage-export-delivery",
         "retention-sweep",
+        "reconcile-idempotency",
         "lifecycle-erase-memory",
     }
     assert "reconcile-usage-actuals" in schedule
@@ -46,6 +48,9 @@ def test_beat_schedule_registered() -> None:
     assert schedule["retention-sweep"]["task"] == TASK_MAINTENANCE_RETENTION_SWEEP
     assert schedule["retention-sweep"]["options"]["queue"] == "maintenance"
     assert schedule["retention-sweep"]["schedule"].run_every == timedelta(seconds=120)
+    assert schedule["reconcile-idempotency"]["task"] == TASK_RECONCILE_IDEMPOTENCY
+    assert schedule["reconcile-idempotency"]["options"]["queue"] == "maintenance"
+    assert schedule["reconcile-idempotency"]["schedule"].run_every == timedelta(seconds=120)
     assert schedule["lifecycle-erase-memory"]["task"] == TASK_LIFECYCLE_ERASE_MEMORY
     assert schedule["lifecycle-erase-memory"]["options"]["queue"] == "maintenance"
     assert schedule["lifecycle-erase-memory"]["schedule"].run_every == timedelta(seconds=120)
