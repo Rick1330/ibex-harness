@@ -1,0 +1,32 @@
+name: Source Date Epoch
+description: >-
+  Resolve SOURCE_DATE_EPOCH from the checked-out commit timestamp and export it
+  to the job environment so image builds rewrite timestamps deterministically.
+inputs:
+  epoch:
+    description: >-
+      Optional explicit Unix timestamp. Empty (the default) resolves from
+      `git log -1 --format=%ct HEAD` of the checked-out commit.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Resolve SOURCE_DATE_EPOCH
+      shell: bash
+      env:
+        INPUT_EPOCH: ${{ inputs.epoch }}
+      run: |
+        set -euo pipefail
+        epoch="${INPUT_EPOCH}"
+        if [[ -z "${epoch}" ]]; then
+          epoch="$(git log -1 --format=%ct HEAD)"
+        fi
+        # Fail closed: a non-numeric value would be silently ignored by the
+        # builder and leave timestamps at wall-clock time.
+        if ! [[ "${epoch}" =~ ^[0-9]+$ ]]; then
+          echo "::error::SOURCE_DATE_EPOCH resolved to non-numeric value: '${epoch}'" >&2
+          exit 1
+        fi
+        echo "SOURCE_DATE_EPOCH=${epoch}" >> "${GITHUB_ENV}"
+        echo "SOURCE_DATE_EPOCH=${epoch}"

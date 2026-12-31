@@ -83,6 +83,7 @@ ENV NODE_ENV=production \
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
+    && rm -f /var/log/apt/history.log /var/log/apt/term.log /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
     && groupadd -g 10001 ibex \
     && useradd -u 10001 -g ibex -r -s /usr/sbin/nologin ibex
 

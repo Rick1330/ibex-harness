@@ -75,12 +75,14 @@ name: Image Security Refresh
 # or `gh workflow run docker-publish.yml -f image_tag=latest`. Whether a refresh
 # should publish on its own is a release policy decision and is not taken here.
 #
-# Scope: the seven Debian service images in this workflow's matrix. auth, proxy
-# and relay are now Debian too (services/auth|proxy|relay/Dockerfile pin
-# debian:trixie-slim), but they are not included in this refresh matrix yet and
-# remain a recorded follow-up gap. The postgres image
-# (infra/compose/v1-single-node/postgres) ships the same packages with no scan
-# gate at all and is a separate follow-up gap.
+# Scope: the ten Debian service images in this workflow's matrix — the original
+# seven Debian services plus auth, proxy and relay (services/auth|proxy|relay/
+# Dockerfile pin debian:trixie-slim and are now refreshed and scanned here) —
+# and the postgres image (infra/compose/v1-single-node/postgres), which ships
+# the same packages and is built fresh and scanned by the refresh-postgres job
+# below. This closes the follow-up gaps for auth, proxy, relay and postgres.
+# The refresh-postgres job writes no BuildKit cache scope (postgres has no
+# docker-publish consumer) and nothing here publishes an image.
 
 env:
   # Primary GHCR DB + mirror fallback, matching docker-publish.yml.
@@ -119,16 +121,19 @@ jobs:
       contents: read
     strategy:
       # Every image is its own evidence: a failure in one must not cancel the
-      # other six, and one image's result is never read across to another.
+      # other images, and one image's result is never read across to another.
       fail-fast: false
       matrix:
         service:
           - api
+          - auth
           - console
           - context
           - embedder
           - mcp-memory
           - memory
+          - proxy
+          - relay
           - worker
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -139,6 +144,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
+
+      # auth, proxy and relay copy the whole packages tree into the Go build,
+      # which includes the generated protobuf stubs (packages/proto/gen/go,
+      # gitignored), so the flag is needed for those matrix entries only.
+      - uses: ./.github/actions/setup-buf
+        if: matrix.service == 'auth' || matrix.service == 'proxy' || matrix.service == 'relay'
+      - name: Generate protobuf stubs
+        if: matrix.service == 'auth' || matrix.service == 'proxy' || matrix.service == 'relay'
+        run: |
+          cd packages/proto
+          buf generate
 
       - name: Set up QEMU (arm64 emulation)
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -147,6 +164,12 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       # arm64 is built FIRST and amd64 LAST. Both exports share one cache scope
       # and the second replaces the first's index, so the last export is the one
@@ -160,7 +183,9 @@ jobs:
           platforms: linux/arm64
           push: false
           tags: refresh-${{ matrix.service }}:arm64
-          outputs: type=docker,dest=/tmp/${{ matrix.service }}-arm64.tar
+          outputs: type=docker,dest=/tmp/${{ matrix.service }}-arm64.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           # The point of this workflow: build `runtime` fresh so the
           # `apt-get upgrade` in it resolves against today's archive. Earlier
           # stages (uv, stubs, deps, build) keep their cache.
@@ -176,7 +201,9 @@ jobs:
           platforms: linux/amd64
           push: false
           tags: refresh-${{ matrix.service }}:amd64
-          outputs: type=docker,dest=/tmp/${{ matrix.service }}-amd64.tar
+          outputs: type=docker,dest=/tmp/${{ matrix.service }}-amd64.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           no-cache-filters: runtime
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
@@ -248,5 +275,103 @@ jobs:
         with:
           name: image-security-refresh-${{ matrix.service }}
           path: /tmp/trivy-${{ matrix.service }}-*.log
+          retention-days: 14
+          if-no-files-found: warn
+
+  refresh-postgres:
+    name: refresh-postgres
+    runs-on: ubuntu-latest
+    # Single-stage image built cold (no cache scopes; postgres has no
+    # docker-publish consumer). The arm64 leg runs under QEMU.
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
+
+      - name: Set up QEMU (arm64 emulation)
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: linux/arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+      - name: Build postgres image for linux/amd64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: infra/compose/v1-single-node/postgres
+          file: infra/compose/v1-single-node/postgres/Dockerfile
+          platforms: linux/amd64
+          push: false
+          tags: refresh-postgres:amd64
+          outputs: type=docker,dest=/tmp/postgres-amd64.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
+          # Fresh build: the apt-get install in the single stage must resolve
+          # against today's archive, and there is no cache scope to write.
+          no-cache: true
+
+      - name: Build postgres image for linux/arm64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: infra/compose/v1-single-node/postgres
+          file: infra/compose/v1-single-node/postgres/Dockerfile
+          platforms: linux/arm64
+          push: false
+          tags: refresh-postgres:arm64
+          outputs: type=docker,dest=/tmp/postgres-arm64.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
+          no-cache: true
+
+      - uses: ./.github/actions/setup-trivy
+        with:
+          version: v0.70.0
+
+      - name: Scan postgres (amd64 and arm64) with Trivy
+        run: |
+          set +e
+          status=0
+          for arch in amd64 arm64; do
+            echo "--- ${arch} ---"
+            trivy image --input "/tmp/postgres-${arch}.tar" \
+              --severity CRITICAL,HIGH \
+              --ignore-unfixed \
+              --format table \
+              --exit-code 1 2>&1 | tee "/tmp/trivy-postgres-${arch}.log"
+            rc=${PIPESTATUS[0]}
+            if [ "${rc}" -ne 0 ]; then
+              # Distinguish "findings" from "the scanner could not run". A DB
+              # download failure must never be reported as a clean image.
+              if ! grep -qE '^Total: ' "/tmp/trivy-postgres-${arch}.log"; then
+                echo "Trivy produced no findings table for postgres ${arch}; treating as a scanner failure, not a result" >&2
+              fi
+              status=1
+            fi
+          done
+          set -e
+          exit "${status}"
+
+      - name: Upload postgres scan evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-security-refresh-postgres
+          path: /tmp/trivy-postgres-*.log
           retention-days: 14
           if-no-files-found: warn

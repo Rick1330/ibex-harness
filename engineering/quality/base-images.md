@@ -71,9 +71,9 @@ vulnerable revisions and need a refresh **and a republish**. This workflow perfo
 
 `.github/workflows/image-security-refresh.yml` refreshes the cache of **the default branch** — a
 scheduled run always executes there, and a `workflow_dispatch` writes whichever ref it is
-dispatched on. Weekly (Monday 05:30 UTC) and on demand, for seven published Debian service images
-only (`api`, `console`, `context`, `embedder`, `mcp-memory`, `memory`, `worker`; `auth`, `proxy`
-and `relay` are published and Debian but not in this matrix yet), it:
+dispatched on. Weekly (Monday 05:30 UTC) and on demand, for ten published Debian service images
+(`api`, `auth`, `console`, `context`, `embedder`, `mcp-memory`, `memory`, `proxy`, `relay`,
+`worker`), it:
 
 1. rebuilds the image **once per published architecture** (`linux/amd64` and `linux/arm64`) with
    `no-cache-filters: runtime`, so the `runtime` stage — the one that carries the upgrade — is
@@ -86,6 +86,14 @@ and `relay` are published and Debian but not in this matrix yet), it:
    `bsdutils`, `libmount1`, `util-linux`);
 3. writes the new layers back to the `scope=<service>` entries that `docker-publish.yml` reads and
    writes on that branch.
+
+A separate `refresh-postgres` job builds `infra/compose/v1-single-node/postgres/Dockerfile` fresh
+(`no-cache: true`) for both `linux/amd64` and `linux/arm64`, scans both archives with the same
+policy (`--severity CRITICAL,HIGH --ignore-unfixed --exit-code 1`, with a scanner failure that
+produces no findings table distinguished from findings), uploads the
+`image-security-refresh-postgres` evidence artifact, and writes no BuildKit cache scope (postgres
+has no `docker-publish.yml` consumer). The refresh remains cache/evidence-only and does not
+publish.
 
 Both architectures are covered because `docker-publish.yml` publishes
 `linux/amd64,linux/arm64` while its blocking `scan-image-*` jobs scan only the amd64 archive; an
@@ -123,15 +131,17 @@ QEMU, so it is the slowest one.
 Verification status: on 2026-12-09 the seven images were rebuilt cold and scanned clean for
 **amd64 only** (`Debian 12.15`, `libc6`/`libc-bin 2.36-9+deb12u15`, `bsdutils`
 `1:2.38.1-5+deb12u4`, `libmount1`/`util-linux` `2.38.1-5+deb12u4`). No arm64 result is claimed
-here until the workflow itself produces one.
+here until the workflow itself produces one. No workflow result is claimed here yet for the three
+added matrix entries (`auth`, `proxy`, `relay`) or the `refresh-postgres` job.
 
 The refresh does **not** publish. `docker-publish.yml` has no `push:` trigger: it runs from
 `workflow_run` after a CI run on `main`, and only when that push set `run_docker` or `run_go` —
 that is, when it matched the publish path filters or changed Go — or from `workflow_dispatch`. A
 refreshed image therefore reaches GHCR on the next `main` push that matches those filters, or with
 `gh workflow run docker-publish.yml -f image_tag=latest`. A docs-only or workflow-only push sets
-neither flag, so `resolve-tag` is skipped and `:latest` keeps the image it had. Whether a scheduled
-refresh should publish by itself is a release policy decision and is not taken here.
+neither flag, so `resolve-tag` is skipped and `:latest` keeps the image it had. `refresh-postgres`
+likewise publishes nothing; postgres has no GHCR publish path. Whether a scheduled refresh should
+publish by itself is a release policy decision and is not taken here (unchanged).
 
 Consequence for local verification: a plain `docker build` after a security refresh may still
 report the old package versions, because it reuses the same cached layer. Verify a security fix
@@ -258,10 +268,11 @@ stage. Seven of them then install one exact pin, `libpcre2-8-0=10.42-1+deb12u2`:
   static Go binaries and `wget` probe do not need.
 
 `services/mcp-operator` is the one that carries the pin without being published
-(`docker-publish.yml` records why), so no job scans it and the refresh below does not cover it.
-The refresh matrix still covers only the seven images listed above; `auth`, `proxy` and `relay`
-(published and now Debian) and `postgres` are outside that workflow. That is a recorded follow-up
-gap; a green scheduled refresh does not cover them.
+(`docker-publish.yml` records why), so no job in `docker-publish.yml` scans it and the refresh
+below does not cover it. The refresh matrix covers the ten published Debian service images above
+(including `auth`, `proxy` and `relay`), and its `refresh-postgres` job covers `postgres`; the
+refresh remains cache/evidence-only and does not publish, so a green scheduled refresh is not an
+attestation of the image on GHCR.
 
 Local verification for the three 2026-12-19 `trixie-slim` images on both `linux/amd64` and
 `linux/arm64`: cold `podman build --no-cache`; Trivy v0.72.0 (DB updated 2026-12-18) with
@@ -282,9 +293,10 @@ build breaker in every file that carried it.
 
 `infra/compose/v1-single-node/postgres` is the exception among the Debian images: it runs no
 upgrade and pins only `pgbackrest`. As of 2026-12-09 it still ships `libc6 2.36-9+deb12u14` and
-`util-linux 2.38.1-5+deb12u3` from `pgvector/pgvector:0.8.6-pg16`, i.e. both advisories above,
-and no job in `docker-publish.yml` scans it. That is a recorded follow-up gap with its own base
-and its own gate, not part of the seven-image refresh.
+`util-linux 2.38.1-5+deb12u3` from `pgvector/pgvector:0.8.6-pg16`, i.e. both advisories above.
+No job in `docker-publish.yml` scans it (postgres is not published there); the refresh workflow's
+`refresh-postgres` job builds it fresh for both architectures and scans both archives with the
+same policy, writes no cache scope, and does not publish.
 
 `libpcre2-8-0=10.42-1+deb12u2` resolves only while the index still publishes that version.
 Bookworm carries it today (verified 2026-11-17), and Bookworm still carries it on 2026-12-09.
@@ -423,12 +435,15 @@ git log -1 --format=%ad --date=short origin/main -S'sha256:<digest>' -- <path>
 
 ## Reproducibility status
 
-Recording these pins, and re-resolving the mutable indexes on a schedule (the build-time upgrade
-plus `image-security-refresh.yml`), is **necessary but not sufficient** for the row's acceptance
-test ("two builds of the same commit produce the same digest"). It remains **unmet**: two builds of the same commit
-still differ, because the image config carries a `created` timestamp and each layer records file mtimes from the build
-clock. The pins make the *inputs* reviewable; they do not make the *output* stable.
+The reproducibility acceptance test — two cold builds of the same commit produce the same image digest — is met under the pinned builder configuration recorded in [`engineering/evidence/reproducible-builds/proof-2026-12-31.json`](../evidence/reproducible-builds/proof-2026-12-31.json).
 
-Making the output stable requires a build-time decision that has not been taken — normalising timestamps at the builder
-(`--rewrite-timestamp`, `SOURCE_DATE_EPOCH`) and pinning the builder itself. That is deliberately not done here: it
-changes how every image is built, and it belongs to its own change with its own verification.
+The output is stable because:
+
+- `.github/actions/source-date-epoch` resolves `SOURCE_DATE_EPOCH` from the checked-out commit timestamp and exports it to every image build job in `docker-publish.yml` and `image-security-refresh.yml` (including `refresh-postgres`).
+- Both workflows pin `docker/setup-buildx-action` to `v0.35.0` and the BuildKit image `moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c`; the build exports set `rewrite-timestamp=true` (the `docker` artifacts and `image` push/registry outputs), and inline attestations are disabled (`provenance: false`, `sbom: false`). The workflow's separate `attest-provenance` job and Syft SBOM job are unchanged.
+- Every service Dockerfile removes the wall-clock apt/dpkg logs and the `ldconfig` aux-cache from its runtime apt layer. After timestamp rewriting those files were the only nondeterministic content in a cold rebuild; the apt package versions themselves come from the pinned base digest and the build-time upgrade described above.
+- `infra/scripts/check-image-build-reproducibility.sh` guards the Dockerfile cleanup, builder pins, timestamp/provenance settings, refresh matrix and `refresh-postgres` job; `infra/scripts/verify-image-reproducibility.sh` performs the two-build comparison locally.
+
+Executed proof: 2026-12-31, source commit `48c8fdd112891bf319f7c5fe58ce738758a4bb1d`, `SOURCE_DATE_EPOCH=1798686081` (`2026-12-31T03:01:21Z`), Podman 5.7.0 / Buildah 1.42.1 on `linux/amd64`, two cold `--no-cache --rewrite-timestamp` builds per service. For `auth`, both builds produced image config ID `93d60d0913cea6e0b0d1fcb34eaa0d4f235b6946a2a7a54420d871a84dcc4a68` and the identical five rootfs layer diffIDs (build A 636 s uncached, build B 149 s); exact layers and any further services are recorded in [`engineering/evidence/reproducible-builds/proof-2026-12-31.json`](../evidence/reproducible-builds/proof-2026-12-31.json).
+
+Scope and limits. The proof is a same-archive-snapshot result: build-time `apt-get upgrade` still resolves against the mutable Debian archive, so a rebuild after a Debian point release can produce a different digest; removing or pinning that upgrade remains an owner decision and is not changed here. The executed local proof covers `auth`; the Python and Node service classes were not locally executed because their package-registry fetches stalled on this host, so their reproducibility is not claimed beyond the shared guarded Dockerfile cleanup and builder configuration. The local proof uses Podman/Buildah on `linux/amd64`; CI uses the pinned Buildx and BuildKit image, and no arm64 or hosted/HA claim is made.

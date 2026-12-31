@@ -1,0 +1,3682 @@
+{
+  "artifacts": [
+    {
+      "corpus_kind": null,
+      "path": "site/public/benchmarks/benchmark-data.json",
+      "recorded_count": 0,
+      "run_count": 68,
+      "runs": [
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-21T10:11:41+00:00",
+          "index": 0,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-21T12:02:38.739857+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/44901661021",
+          "sha": "f2a037609e58960cea41a6de71be54a27973d16d",
+          "short_sha": "f2a0376"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-21T09:27:26+00:00",
+          "index": 1,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-21T09:30:56.853502+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/44889672745",
+          "sha": "ca9248c49c4d75a5b318f5c7a89a1e3d8efad766",
+          "short_sha": "ca9248c"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-21T01:09:59+00:00",
+          "index": 2,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-21T01:13:18.132240+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/44848498542",
+          "sha": "0a8ae778e335a818b3e6f20dcf0ca3905b5d23cd",
+          "short_sha": "0a8ae77"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-03T16:15:58+00:00",
+          "index": 3,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-03T16:20:09.941484+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/41672418324",
+          "sha": "d893324303b8014cea855d6d0307c94b13b9b9b9",
+          "short_sha": "d893324"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-03T14:38:04+00:00",
+          "index": 4,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-03T14:41:57.206779+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/41655637559",
+          "sha": "665fefeaeec1d342ba054046c70e080425d6c52e",
+          "short_sha": "665fefe"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-06T15:05:05+00:00",
+          "index": 5,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-07T10:51:12.243217+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37609700643",
+          "sha": "7298e5ee7982b926630566c88830c99650c8eb37",
+          "short_sha": "7298e5e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-04T11:43:40+00:00",
+          "index": 6,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-04T11:47:32.011630+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37199712027",
+          "sha": "4a9c868fb5b2f0b14c0ca3eb70ca5ec1149dd650",
+          "short_sha": "4a9c868"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-26T11:24:49+00:00",
+          "index": 7,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-26T11:28:19.737056+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/36238741331",
+          "sha": "0f087d297dd9a6c1ccfd06ea138e022bb511b69a",
+          "short_sha": "0f087d2"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-21T08:10:32+00:00",
+          "index": 8,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-21T08:14:19.775348+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35576524579",
+          "sha": "9d5dc9cb37e601af7256991fab456405282cd20e",
+          "short_sha": "9d5dc9c"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-19T13:25:13+00:00",
+          "index": 9,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-19T13:29:06.389520+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35445710980",
+          "sha": "eae9cf9603f8943112e2cc421a09e9f3f5de8445",
+          "short_sha": "eae9cf9"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-19T06:36:43+00:00",
+          "index": 10,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-19T06:40:26.628675+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35427075875",
+          "sha": "9e177aca5db8e88fa8f38fd96e53667f5c20dd8e",
+          "short_sha": "9e177ac"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-13T11:43:44+00:00",
+          "index": 11,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-13T11:48:09.359406+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34755189652",
+          "sha": "358baf33d136c8c253e5cc10f2ce8afc52dc5ca6",
+          "short_sha": "358baf3"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-12T17:46:29+00:00",
+          "index": 12,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-12T17:50:07.309423+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34709228893",
+          "sha": "082d97d3dae81afff259bf30f108d97126cddc13",
+          "short_sha": "082d97d"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-10T19:14:15+00:00",
+          "index": 13,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-10T19:18:06.695715+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34519196483",
+          "sha": "ad90879619be411d64dfd86a46f86355f6acc256",
+          "short_sha": "ad90879"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-09T20:10:40+00:00",
+          "index": 14,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-09T20:14:31.622907+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34399462353",
+          "sha": "6028a2f71fc649c640ccf8ed2a3d2c528748f887",
+          "short_sha": "6028a2f"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-09T09:04:08+00:00",
+          "index": 15,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-09T09:07:44.605510+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34332614448",
+          "sha": "a574d9f4b439b8e175ce8a45a82ecef3cf9d04a3",
+          "short_sha": "a574d9f"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-07T12:21:23+00:00",
+          "index": 16,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-07T12:25:15.738534+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34121431748",
+          "sha": "5c54aabefb12ad70d999e40bdbc3b8ff91af1885",
+          "short_sha": "5c54aab"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-05T14:27:18+00:00",
+          "index": 17,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-05T14:30:52.216674+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33971864871",
+          "sha": "38a52b868d2fa4eac7c81567651ecabf494a53f7",
+          "short_sha": "38a52b8"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-05T05:11:23+00:00",
+          "index": 18,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-05T05:14:47.718852+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33946547644",
+          "sha": "4f9339187564dcc4d42278afab4b8d57bb67e30e",
+          "short_sha": "4f93391"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-04T15:32:33+00:00",
+          "index": 19,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-04T15:36:21.716635+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33890078646",
+          "sha": "c60091ead883520882d574973f98772864ac5da4",
+          "short_sha": "c60091e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-03T07:52:54+00:00",
+          "index": 20,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-03T08:31:59.569208+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33733532178",
+          "sha": "078d837de2d4ffcd269e67187e673980cd58e722",
+          "short_sha": "078d837"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-01T19:31:37+00:00",
+          "index": 21,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-02T08:22:28.459374+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33608052956",
+          "sha": "60003dba55c8dade284290f7390afb38cd678cac",
+          "short_sha": "60003db"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-01T19:12:06+00:00",
+          "index": 22,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-01T19:15:43.689771+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33548122081",
+          "sha": "39e4cffb0718fe165b92087b6f7dd29b581c6f26",
+          "short_sha": "39e4cff"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-31T11:19:02+00:00",
+          "index": 23,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-31T11:22:41.314593+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33386400821",
+          "sha": "b57e9a567d6b5a189a446401c2e77f8c40103d1a",
+          "short_sha": "b57e9a5"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-29T12:39:13+00:00",
+          "index": 24,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-29T12:42:48.577295+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33253043761",
+          "sha": "194cb74111e3ac732c83bde1a9563b2b94b7bea7",
+          "short_sha": "194cb74"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-28T17:36:13+00:00",
+          "index": 25,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-28T17:39:57.260466+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33195446729",
+          "sha": "e97eec0d344e7e08188ad270af7f5589d0245b65",
+          "short_sha": "e97eec0"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-28T15:45:56+00:00",
+          "index": 26,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-28T15:49:50.163995+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33186743434",
+          "sha": "26ea098e8fb66ded03b445b68e611df1acbfa260",
+          "short_sha": "26ea098"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-27T14:23:30+00:00",
+          "index": 27,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-27T14:59:06.879058+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33084944982",
+          "sha": "0e85abecdc54621f951f5f9817b36e92117a57c2",
+          "short_sha": "0e85abe"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-27T07:50:25+00:00",
+          "index": 28,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-27T07:54:14.821375+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33051411795",
+          "sha": "7f3f95d90006e85e7f0f5f7ec7cc535f4ee560a9",
+          "short_sha": "7f3f95d"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-24T20:40:46+00:00",
+          "index": 29,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-25T04:36:33.779403+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/32809395232",
+          "sha": "90a5f46f94784066ba8fad51acbebd034151b1cf",
+          "short_sha": "90a5f46"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-24T14:01:47+00:00",
+          "index": 30,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-24T14:05:42.402413+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/32736175486",
+          "sha": "671212bbfc72bff03e9e6aa4bcb2e97ae20f19d3",
+          "short_sha": "671212b"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-23T06:35:44+00:00",
+          "index": 31,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-24T04:42:04.417168+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/32690776452",
+          "sha": "a877e0e303b2a2a1526eb8e539956b6a836fcb9d",
+          "short_sha": "a877e0e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-22T13:54:19+00:00",
+          "index": 32,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-22T13:57:44.112576+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/32577121724",
+          "sha": "60c23b8d5b8637bebb88b5410a36ea9c3ad87482",
+          "short_sha": "60c23b8"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-21T15:53:09+00:00",
+          "index": 33,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-21T15:56:42.778724+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/32500020845",
+          "sha": "3eb3ee599f240042b1ed4fbe7734cd43427c7161",
+          "short_sha": "3eb3ee5"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-21T09:12:52+00:00",
+          "index": 34,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-21T09:16:46.603596+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/32466805547",
+          "sha": "3408c6aeba4690bd63edb8128452b84823a8989f",
+          "short_sha": "3408c6a"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-18T12:54:28+00:00",
+          "index": 35,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-19T04:34:45.871625+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/32216045865",
+          "sha": "3f928d355468ba33378abebda171da9b9df19da5",
+          "short_sha": "3f928d3"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-17T12:33:05+00:00",
+          "index": 36,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-18T04:33:40.022202+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/32099361889",
+          "sha": "5336e202fe713fa328041544ac4ddccb2f1fcda3",
+          "short_sha": "5336e20"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-17T07:19:30+00:00",
+          "index": 37,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-17T07:23:11.571968+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/32005312649",
+          "sha": "4ced5ea48e77e9c88d407277c397287c42e620aa",
+          "short_sha": "4ced5ea"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-15T18:50:03+00:00",
+          "index": 38,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-15T18:53:33.787889+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/31902218851",
+          "sha": "07818987199d37d7ee99e48795f655e91b0ed1ad",
+          "short_sha": "0781898"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-12T07:38:46+00:00",
+          "index": 39,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-13T05:39:48.520228+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/31670893744",
+          "sha": "cd368c8012e35f80a062d27dfa604df901b1a644",
+          "short_sha": "cd368c8"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-12T06:43:05+00:00",
+          "index": 40,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-12T06:46:38.270193+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/31571065044",
+          "sha": "20a0e7c91de3cb5ecf32f3dee2c16931c358cd81",
+          "short_sha": "20a0e7c"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-01T06:45:53+00:00",
+          "index": 41,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-01T06:49:34.544394+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/30688371588",
+          "sha": "cb4bd1af21aa69e4d941d2fc40b8cfc135878f8c",
+          "short_sha": "cb4bd1a"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-29T09:03:57+00:00",
+          "index": 42,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-29T09:07:34.068561+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/30438075232",
+          "sha": "6ed52b4e103ad9c72c3d2b16cf7a680118fd1107",
+          "short_sha": "6ed52b4"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-26T14:53:56+00:00",
+          "index": 43,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-27T07:01:43.753080+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/30244446310",
+          "sha": "6f5cd2ca4c4a8fa8b011d26e935a0ef7f6692acb",
+          "short_sha": "6f5cd2c"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-25T15:11:33+00:00",
+          "index": 44,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-25T15:33:57.250435+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/30163128220",
+          "sha": "6fe142c83779b83d29f2553d46c7c25a7963d54c",
+          "short_sha": "6fe142c"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-25T08:20:02+00:00",
+          "index": 45,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-25T08:23:12.878583+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/30150914922",
+          "sha": "67fa0da4118184d7e08fb42f4c551123781216ca",
+          "short_sha": "67fa0da"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-24T11:09:20+00:00",
+          "index": 46,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-24T11:12:15.680128+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/30088595857",
+          "sha": "2bf5dcb84f890bce001801ec32756a42d34d3448",
+          "short_sha": "2bf5dcb"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-24T06:09:40+00:00",
+          "index": 47,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-24T06:12:54.109257+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/30071455305",
+          "sha": "0a4f36693ff3e662898bfe3319923a2e2e6f3fc0",
+          "short_sha": "0a4f366"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-23T12:10:11+00:00",
+          "index": 48,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-23T12:13:31.426715+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/30005921459",
+          "sha": "3434a0873042b4daf0c3bc1d0781e490d340fbb7",
+          "short_sha": "3434a08"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-22T07:57:53+00:00",
+          "index": 49,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-22T08:00:59.331858+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29902150031",
+          "sha": "977685ec06c90bde6724821198d5de752ec9661c",
+          "short_sha": "977685e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-21T14:42:18+00:00",
+          "index": 50,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-22T06:27:01.013911+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29896643093",
+          "sha": "80974697668d662a67304442757f2adf418d1eff",
+          "short_sha": "8097469"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-21T14:34:30+00:00",
+          "index": 51,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-21T14:37:39.536781+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29839752145",
+          "sha": "808799ef8217295d90a569b6c50ab99566a4898f",
+          "short_sha": "808799e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-21T09:18:37+00:00",
+          "index": 52,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-21T09:21:52.073299+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29817756120",
+          "sha": "291de403fe2f65feee643e640ffa56746ce3612b",
+          "short_sha": "291de40"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-21T09:08:49+00:00",
+          "index": 53,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-21T09:12:03.765808+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29817088892",
+          "sha": "26c7c3ad6eee762b322b55250f6d67f1c9321a08",
+          "short_sha": "26c7c3a"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-21T08:55:43+00:00",
+          "index": 54,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-21T08:59:00.088191+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29816188152",
+          "sha": "5082a217564ab5e9ebce5410a758d1300d2bf2fc",
+          "short_sha": "5082a21"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-21T08:49:21+00:00",
+          "index": 55,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-21T08:52:53.573686+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29815774529",
+          "sha": "0d4f2f2043cb36355e45304632db96e9aa8f3e9f",
+          "short_sha": "0d4f2f2"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-21T05:59:06+00:00",
+          "index": 56,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-21T06:28:52.000227+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29806904822",
+          "sha": "3e7f6487bf00242c2836e163eb7f7c255010d5e8",
+          "short_sha": "3e7f648"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-19T15:24:09+00:00",
+          "index": 57,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-20T06:44:33.229291+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29722384708",
+          "sha": "d4f878eb5f85e954a881a82f66a68a969daf90ce",
+          "short_sha": "d4f878e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-19T14:36:23+00:00",
+          "index": 58,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-19T14:39:40.128586+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29691166972",
+          "sha": "a431a4941d094861db030535435071a0802e935d",
+          "short_sha": "a431a49"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-18T21:23:51+00:00",
+          "index": 59,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-19T06:26:34.077166+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29676317526",
+          "sha": "2e571898f674b8672c80c215f6aa73d3398ba283",
+          "short_sha": "2e57189"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-12T17:02:16+00:00",
+          "index": 60,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-12T17:07:11.942655+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29201243691",
+          "sha": "9d2c383a7a55d9668f0d1152ed41dd631379b397",
+          "short_sha": "9d2c383"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-12T13:32:09+00:00",
+          "index": 61,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-12T13:37:09.198579+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29194577744",
+          "sha": "0841d4a93a309339d53076b0aa669557e5409d8d",
+          "short_sha": "0841d4a"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-12T08:52:11+00:00",
+          "index": 62,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-12T08:57:06.152670+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29186528306",
+          "sha": "8453d0fa7c7be618464f3163335925d5f64bd994",
+          "short_sha": "8453d0f"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-11T17:57:35+00:00",
+          "index": 63,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-12T06:30:10.923411+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29182626023",
+          "sha": "496dc9de4dbddbaf18ec2fc8999cd84fb6836353",
+          "short_sha": "496dc9d"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-11T17:29:01+00:00",
+          "index": 64,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-11T17:33:48.836595+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/29161689703",
+          "sha": "adbe538b33843d257e84edc7ae4e15b08eda8645",
+          "short_sha": "adbe538"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-07T06:51:17+00:00",
+          "index": 65,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-07T06:56:55.621580+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/28847416760",
+          "sha": "fdd0caa527344ff8e40b27b1fc36052b3a37936d",
+          "short_sha": "fdd0caa"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-07-06T13:06:38+00:00",
+          "index": 66,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-06T14:15:54.866803+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/28797897592",
+          "sha": "461c8a2f921d2187ead0c4d25a5f58e3fbd80918",
+          "short_sha": "461c8a2"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": false,
+          "git_commit_timestamp": null,
+          "index": 67,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-07-02T13:38:00+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/28594093144",
+          "sha": "bfc0a75c8e4f2a1b9d0e3f4a5b6c7d8e9f0a1b2c",
+          "short_sha": "bfc0a75"
+        }
+      ],
+      "sha256": "5e8bf4b7867d1f9617b5e6e7d0a98be85d95409c34bb552732069f3b4ecb39bc",
+      "unrecorded_count": 68
+    },
+    {
+      "corpus_kind": null,
+      "path": "site/public/benchmarks/extraction-quality-benchmark-data.json",
+      "recorded_count": 0,
+      "run_count": 14,
+      "runs": [
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-22T12:36:09+00:00",
+          "index": 0,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-22T13:33:22.491551+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/45028044231",
+          "sha": "ed969b62e42ef196b52dda86920802e964a34ca3",
+          "short_sha": "ed969b6"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-03T15:17:40+00:00",
+          "index": 1,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-03T15:18:18.922441+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/41662384097",
+          "sha": "39462d2bd68ecfc32eff54cfb6bf81a451bd211d",
+          "short_sha": "39462d2"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-03T15:08:40+00:00",
+          "index": 2,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-03T15:09:39.649373+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/41660797538",
+          "sha": "1ba9baee7b8432585e55a8413fc1277e529e85a2",
+          "short_sha": "1ba9bae"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-30T09:53:50+00:00",
+          "index": 3,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-01T11:59:24.878545+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/41304274828",
+          "sha": "e48c5106d28b99a16650e1c6b534bad8e8df2269",
+          "short_sha": "e48c510"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-04T15:54:07+00:00",
+          "index": 4,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-04T15:54:45.247606+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37214745778",
+          "sha": "e26d417799e676428bfdff374e2abb65b26a79bb",
+          "short_sha": "e26d417"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-04T12:04:02+00:00",
+          "index": 5,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-04T12:05:04.970562+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37200839915",
+          "sha": "559cda7eeaf15df68c77b2c2d864d62403e6a3f3",
+          "short_sha": "559cda7"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-27T16:24:32+00:00",
+          "index": 6,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-04T11:15:30.195962+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37198076801",
+          "sha": "2411f73910e80cd80aefdf22edfab9b8fcde05c5",
+          "short_sha": "2411f73"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-21T08:53:02+00:00",
+          "index": 7,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-21T08:53:44.698072+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35580229387",
+          "sha": "e77796bc8a70a1994a7f932f1243e278dd73bc7e",
+          "short_sha": "e77796b"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-21T08:44:05+00:00",
+          "index": 8,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-21T08:44:59.916983+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35579450286",
+          "sha": "ecfe91b90e8ca388f65e929892723aec103ba37b",
+          "short_sha": "ecfe91b"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-19T13:25:13+00:00",
+          "index": 9,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-20T10:02:40.715840+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35503924175",
+          "sha": "eae9cf9603f8943112e2cc421a09e9f3f5de8445",
+          "short_sha": "eae9cf9"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-14T08:06:55+00:00",
+          "index": 10,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-14T08:07:45.760139+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34821063087",
+          "sha": "4fc01a2ea0673bd347b1bddd807b31a3bb3fdfd9",
+          "short_sha": "4fc01a2"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-14T06:49:06+00:00",
+          "index": 11,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-14T06:51:27.842591+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34815053126",
+          "sha": "334f3ea18ca4a1e26ebbd18a256b94b35e6f644c",
+          "short_sha": "334f3ea"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-13T17:38:41+00:00",
+          "index": 12,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-13T17:39:17.641092+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34772213104",
+          "sha": "5c61cd9edd3dfb0a17770ab5325d006bb2fa275c",
+          "short_sha": "5c61cd9"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-13T11:43:44+00:00",
+          "index": 13,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-13T11:44:24.961958+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34755189609",
+          "sha": "358baf33d136c8c253e5cc10f2ce8afc52dc5ca6",
+          "short_sha": "358baf3"
+        }
+      ],
+      "sha256": "871df6f8c756841023e88741e5e27a65e4116d4dc1122bcd2d769ccb995e3cc2",
+      "unrecorded_count": 14
+    },
+    {
+      "corpus_kind": "hnsw",
+      "path": "site/public/benchmarks/hnsw-benchmark-data.json",
+      "recorded_count": 1,
+      "run_count": 29,
+      "runs": [
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-22T12:36:09+00:00",
+          "index": 0,
+          "missing_for_recorded": [],
+          "recorded": true,
+          "run_timestamp": "2026-11-22T13:41:53.468295+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/45024685723",
+          "sha": "ed969b62e42ef196b52dda86920802e964a34ca3",
+          "short_sha": "ed969b6"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-03T16:15:58+00:00",
+          "index": 1,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-03T16:19:56.268079+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/41672418371",
+          "sha": "d893324303b8014cea855d6d0307c94b13b9b9b9",
+          "short_sha": "d893324"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-03T14:38:04+00:00",
+          "index": 2,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-03T14:41:28.395548+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/41655637507",
+          "sha": "665fefeaeec1d342ba054046c70e080425d6c52e",
+          "short_sha": "665fefe"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-06T10:06:20+00:00",
+          "index": 3,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-06T10:09:21.045770+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37447548144",
+          "sha": "125fde3da214649f319cb54e5f87b96f2ed3575c",
+          "short_sha": "125fde3"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-04T12:04:02+00:00",
+          "index": 4,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-04T12:07:49.522126+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37200839908",
+          "sha": "559cda7eeaf15df68c77b2c2d864d62403e6a3f3",
+          "short_sha": "559cda7"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-04T11:43:40+00:00",
+          "index": 5,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-04T11:47:29.308274+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37199712030",
+          "sha": "4a9c868fb5b2f0b14c0ca3eb70ca5ec1149dd650",
+          "short_sha": "4a9c868"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-26T11:24:49+00:00",
+          "index": 6,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-26T11:28:39.043476+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/36238741299",
+          "sha": "0f087d297dd9a6c1ccfd06ea138e022bb511b69a",
+          "short_sha": "0f087d2"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-21T08:44:05+00:00",
+          "index": 7,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-21T08:47:43.618606+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35579450295",
+          "sha": "ecfe91b90e8ca388f65e929892723aec103ba37b",
+          "short_sha": "ecfe91b"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-19T13:25:13+00:00",
+          "index": 8,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-20T10:24:33.530522+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35502433194",
+          "sha": "eae9cf9603f8943112e2cc421a09e9f3f5de8445",
+          "short_sha": "eae9cf9"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-18T10:52:59+00:00",
+          "index": 9,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-18T10:57:24.889514+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35336894261",
+          "sha": "9228c91bc0a4dca7a569b51bf5bbb84fd25d066c",
+          "short_sha": "9228c91"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-12T17:55:54+00:00",
+          "index": 10,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-13T10:43:37.743123+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34750289292",
+          "sha": "5d7e0f21af402b551351e6272da7f5464e106d1b",
+          "short_sha": "5d7e0f2"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-12T12:53:05+00:00",
+          "index": 11,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-12T12:56:53.486217+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34694896296",
+          "sha": "26a071eda60b00519e11d0e61b0cbf4e1c1e1023",
+          "short_sha": "26a071e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-10T14:29:04+00:00",
+          "index": 12,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-10T14:32:50.532322+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34489361045",
+          "sha": "93fed0e605a3da67e23ea66b746cd1cf3d11acae",
+          "short_sha": "93fed0e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-09T20:10:40+00:00",
+          "index": 13,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-09T20:13:37.224108+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34399462465",
+          "sha": "6028a2f71fc649c640ccf8ed2a3d2c528748f887",
+          "short_sha": "6028a2f"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-09T08:17:07+00:00",
+          "index": 14,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-09T08:20:47.319450+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34328279573",
+          "sha": "ae0272d64580eda6c10b2b63bcdf769d24720f21",
+          "short_sha": "ae0272d"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-07T15:02:33+00:00",
+          "index": 15,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-07T15:06:54.289917+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34136207681",
+          "sha": "0fd9b3e849bddb857340d21b369e77c088ec4099",
+          "short_sha": "0fd9b3e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-07T12:21:23+00:00",
+          "index": 16,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-07T12:24:57.660616+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34121431377",
+          "sha": "5c54aabefb12ad70d999e40bdbc3b8ff91af1885",
+          "short_sha": "5c54aab"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-05T14:27:18+00:00",
+          "index": 17,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-05T14:30:50.408047+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33971864880",
+          "sha": "38a52b868d2fa4eac7c81567651ecabf494a53f7",
+          "short_sha": "38a52b8"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-04T17:55:46+00:00",
+          "index": 18,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-04T17:59:26.003254+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33903165569",
+          "sha": "649fb61aadbb87067eaf93ea4e8d7e123d4074c7",
+          "short_sha": "649fb61"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-03T11:47:26+00:00",
+          "index": 19,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-03T11:51:17.952912+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33751613024",
+          "sha": "9dcefa8d475ac52f7b7a6994d5643608bb5222bf",
+          "short_sha": "9dcefa8"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-01T19:12:06+00:00",
+          "index": 20,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-01T19:15:24.496617+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33548122000",
+          "sha": "39e4cffb0718fe165b92087b6f7dd29b581c6f26",
+          "short_sha": "39e4cff"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-31T11:19:02+00:00",
+          "index": 21,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-31T11:22:48.822290+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33386400892",
+          "sha": "b57e9a567d6b5a189a446401c2e77f8c40103d1a",
+          "short_sha": "b57e9a5"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-30T15:01:38+00:00",
+          "index": 22,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-30T15:05:12.634229+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33318469934",
+          "sha": "8b49a729e9af8c27cc701ad6b80db7b39b674f98",
+          "short_sha": "8b49a72"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "fd8d1ddcf4e8fea94ce6d1866144b93a57ca50358beff34780f5bf652cebdfa2",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=87da85dd0a6a431c1826f205354ed18a381b1796b9a1bd3139c2cd119a2e18e9|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-29T12:39:13+00:00",
+          "index": 23,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-29T12:42:54.167462+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33253043802",
+          "sha": "194cb74111e3ac732c83bde1a9563b2b94b7bea7",
+          "short_sha": "194cb74"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "355d5818a5c3943a74e0e0c76e2ca8863b7193e3be71056331d0026446528afd",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=d86fc7d916d1fa8fa866da01ea9c3b191999f3d758177ac153fc400e2b4b913a|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-28T17:36:13+00:00",
+          "index": 24,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-28T17:39:43.677019+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33195446721",
+          "sha": "e97eec0d344e7e08188ad270af7f5589d0245b65",
+          "short_sha": "e97eec0"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "355d5818a5c3943a74e0e0c76e2ca8863b7193e3be71056331d0026446528afd",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=d86fc7d916d1fa8fa866da01ea9c3b191999f3d758177ac153fc400e2b4b913a|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-28T15:45:56+00:00",
+          "index": 25,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-28T15:49:47.888256+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33186743420",
+          "sha": "26ea098e8fb66ded03b445b68e611df1acbfa260",
+          "short_sha": "26ea098"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "355d5818a5c3943a74e0e0c76e2ca8863b7193e3be71056331d0026446528afd",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=d86fc7d916d1fa8fa866da01ea9c3b191999f3d758177ac153fc400e2b4b913a|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-27T16:11:50+00:00",
+          "index": 26,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-27T16:15:59.152965+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33091959894",
+          "sha": "6e5fd9971ce3e4a77bba3b7e7367f0a3a1d98e1d",
+          "short_sha": "6e5fd99"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "355d5818a5c3943a74e0e0c76e2ca8863b7193e3be71056331d0026446528afd",
+            "corpus_manifest": "pgvector|synth.py=8a2c9de8f80191dd9226c5e62f10cecda7b3b2d11e83b69c63964ab737c26f4a|corpus.py=d86fc7d916d1fa8fa866da01ea9c3b191999f3d758177ac153fc400e2b4b913a|dim=1024,active=64",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-27T07:50:25+00:00",
+          "index": 27,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-27T07:54:02.985474+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33051411330",
+          "sha": "7f3f95d90006e85e7f0f5f7ec7cc535f4ee560a9",
+          "short_sha": "7f3f95d"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "benchmarks/memory/synth.py is not present at commit 502d88948b92721e83f19c6601abcbfbb38173e0",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-26T06:11:00+00:00",
+          "index": 28,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "corpus_hash",
+            "corpus_manifest"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-26T15:17:22.183182+00:00",
+          "run_url": "",
+          "sha": "502d88948b92721e83f19c6601abcbfbb38173e0",
+          "short_sha": "502d889"
+        }
+      ],
+      "sha256": "b4f90ab47136d8f9802ed478aec026cd93fa8cad7bab4e88a9ef5a8cf8dc8fdd",
+      "unrecorded_count": 28
+    },
+    {
+      "corpus_kind": "gold_v1",
+      "path": "site/public/benchmarks/ranking-quality-benchmark-data.json",
+      "recorded_count": 1,
+      "run_count": 21,
+      "runs": [
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-22T12:36:09+00:00",
+          "index": 0,
+          "missing_for_recorded": [],
+          "recorded": true,
+          "run_timestamp": "2026-11-22T12:56:11.925376+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/45024685723",
+          "sha": "ed969b62e42ef196b52dda86920802e964a34ca3",
+          "short_sha": "ed969b6"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-03T16:15:58+00:00",
+          "index": 1,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-03T16:17:27.744293+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/41672418371",
+          "sha": "d893324303b8014cea855d6d0307c94b13b9b9b9",
+          "short_sha": "d893324"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-03T14:38:04+00:00",
+          "index": 2,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-03T14:39:48.613841+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/41655637507",
+          "sha": "665fefeaeec1d342ba054046c70e080425d6c52e",
+          "short_sha": "665fefe"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-06T10:06:20+00:00",
+          "index": 3,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-06T10:07:46.167969+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37447548144",
+          "sha": "125fde3da214649f319cb54e5f87b96f2ed3575c",
+          "short_sha": "125fde3"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-04T12:04:02+00:00",
+          "index": 4,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-04T12:05:36.393495+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37200839908",
+          "sha": "559cda7eeaf15df68c77b2c2d864d62403e6a3f3",
+          "short_sha": "559cda7"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-04T11:43:40+00:00",
+          "index": 5,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-04T11:45:11.689549+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37199712030",
+          "sha": "4a9c868fb5b2f0b14c0ca3eb70ca5ec1149dd650",
+          "short_sha": "4a9c868"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-26T11:24:49+00:00",
+          "index": 6,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-26T11:26:12.444948+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/36238741299",
+          "sha": "0f087d297dd9a6c1ccfd06ea138e022bb511b69a",
+          "short_sha": "0f087d2"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-21T08:44:05+00:00",
+          "index": 7,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-21T08:45:40.878554+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35579450295",
+          "sha": "ecfe91b90e8ca388f65e929892723aec103ba37b",
+          "short_sha": "ecfe91b"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-19T13:25:13+00:00",
+          "index": 8,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-20T09:30:30.489079+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35502433194",
+          "sha": "eae9cf9603f8943112e2cc421a09e9f3f5de8445",
+          "short_sha": "eae9cf9"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-18T10:52:59+00:00",
+          "index": 9,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-18T10:54:42.192588+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35336894261",
+          "sha": "9228c91bc0a4dca7a569b51bf5bbb84fd25d066c",
+          "short_sha": "9228c91"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-12T12:53:05+00:00",
+          "index": 10,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-12T12:55:10.194162+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34694896296",
+          "sha": "26a071eda60b00519e11d0e61b0cbf4e1c1e1023",
+          "short_sha": "26a071e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-10T14:29:04+00:00",
+          "index": 11,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-10T14:30:28.816521+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34489361045",
+          "sha": "93fed0e605a3da67e23ea66b746cd1cf3d11acae",
+          "short_sha": "93fed0e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-09T20:10:40+00:00",
+          "index": 12,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-09T20:12:07.189758+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34399462465",
+          "sha": "6028a2f71fc649c640ccf8ed2a3d2c528748f887",
+          "short_sha": "6028a2f"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-09T08:17:07+00:00",
+          "index": 13,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-09T08:18:29.025239+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34328279573",
+          "sha": "ae0272d64580eda6c10b2b63bcdf769d24720f21",
+          "short_sha": "ae0272d"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-07T15:02:33+00:00",
+          "index": 14,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-07T15:04:34.106987+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34136207681",
+          "sha": "0fd9b3e849bddb857340d21b369e77c088ec4099",
+          "short_sha": "0fd9b3e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-07T12:21:23+00:00",
+          "index": 15,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-07T12:22:46.885180+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34121431377",
+          "sha": "5c54aabefb12ad70d999e40bdbc3b8ff91af1885",
+          "short_sha": "5c54aab"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "corpus_manifest": "gold_set_v1.json=5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-05T14:27:18+00:00",
+          "index": 16,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-05T14:28:40.429780+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33971864880",
+          "sha": "38a52b868d2fa4eac7c81567651ecabf494a53f7",
+          "short_sha": "38a52b8"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "4a6c714697c88f0c2cde9a0c766e900cd07f2b6e46f895f72c7311c50156985d",
+            "corpus_manifest": "gold_set_v1.json=4a6c714697c88f0c2cde9a0c766e900cd07f2b6e46f895f72c7311c50156985d",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-04T17:55:46+00:00",
+          "index": 17,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-04T17:57:13.389440+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33903165569",
+          "sha": "649fb61aadbb87067eaf93ea4e8d7e123d4074c7",
+          "short_sha": "649fb61"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "4a6c714697c88f0c2cde9a0c766e900cd07f2b6e46f895f72c7311c50156985d",
+            "corpus_manifest": "gold_set_v1.json=4a6c714697c88f0c2cde9a0c766e900cd07f2b6e46f895f72c7311c50156985d",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-03T11:47:26+00:00",
+          "index": 18,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-03T11:48:48.715574+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33751613024",
+          "sha": "9dcefa8d475ac52f7b7a6994d5643608bb5222bf",
+          "short_sha": "9dcefa8"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "4a6c714697c88f0c2cde9a0c766e900cd07f2b6e46f895f72c7311c50156985d",
+            "corpus_manifest": "gold_set_v1.json=4a6c714697c88f0c2cde9a0c766e900cd07f2b6e46f895f72c7311c50156985d",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-01T19:12:06+00:00",
+          "index": 19,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-01T19:13:31.096516+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33548122000",
+          "sha": "39e4cffb0718fe165b92087b6f7dd29b581c6f26",
+          "short_sha": "39e4cff"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": "4a6c714697c88f0c2cde9a0c766e900cd07f2b6e46f895f72c7311c50156985d",
+            "corpus_manifest": "gold_set_v1.json=4a6c714697c88f0c2cde9a0c766e900cd07f2b6e46f895f72c7311c50156985d",
+            "reason": null,
+            "status": "derived"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-31T11:19:02+00:00",
+          "index": 20,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-31T11:20:32.350148+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33386400892",
+          "sha": "b57e9a567d6b5a189a446401c2e77f8c40103d1a",
+          "short_sha": "b57e9a5"
+        }
+      ],
+      "sha256": "b6571220ab027f2d74e27aaff1ef2935581febfb49a00e91122af3f2fe59b6d1",
+      "unrecorded_count": 20
+    },
+    {
+      "corpus_kind": null,
+      "path": "site/public/benchmarks/write-pipeline-benchmark-data.json",
+      "recorded_count": 0,
+      "run_count": 21,
+      "runs": [
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-22T12:36:09+00:00",
+          "index": 0,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-22T12:55:41.387960+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/45024685723",
+          "sha": "ed969b62e42ef196b52dda86920802e964a34ca3",
+          "short_sha": "ed969b6"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-03T16:15:58+00:00",
+          "index": 1,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-03T16:17:31.626187+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/41672418371",
+          "sha": "d893324303b8014cea855d6d0307c94b13b9b9b9",
+          "short_sha": "d893324"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-11-03T14:38:04+00:00",
+          "index": 2,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-11-03T14:39:20.737843+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/41655637507",
+          "sha": "665fefeaeec1d342ba054046c70e080425d6c52e",
+          "short_sha": "665fefe"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-06T10:06:20+00:00",
+          "index": 3,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-06T10:07:58.565366+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37447548144",
+          "sha": "125fde3da214649f319cb54e5f87b96f2ed3575c",
+          "short_sha": "125fde3"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-04T12:04:02+00:00",
+          "index": 4,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-04T12:05:36.534003+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37200839908",
+          "sha": "559cda7eeaf15df68c77b2c2d864d62403e6a3f3",
+          "short_sha": "559cda7"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-10-04T11:43:40+00:00",
+          "index": 5,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-10-04T11:45:25.109139+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/37199712030",
+          "sha": "4a9c868fb5b2f0b14c0ca3eb70ca5ec1149dd650",
+          "short_sha": "4a9c868"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-26T11:24:49+00:00",
+          "index": 6,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-26T11:26:24.840934+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/36238741299",
+          "sha": "0f087d297dd9a6c1ccfd06ea138e022bb511b69a",
+          "short_sha": "0f087d2"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-21T08:44:05+00:00",
+          "index": 7,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-21T08:45:33.457606+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35579450295",
+          "sha": "ecfe91b90e8ca388f65e929892723aec103ba37b",
+          "short_sha": "ecfe91b"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-19T13:25:13+00:00",
+          "index": 8,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-20T09:30:34.384859+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35502433194",
+          "sha": "eae9cf9603f8943112e2cc421a09e9f3f5de8445",
+          "short_sha": "eae9cf9"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-18T10:52:59+00:00",
+          "index": 9,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-18T10:54:40.283289+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/35336894261",
+          "sha": "9228c91bc0a4dca7a569b51bf5bbb84fd25d066c",
+          "short_sha": "9228c91"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-12T12:53:05+00:00",
+          "index": 10,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-12T12:54:38.044007+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34694896296",
+          "sha": "26a071eda60b00519e11d0e61b0cbf4e1c1e1023",
+          "short_sha": "26a071e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-10T14:29:04+00:00",
+          "index": 11,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-10T14:30:33.945939+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34489361045",
+          "sha": "93fed0e605a3da67e23ea66b746cd1cf3d11acae",
+          "short_sha": "93fed0e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-09T20:10:40+00:00",
+          "index": 12,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-09T20:12:04.891278+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34399462465",
+          "sha": "6028a2f71fc649c640ccf8ed2a3d2c528748f887",
+          "short_sha": "6028a2f"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-09T08:17:07+00:00",
+          "index": 13,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-09T08:18:37.636948+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34328279573",
+          "sha": "ae0272d64580eda6c10b2b63bcdf769d24720f21",
+          "short_sha": "ae0272d"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-07T15:02:33+00:00",
+          "index": 14,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-07T15:04:33.773483+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34136207681",
+          "sha": "0fd9b3e849bddb857340d21b369e77c088ec4099",
+          "short_sha": "0fd9b3e"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-07T12:21:23+00:00",
+          "index": 15,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-07T12:22:52.360068+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/34121431377",
+          "sha": "5c54aabefb12ad70d999e40bdbc3b8ff91af1885",
+          "short_sha": "5c54aab"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-05T14:27:18+00:00",
+          "index": 16,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-05T14:28:47.984995+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33971864880",
+          "sha": "38a52b868d2fa4eac7c81567651ecabf494a53f7",
+          "short_sha": "38a52b8"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-04T17:55:46+00:00",
+          "index": 17,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-04T17:57:17.693968+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33903165569",
+          "sha": "649fb61aadbb87067eaf93ea4e8d7e123d4074c7",
+          "short_sha": "649fb61"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-03T11:47:26+00:00",
+          "index": 18,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-03T11:49:01.889660+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33751613024",
+          "sha": "9dcefa8d475ac52f7b7a6994d5643608bb5222bf",
+          "short_sha": "9dcefa8"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-09-01T19:12:06+00:00",
+          "index": 19,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-09-01T19:13:30.156923+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33548122000",
+          "sha": "39e4cffb0718fe165b92087b6f7dd29b581c6f26",
+          "short_sha": "39e4cff"
+        },
+        {
+          "derived_corpus_identity": {
+            "corpus_hash": null,
+            "corpus_manifest": null,
+            "reason": "artifact kind has no registered corpus identity",
+            "status": "unavailable"
+          },
+          "git_commit_present": true,
+          "git_commit_timestamp": "2026-08-31T11:19:02+00:00",
+          "index": 20,
+          "missing_for_recorded": [
+            "runner_cpu_model",
+            "runner_cpu_count",
+            "runner_ram_mib",
+            "dirty",
+            "corpus_status",
+            "registered_corpus_identity"
+          ],
+          "recorded": false,
+          "run_timestamp": "2026-08-31T11:20:32.595351+00:00",
+          "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/33386400892",
+          "sha": "b57e9a567d6b5a189a446401c2e77f8c40103d1a",
+          "short_sha": "b57e9a5"
+        }
+      ],
+      "sha256": "4fc30d98bfa5e462e412e2914b169bf84ed015adb77056b5c58359419589418f",
+      "unrecorded_count": 21
+    }
+  ],
+  "checker": "benchmarks/scripts/check_reproducibility.py",
+  "format": "benchmark-provenance-audit.v1",
+  "source_of_truth": "benchmarks/scripts/audit_benchmark_provenance.py",
+  "summary": {
+    "artifact_count": 5,
+    "corpus_less_run_count": 103,
+    "corpus_registered_run_count": 50,
+    "derivable_commit_count": 152,
+    "derivable_corpus_identity_count": 49,
+    "missing_commit_count": 1,
+    "newly_recorded": 0,
+    "recorded_count": 2,
+    "run_count": 153,
+    "unavailable_corpus_identity_count": 1,
+    "unrecorded_count": 151
+  }
+}
