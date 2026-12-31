@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue"
 import { useRoute, useRouter } from "vue-router"
-import { CheckCircle2, LockKeyhole } from "@lucide/vue"
+import { CheckCircle2, LockKeyhole, TriangleAlert } from "@lucide/vue"
 import {
   LOGIN_FOOTER_LEFT,
   LOGIN_FOOTER_RIGHT,
@@ -92,7 +92,10 @@ const buttonDisabled = computed(
 const describedBy = computed(() =>
   feedback.value ? "operator-pat-help operator-pat-error" : "operator-pat-help",
 )
-const feedbackIcon = computed(() => (feedback.value?.icon === "check" ? CheckCircle2 : null))
+const feedbackIcon = computed(() => {
+  if (feedback.value?.icon === "check") return CheckCircle2
+  return feedback.value?.icon === "alert" ? TriangleAlert : null
+})
 // The only notice with an icon is the signed-out check; the return-target
 // notice holds its own lock mark because it renders a mono target beside it.
 const noticeIcon = computed(() => (notice.value ? CheckCircle2 : null))

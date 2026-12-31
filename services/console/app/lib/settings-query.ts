@@ -13,6 +13,20 @@ export function serializeSettingsQuery(section: SettingsSection): URLSearchParam
   return params
 }
 
+/**
+ * Route query for a section change: default section serializes to no field,
+ * while a string `?state=` preview override is carried through unchanged and
+ * null/repeated values are omitted.
+ */
+export function settingsRouteQuery(
+  section: SettingsSection,
+  currentQuery: Record<string, unknown>,
+): Record<string, string> {
+  const query: Record<string, string> = Object.fromEntries(serializeSettingsQuery(section))
+  if (typeof currentQuery.state === "string") query.state = currentQuery.state
+  return query
+}
+
 export function settingsHref(section: SettingsSection): string {
   const query = serializeSettingsQuery(section).toString()
   return query ? `/settings?${query}` : "/settings"

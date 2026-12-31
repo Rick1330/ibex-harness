@@ -1,0 +1,4 @@
+
+> @ibex/console@0.1.0 typecheck /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-console-demo-parity/services/console
+> nuxt typecheck
+

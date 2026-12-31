@@ -1,0 +1,11 @@
+[WebServer] (node:119672) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+Running 2 tests using 1 worker
+
+(node:121720) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 e2e/real-clean-browser-journey.spec.ts:53:1 › a clean browser signs in, reads a live page, rotates an access cookie, and signs out (42.1s)
+  ✓  2 e2e/real-clean-browser-journey.spec.ts:293:1 › development logout clears cookies but does not revoke the access token (known limitation) (5.7s)
+
+  2 passed (1.4m)

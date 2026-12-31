@@ -91,7 +91,8 @@ const nextRule = computed(() =>
 
 function detailHref(ruleId: string, snapshotId = props.snapshot.id): string {
   const href = policyRuleDetailHref(ruleId, { tab: "overview", snapshot: snapshotId, rev: null })
-  return `${href}?return=${encodeURIComponent(props.returnTo)}`
+  const separator = href.includes("?") ? "&" : "?"
+  return `${href}${separator}return=${encodeURIComponent(props.returnTo)}`
 }
 
 function goRule(ruleId: string): void {

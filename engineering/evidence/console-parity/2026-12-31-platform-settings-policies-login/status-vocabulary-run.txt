@@ -1,0 +1,1 @@
+check-status-vocabulary: the four surfaces state one vocabulary and one status per capability

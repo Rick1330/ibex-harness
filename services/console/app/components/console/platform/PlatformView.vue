@@ -226,7 +226,7 @@ const shortcutGroups = [
       <PlatformGapsPanel :resolved="resolved" />
     </template>
 
-    <PlatformQueuePanel v-else-if="state.tab === 'pipeline'" :items="queueItems" :resolved="resolved" />
+    <PlatformQueuePanel v-else-if="state.tab === 'pipeline'" :items="queueItems" />
     <PlatformRecoveryPanel v-else-if="state.tab === 'recovery'" :items="recoveryItems" />
     <PlatformRawPanel v-else :health="health" @retry="refreshHealth" />
 
