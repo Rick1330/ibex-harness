@@ -1071,7 +1071,7 @@ export function auditStatusLine(events: AuditEvent[] = auditEvents): AuditStatus
   const counts = auditResultCounts(events)
   return {
     tone: "muted",
-    text: "Sample events. The audit stream isn't connected, so integrity can't be checked yet.",
+    text: "Events. The audit stream isn't connected, so integrity can't be checked yet.",
     detail: `${formatGovernNumber(events.length)} events in this range: ${counts.applied} applied, ${counts.rejected} rejected, ${counts.retrying} retrying, ${counts.deadLettered} dead-lettered.`,
   }
 }

@@ -421,6 +421,20 @@ export function transcriptTurns(conversation: ProposedConversation, memory: Prop
 }
 
 /**
+ * The short operation label for a turn-step button.
+ *
+ * The transcript turn carries tool calls and memory writes, not the demo's
+ * `operation` string. A turn's first tool names the operation; a turn with no
+ * tool falls back to `Message`, mirroring the demo's `none` case. The demo splits
+ * an operation at ` · `, so only the leading part is used here too.
+ */
+export function turnStepLabel(turn: TranscriptTurn): string {
+  const name = turn.tools[0]?.name.trim()
+  if (!name) return "Message"
+  return name.split(" · ")[0] || "Message"
+}
+
+/**
  * The transcript's totals, for the `Show` toolbar.
  *
  * Every count is the length of a list the proposed contract carries. The board's

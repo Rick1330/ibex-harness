@@ -23,6 +23,7 @@ import {
   transcriptTurns,
   turnColumns,
   turnMatches,
+  turnStepLabel,
   turnTraceHref,
 } from "../app/lib/session-detail"
 import { fixtures } from "../app/lib/v2-fixtures"
@@ -190,6 +191,18 @@ describe("transcript", () => {
     // The redacted address is not in the rendered text, so it cannot match.
     expect(turnMatches(turns[1]!, "Bridge Street")).toBe(false)
     expect(turnMatches(turns[1]!, "")).toBe(true)
+  })
+
+  it("labels a turn step from its first tool and falls back to Message", () => {
+    expect(turnStepLabel(turns[0]!)).toBe("lookup_order")
+    expect(turnStepLabel(turns[1]!)).toBe("reroute_parcel")
+    expect(turnStepLabel({ ...turns[0]!, tools: [] })).toBe("Message")
+    expect(
+      turnStepLabel({
+        ...turns[0]!,
+        tools: [{ ...turns[0]!.tools[0]!, name: "lookup_order · 48213" }],
+      }),
+    ).toBe("lookup_order")
   })
 })
 

@@ -10,10 +10,10 @@ import {
   Plus,
   Radio,
 } from "@lucide/vue"
-import GovernAboutPopover from "@/components/console/govern/primitives/GovernAboutPopover.vue"
+import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
+import IxPanel from "@/components/ix/IxPanel.vue"
 import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
 import GovernCopyId from "@/components/console/govern/primitives/GovernCopyId.vue"
-import GovernDataSourceChip from "@/components/console/govern/primitives/GovernDataSourceChip.vue"
 import GovernDecisionPill from "@/components/console/govern/primitives/GovernDecisionPill.vue"
 import GovernEffectTag from "@/components/console/govern/primitives/GovernEffectTag.vue"
 import GovernEmptyValue from "@/components/console/govern/primitives/GovernEmptyValue.vue"
@@ -92,7 +92,6 @@ const compareHref = computed(() =>
     : null,
 )
 
-const about = ref<InstanceType<typeof GovernAboutPopover> | null>(null)
 const copied = ref(false)
 
 async function copyRaw(): Promise<void> {
@@ -116,64 +115,10 @@ function ruleHref(ruleId: string): string {
 
 <template>
   <div class="mx-auto flex w-full max-w-[100rem] min-w-0 flex-1 flex-col gap-3 pb-2">
-    <header class="min-w-0">
-      <div class="flex items-center justify-between gap-3">
-        <NuxtLink :to="returnTo" class="inline-flex items-center gap-1.5 rounded text-xs text-fg-3 transition-colors hover:text-fg-1">
-          <ChevronLeft :size="13" :stroke-width="1.9" aria-hidden="true" />
-          Back to policies
-        </NuxtLink>
-        <div class="flex items-center gap-0.5">
-          <NuxtLink
-            v-if="newer"
-            :to="policySnapshotHref(newer.id)"
-            class="inline-flex h-7 items-center gap-1 rounded px-1.5 text-[0.6875rem] text-fg-3 hover:bg-raised hover:text-fg-1"
-            :aria-label="`Newer snapshot ${newer.id}`"
-          >
-            <ChevronLeft :size="12" :stroke-width="2" aria-hidden="true" /> Newer
-          </NuxtLink>
-          <NuxtLink
-            v-if="older"
-            :to="policySnapshotHref(older.id)"
-            class="inline-flex h-7 items-center gap-1 rounded px-1.5 text-[0.6875rem] text-fg-3 hover:bg-raised hover:text-fg-1"
-            :aria-label="`Older snapshot ${older.id}`"
-          >
-            Older <ChevronRight :size="12" :stroke-width="2" aria-hidden="true" />
-          </NuxtLink>
-        </div>
-      </div>
-
-      <div class="mt-3.5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-        <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-            <h1 class="font-mono ix-page-title text-fg-1">{{ snapshot.id }}</h1>
-            <span
-              class="inline-flex h-5.5 items-center gap-1 rounded-full border px-2 text-xs leading-none font-medium"
-              :class="stateLabel === 'live' ? 'border-transparent bg-transparent text-ok' : 'border-line bg-raised text-fg-2'"
-            >
-              <Radio :size="10" :stroke-width="2.2" aria-hidden="true" />
-              {{ stateLabel === "live" ? "Live" : "Superseded" }}
-            </span>
-            <GovernCopyId :id="snapshot.id" label="Snapshot ID" icon-only />
-            <GovernHashTag :hash="snapshot.digest" label="snapshot digest" />
-          </div>
-          <p class="mt-1 max-w-3xl text-sm leading-5 text-fg-2">{{ snapshot.message }}</p>
-          <p class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-3">
-            <span>Effective {{ formatGovernStamp(snapshot.effectiveFrom) }}</span>
-            <span aria-hidden="true">·</span>
-            <span>Published {{ formatGovernStamp(snapshot.publishedAt) }} by {{ snapshot.publishedBy }}</span>
-            <span aria-hidden="true">·</span>
-            <span class="font-mono">{{ rules.length }} rules</span>
-          </p>
-          <p v-if="snapshot.metadataNote" class="mt-2 inline-flex items-start gap-1.5 rounded-md border border-line-subtle bg-surface-2 px-2 py-1 text-xs leading-5 text-fg-2">
-            <Info :size="12" :stroke-width="1.9" class="mt-1 shrink-0 text-fg-3" aria-hidden="true" />
-            <span class="text-fg-2">{{ snapshot.metadataNote }}</span>
-          </p>
-        </div>
-
-        <div class="flex shrink-0 flex-wrap items-center gap-2">
-          <GovernDataSourceChip :live="false" @open="about?.open()" />
-    <GovernAboutPopover
-      ref="about"
+    <ConsolePageHeader
+      :title="snapshot.id"
+      state="illustrative"
+      title-mono
       :verdict="`Snapshot ${snapshot.id} is shown as published.`"
       contract="operator.policies.snapshots.v1"
       scope="org_demo_42 · workspace ws_42"
@@ -181,15 +126,68 @@ function ruleHref(ruleId: string): string {
       coverage="Preview fixtures · no policy read model connected"
       phase="D5 · Phase B2"
       claim="No enforcement, audit, or billing claim."
-    />
-          <NuxtLink v-if="compareHref" :to="compareHref" class="ix-button-secondary h-8 gap-1.5 px-2.5 text-xs">
-            <GitCompareArrows :size="13" :stroke-width="1.8" aria-hidden="true" />
-            Compare with previous
+    >
+      <template #back>
+        <div class="mb-1 flex items-center justify-between gap-3">
+          <NuxtLink :to="returnTo" class="inline-flex items-center gap-1.5 rounded text-xs text-fg-3 transition-colors hover:text-fg-1">
+            <ChevronLeft :size="13" :stroke-width="1.9" aria-hidden="true" />
+            Back to policies
           </NuxtLink>
-          <GovernLockedAction label="New snapshot" :icon="Plus" variant="primary" />
+          <div class="flex items-center gap-0.5">
+            <NuxtLink
+              v-if="newer"
+              :to="policySnapshotHref(newer.id)"
+              class="inline-flex h-7 items-center gap-1 rounded px-1.5 text-[0.6875rem] text-fg-3 hover:bg-raised hover:text-fg-1"
+              :aria-label="`Newer snapshot ${newer.id}`"
+            >
+              <ChevronLeft :size="12" :stroke-width="2" aria-hidden="true" /> Newer
+            </NuxtLink>
+            <NuxtLink
+              v-if="older"
+              :to="policySnapshotHref(older.id)"
+              class="inline-flex h-7 items-center gap-1 rounded px-1.5 text-[0.6875rem] text-fg-3 hover:bg-raised hover:text-fg-1"
+              :aria-label="`Older snapshot ${older.id}`"
+            >
+              Older <ChevronRight :size="12" :stroke-width="2" aria-hidden="true" />
+            </NuxtLink>
+          </div>
         </div>
+      </template>
+
+      <div class="flex min-w-0 flex-col">
+        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          <span
+            class="inline-flex h-5.5 items-center gap-1 rounded-full border px-2 text-xs leading-none font-medium"
+            :class="stateLabel === 'live' ? 'border-transparent bg-transparent text-ok' : 'border-line bg-raised text-fg-2'"
+          >
+            <Radio :size="10" :stroke-width="2.2" aria-hidden="true" />
+            {{ stateLabel === "live" ? "Live" : "Superseded" }}
+          </span>
+          <GovernCopyId :id="snapshot.id" label="Snapshot ID" icon-only />
+          <GovernHashTag :hash="snapshot.digest" label="snapshot digest" />
+        </div>
+        <p class="mt-1 mb-0 max-w-3xl text-sm leading-5 text-fg-2">{{ snapshot.message }}</p>
+        <p class="mt-1.5 mb-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-3">
+          <span>Effective {{ formatGovernStamp(snapshot.effectiveFrom) }}</span>
+          <span aria-hidden="true">·</span>
+          <span>Published {{ formatGovernStamp(snapshot.publishedAt) }} by {{ snapshot.publishedBy }}</span>
+          <span aria-hidden="true">·</span>
+          <span class="font-mono">{{ rules.length }} rules</span>
+        </p>
+        <p v-if="snapshot.metadataNote" class="mt-2 mb-0 inline-flex items-start gap-1.5 self-start rounded-md border border-line-subtle bg-surface-2 px-2 py-1 text-xs leading-5 text-fg-2">
+          <Info :size="12" :stroke-width="1.9" class="mt-1 shrink-0 text-fg-3" aria-hidden="true" />
+          <span class="text-fg-2">{{ snapshot.metadataNote }}</span>
+        </p>
       </div>
-    </header>
+
+      <template #actions>
+        <NuxtLink v-if="compareHref" :to="compareHref" class="ix-button-secondary h-8 gap-1.5 px-2.5 text-xs">
+          <GitCompareArrows :size="13" :stroke-width="1.8" aria-hidden="true" />
+          Compare with previous
+        </NuxtLink>
+        <GovernLockedAction label="New snapshot" :icon="Plus" variant="primary" />
+      </template>
+    </ConsolePageHeader>
 
     <GovernCaveat v-if="changes.metadataOnly" tone="info" title="No rule bytes changed.">
       Every rule in this snapshot is identical to {{ snapshot.previousId }}; only the release note differs.
@@ -211,37 +209,27 @@ function ruleHref(ruleId: string): string {
 
     <div class="min-w-0">
       <div v-if="state.tab === 'overview'" class="flex flex-col gap-3">
-        <section class="rounded-lg border border-line-subtle bg-surface-1" aria-labelledby="snapshot-lifecycle">
-          <header class="border-b border-line-subtle px-4 py-2.5">
-            <h2 id="snapshot-lifecycle" class="text-sm font-semibold text-fg-1">How this snapshot was published</h2>
-          </header>
-          <div class="px-4 py-3">
-            <PolicyLifecycleStepper :steps="lifecycle" />
-          </div>
-        </section>
+        <IxPanel title="How this snapshot was published" :heading-level="2">
+          <PolicyLifecycleStepper :steps="lifecycle" />
+        </IxPanel>
 
         <div class="grid gap-3 lg:grid-cols-2">
-          <section class="rounded-lg border border-line-subtle bg-surface-1" aria-labelledby="snapshot-changes">
-            <header class="border-b border-line-subtle px-4 py-2.5">
-              <h2 id="snapshot-changes" class="text-sm font-semibold text-fg-1">What changed</h2>
-              <p class="mt-0.5 text-xs text-fg-3">Compared with {{ snapshot.previousId ?? "no earlier snapshot" }}</p>
-            </header>
-            <div class="px-4 py-3">
-              <p class="text-sm leading-6 text-fg-1">
-                <template v-if="changes.metadataOnly">{{ changes.reason }}</template>
-                <template v-else-if="changes.changed === 0">No rule changed in this snapshot.</template>
-                <template v-else>{{ changes.changed }} rules changed: {{ changes.names.join(", ") }}.</template>
-              </p>
-              <ul v-if="changes.names.length" class="mt-2 flex flex-wrap gap-1.5">
-                <li v-for="name in changes.names" :key="name" class="ix-preview-chip">{{ name }}</li>
-              </ul>
-            </div>
-          </section>
+          <IxPanel
+            title="What changed"
+            :sub="`Compared with ${snapshot.previousId ?? 'no earlier snapshot'}`"
+            :heading-level="2"
+          >
+            <p class="text-sm leading-6 text-fg-1">
+              <template v-if="changes.metadataOnly">{{ changes.reason }}</template>
+              <template v-else-if="changes.changed === 0">No rule changed in this snapshot.</template>
+              <template v-else>{{ changes.changed }} rules changed: {{ changes.names.join(", ") }}.</template>
+            </p>
+            <ul v-if="changes.names.length" class="mt-2 flex flex-wrap gap-1.5">
+              <li v-for="name in changes.names" :key="name" class="ix-preview-chip">{{ name }}</li>
+            </ul>
+          </IxPanel>
 
-          <section class="rounded-lg border border-line-subtle bg-surface-1" aria-labelledby="snapshot-facts">
-            <header class="border-b border-line-subtle px-4 py-2.5">
-              <h2 id="snapshot-facts" class="text-sm font-semibold text-fg-1">Snapshot facts</h2>
-            </header>
+          <IxPanel title="Snapshot facts" :heading-level="2" flush>
             <dl class="divide-y divide-line-subtle">
               <div class="flex items-baseline justify-between gap-3 px-4 py-2">
                 <dt class="text-xs text-fg-3">Effective from</dt>
@@ -269,7 +257,7 @@ function ruleHref(ruleId: string): string {
                 <dd><GovernHashTag :hash="snapshot.digest" label="snapshot digest" /></dd>
               </div>
             </dl>
-          </section>
+          </IxPanel>
         </div>
 
         <GovernCaveat v-if="provenance.partial > 0" tone="warning" title="Partial provenance.">
@@ -277,7 +265,7 @@ function ruleHref(ruleId: string): string {
         </GovernCaveat>
       </div>
 
-      <div v-else-if="state.tab === 'rules'" class="overflow-hidden rounded-lg border border-line-subtle bg-surface-1">
+      <div v-else-if="state.tab === 'rules'" class="overflow-hidden rounded-lg border border-line-subtle bg-surface">
         <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Rules in this snapshot, scrollable">
           <table class="ix-agent-table" aria-label="Rules in this snapshot">
             <thead>
@@ -328,10 +316,10 @@ function ruleHref(ruleId: string): string {
       </div>
 
       <div v-else-if="state.tab === 'runs'" class="flex flex-col gap-3">
-        <div v-if="runs.length === 0" class="rounded-lg border border-dashed border-line-subtle bg-surface-1/40 px-4 py-8 text-center text-xs text-fg-3">
+        <div v-if="runs.length === 0" class="rounded-lg border border-dashed border-line-subtle bg-surface/40 px-4 py-8 text-center text-xs text-fg-3">
           No linked runs for this snapshot.
         </div>
-        <div v-else class="overflow-hidden rounded-lg border border-line-subtle bg-surface-1">
+        <div v-else class="overflow-hidden rounded-lg border border-line-subtle bg-surface">
           <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Runs in this snapshot, scrollable">
             <table class="ix-agent-table" aria-label="Runs in this snapshot">
               <thead>
@@ -373,7 +361,7 @@ function ruleHref(ruleId: string): string {
           <p class="text-xs text-fg-3">The raw snapshot payload as published.</p>
           <button
             type="button"
-            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-line-subtle bg-surface-1 px-2.5 text-xs text-fg-2 transition-colors hover:border-line hover:text-fg-1"
+            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-line-subtle bg-surface px-2.5 text-xs text-fg-2 transition-colors hover:border-line hover:text-fg-1"
             @click="copyRaw"
           >
             <Check v-if="copied" :size="12" :stroke-width="2.2" class="text-ok" aria-hidden="true" />
@@ -381,7 +369,7 @@ function ruleHref(ruleId: string): string {
             {{ copied ? "Copied" : "Copy JSON" }}
           </button>
         </div>
-        <pre class="ix-scroll max-h-[38rem] overflow-auto rounded-lg border border-line-subtle bg-surface-1 px-4 py-3 font-mono text-[0.6875rem] leading-5 text-fg-2" tabindex="0" role="region" aria-label="Raw snapshot JSON">{{ raw }}</pre>
+        <pre class="ix-scroll max-h-[38rem] overflow-auto rounded-lg border border-line-subtle bg-surface px-4 py-3 font-mono text-[0.6875rem] leading-5 text-fg-2" tabindex="0" role="region" aria-label="Raw snapshot JSON">{{ raw }}</pre>
         <p class="font-mono text-[0.625rem] text-fg-3">{{ policyRawSnapshot(snapshot.id).length }} rules · digest {{ snapshot.digest.slice(0, 19) }}…</p>
       </div>
     </div>

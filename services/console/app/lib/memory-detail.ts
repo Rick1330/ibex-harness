@@ -43,7 +43,7 @@ import type {
 export type MemoryTabId = "overview" | "history" | "retrievals" | "lineage" | "evidence"
 
 export const MEMORY_TABS: { id: MemoryTabId; label: string; segment: string }[] = [
-  { id: "overview", label: "Overview", segment: "" },
+  { id: "overview", label: "Summary", segment: "" },
   { id: "history", label: "History", segment: "history" },
   { id: "retrievals", label: "Retrievals", segment: "retrievals" },
   { id: "lineage", label: "Lineage", segment: "lineage" },

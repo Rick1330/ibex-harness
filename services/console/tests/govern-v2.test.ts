@@ -207,7 +207,7 @@ describe("audit data", () => {
     expect(auditIntegrity).toBeNull()
     expect(AUDIT_INTEGRITY_PENDING).toBe("Integrity checks aren't connected. No verification claim is made.")
     expect(auditStatusLine().text).toBe(
-      "Sample events. The audit stream isn't connected, so integrity can't be checked yet.",
+      "Events. The audit stream isn't connected, so integrity can't be checked yet.",
     )
   })
 

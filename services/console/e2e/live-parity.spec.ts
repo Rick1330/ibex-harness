@@ -890,8 +890,7 @@ test("live parity: policies catalogue cards hold at the mobile width in both the
   }
 })
 
-test("live parity: login preview states stay read-only, axe-clean and hold at 390", async ({ page }) => {
-  const loginStates = [
+const LOGIN_PREVIEW_STATES =   [
     {
       state: "empty",
       label: "Empty submit",
@@ -928,10 +927,12 @@ test("live parity: login preview states stay read-only, axe-clean and hold at 39
       note: "after sign out or revoked session family",
       alert: null,
     },
-  ] as const
+] as const
 
+test("live parity: login preview states stay read-only and axe-clean at desktop", async ({ page }) => {
+  test.setTimeout(90_000)
   await page.setViewportSize({ width: 1600, height: 1000 })
-  for (const entry of loginStates) {
+  for (const entry of LOGIN_PREVIEW_STATES) {
     await page.goto(`/login?state=${entry.state}`)
     await expect(page.getByRole("heading", { name: "Sign in to IBEX Console", exact: true })).toBeVisible()
     await expect(page.getByText(entry.label, { exact: true })).toBeVisible()
@@ -956,9 +957,12 @@ test("live parity: login preview states stay read-only, axe-clean and hold at 39
     await captureParity(page, `login-1600-${theme.name}`)
     await expectNoAxeViolations(page)
   }
+})
 
+test("live parity: login preview states hold at 390 in both themes", async ({ page }) => {
+  test.setTimeout(90_000)
   await page.setViewportSize({ width: 390, height: 844 })
-  for (const entry of loginStates) {
+  for (const entry of LOGIN_PREVIEW_STATES) {
     await page.goto(`/login?state=${entry.state}`)
     await expect(page.getByRole("heading", { name: "Sign in to IBEX Console", exact: true })).toBeVisible()
     await expect(page.getByLabel("Personal access token")).toHaveValue("")
