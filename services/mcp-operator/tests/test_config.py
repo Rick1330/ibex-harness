@@ -305,6 +305,11 @@ def test_policy_key_configuration_is_validated_at_construction() -> None:
         Settings(enabled=False, policy_public_keys='{"v1": "not-a-pem"}')
     with pytest.raises(ValueError, match="REVOKED_KEY_IDS requires"):
         Settings(enabled=False, policy_revoked_key_ids="v1")
+    with pytest.raises(
+        ValueError,
+        match="IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH requires IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS",
+    ):
+        Settings(enabled=False, policy_min_epoch=1)
     with pytest.raises(ValueError):
         Settings(enabled=False, policy_min_epoch=-1)
     valid = Settings(
@@ -315,6 +320,24 @@ def test_policy_key_configuration_is_validated_at_construction() -> None:
     )
     assert valid.policy_revoked_key_id_list == ("v1",)
     assert valid.policy_min_epoch == 3
+
+
+def test_policy_min_epoch_requires_keys_even_when_enabled_and_keeps_revoked_precedence() -> None:
+    # Revoked-without-keys keeps precedence over min-epoch-without-keys.
+    with pytest.raises(ValueError, match="REVOKED_KEY_IDS requires"):
+        Settings(enabled=False, policy_revoked_key_ids="v1", policy_min_epoch=2)
+    # An enabled development gateway must not accept min_epoch>0 without keys.
+    with pytest.raises(
+        ValueError,
+        match="IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH requires IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS",
+    ):
+        Settings(
+            enabled=True,
+            env="development",
+            host="127.0.0.1",
+            database_url="postgresql+asyncpg://u:p@db/ibex",
+            policy_min_epoch=1,
+        )
 
 
 def test_policy_key_set_accepts_a_second_key_and_rejects_duplicate_ids() -> None:
