@@ -57,9 +57,10 @@ class _ScriptedSession:
     def __init__(self, results: list[_FakeResult]) -> None:
         self._results = list(results)
         self.executed = 0
+        self.calls: list[tuple[object, object | None]] = []
 
     async def execute(self, statement: object, params: object | None = None) -> _FakeResult:
-        del statement, params
+        self.calls.append((statement, params))
         assert self._results, "unexpected session.execute — script exhausted"
         self.executed += 1
         return self._results.pop(0)
@@ -247,6 +248,24 @@ async def test_enqueue_rejects_invalid_event(event, match: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_enqueue_writes_outbox_and_ledger_with_same_params() -> None:
+    event = MemoryLifecycleEvent(
+        org_id=ORG, memory_id=MEM, revision=3, event_type="created"
+    )
+    session = _ScriptedSession([_FakeResult(), _FakeResult()])
+    await enqueue_memory_lifecycle_event(session, event)
+    assert session.executed == 2
+    outbox_sql, outbox_params = session.calls[0]
+    ledger_sql, ledger_params = session.calls[1]
+    assert "memory_lifecycle_outbox" in str(outbox_sql)
+    assert "memory_revision_ledger" in str(ledger_sql)
+    assert ledger_params == outbox_params
+    assert outbox_params is not None
+    assert outbox_params["revision"] == 3
+    assert outbox_params["event_type"] == "created"
+
+
+@pytest.mark.asyncio
 async def test_forget_full_path_advances_source_session() -> None:
     revision, executed = await _forget_success(
         [
@@ -262,9 +281,11 @@ async def test_forget_full_path_advances_source_session() -> None:
             _FakeResult(),
             _FakeResult(),
             _FakeResult(),
+            # outbox event plus append-only revision ledger row
+            _FakeResult(),
         ]
     )
-    assert (revision, executed) == (2, 12)
+    assert (revision, executed) == (2, 13)
 
 
 @pytest.mark.asyncio
@@ -280,9 +301,10 @@ async def test_forget_without_source_session_skips_session_lock() -> None:
             _FakeResult(),
             _FakeResult(),
             _FakeResult(),
+            _FakeResult(),
         ]
     )
-    assert (revision, executed) == (2, 10)
+    assert (revision, executed) == (2, 11)
 
 
 @pytest.mark.asyncio
@@ -299,9 +321,10 @@ async def test_forget_missing_source_session_lock_skips_advance() -> None:
             _FakeResult(),
             _FakeResult(),
             _FakeResult(),
+            _FakeResult(),
         ]
     )
-    assert (revision, executed) == (2, 11)
+    assert (revision, executed) == (2, 12)
 
 
 @pytest.mark.asyncio

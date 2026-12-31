@@ -71,6 +71,7 @@ _CH_INSERT = (
 # Literal cleanup statements keyed by nothing: the tables are constants, so no
 # identifier is ever built from a value (Bandit B608).
 CLEANUP_STATEMENTS: tuple[str, ...] = (
+    "DELETE FROM ibex_core.memory_revision_ledger",
     "DELETE FROM ibex_core.memory_lifecycle_outbox",
     "DELETE FROM ibex_core.erasure_store_receipts",
     "DELETE FROM ibex_core.memory_artifact_refs",
