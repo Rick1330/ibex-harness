@@ -49,6 +49,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - '.github/actions/source-date-epoch/**'
+      - 'infra/scripts/resolve-source-date-epoch.sh'
       - 'services/**/Dockerfile'
       - 'services/**/app/**'
       - 'services/**/scripts/**'
@@ -233,6 +235,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - uses: ./.github/actions/setup-buf
       - name: Generate protobuf stubs
         run: |
@@ -240,6 +243,12 @@ jobs:
           buf generate
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build auth image artifact
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -247,7 +256,9 @@ jobs:
           file: services/auth/Dockerfile
           platforms: linux/amd64
           push: false
-          outputs: type=docker,dest=/tmp/auth.tar
+          outputs: type=docker,dest=/tmp/auth.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=auth
           cache-to: type=gha,mode=max,scope=auth
       - name: Upload auth OCI artifact
@@ -272,6 +283,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - uses: ./.github/actions/setup-buf
       - name: Generate protobuf stubs
         run: |
@@ -279,6 +291,12 @@ jobs:
           buf generate
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build proxy image artifact
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -286,7 +304,9 @@ jobs:
           file: services/proxy/Dockerfile
           platforms: linux/amd64
           push: false
-          outputs: type=docker,dest=/tmp/proxy.tar
+          outputs: type=docker,dest=/tmp/proxy.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=proxy
           cache-to: type=gha,mode=max,scope=proxy
       - name: Upload proxy OCI artifact
@@ -311,8 +331,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build embedder image artifact
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -320,7 +347,9 @@ jobs:
           file: services/embedder/Dockerfile
           platforms: linux/amd64
           push: false
-          outputs: type=docker,dest=/tmp/embedder.tar
+          outputs: type=docker,dest=/tmp/embedder.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=embedder
           cache-to: type=gha,mode=max,scope=embedder
       - name: Upload embedder OCI artifact
@@ -345,8 +374,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build mcp-memory image artifact
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -354,7 +390,9 @@ jobs:
           file: services/mcp-memory/Dockerfile
           platforms: linux/amd64
           push: false
-          outputs: type=docker,dest=/tmp/mcp-memory.tar
+          outputs: type=docker,dest=/tmp/mcp-memory.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=mcp-memory
           cache-to: type=gha,mode=max,scope=mcp-memory
       - name: Upload mcp-memory OCI artifact
@@ -380,8 +418,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build memory image artifact
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -389,7 +434,9 @@ jobs:
           file: services/memory/Dockerfile
           platforms: linux/amd64
           push: false
-          outputs: type=docker,dest=/tmp/memory.tar
+          outputs: type=docker,dest=/tmp/memory.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=memory
           cache-to: type=gha,mode=max,scope=memory
       - name: Upload memory OCI artifact
@@ -414,8 +461,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build api image artifact
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -423,7 +477,9 @@ jobs:
           file: services/api/Dockerfile
           platforms: linux/amd64
           push: false
-          outputs: type=docker,dest=/tmp/api.tar
+          outputs: type=docker,dest=/tmp/api.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=api
           cache-to: type=gha,mode=max,scope=api
       - name: Upload api OCI artifact
@@ -448,8 +504,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build worker image artifact
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -457,7 +520,9 @@ jobs:
           file: services/worker/Dockerfile
           platforms: linux/amd64
           push: false
-          outputs: type=docker,dest=/tmp/worker.tar
+          outputs: type=docker,dest=/tmp/worker.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=worker
           cache-to: type=gha,mode=max,scope=worker
       - name: Upload worker OCI artifact
@@ -482,8 +547,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build context image artifact
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -491,7 +563,9 @@ jobs:
           file: services/context/Dockerfile
           platforms: linux/amd64
           push: false
-          outputs: type=docker,dest=/tmp/context.tar
+          outputs: type=docker,dest=/tmp/context.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=context
           cache-to: type=gha,mode=max,scope=context
       - name: Upload context OCI artifact
@@ -516,8 +590,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build console image artifact
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -525,7 +606,9 @@ jobs:
           file: services/console/Dockerfile
           platforms: linux/amd64
           push: false
-          outputs: type=docker,dest=/tmp/console.tar
+          outputs: type=docker,dest=/tmp/console.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=console
           cache-to: type=gha,mode=max,scope=console
       - name: Upload console OCI artifact
@@ -550,6 +633,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - uses: ./.github/actions/setup-buf
       - name: Generate protobuf stubs
         run: |
@@ -557,6 +641,12 @@ jobs:
           buf generate
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build relay image artifact
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -564,7 +654,9 @@ jobs:
           file: services/relay/Dockerfile
           platforms: linux/amd64
           push: false
-          outputs: type=docker,dest=/tmp/relay.tar
+          outputs: type=docker,dest=/tmp/relay.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=relay
           cache-to: type=gha,mode=max,scope=relay
       - name: Upload relay OCI artifact
@@ -1088,6 +1180,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - uses: ./.github/actions/setup-buf
       - name: Generate protobuf stubs
         run: |
@@ -1099,6 +1192,12 @@ jobs:
           platforms: linux/amd64,linux/arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -1128,7 +1227,9 @@ jobs:
           context: .
           file: services/auth/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=auth
           cache-to: type=gha,mode=max,scope=auth
@@ -1153,6 +1254,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - uses: ./.github/actions/setup-buf
       - name: Generate protobuf stubs
         run: |
@@ -1164,6 +1266,12 @@ jobs:
           platforms: linux/amd64,linux/arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -1193,7 +1301,9 @@ jobs:
           context: .
           file: services/proxy/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=proxy
           cache-to: type=gha,mode=max,scope=proxy
@@ -1218,12 +1328,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: linux/amd64,linux/arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -1253,7 +1370,9 @@ jobs:
           context: .
           file: services/embedder/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=embedder
           cache-to: type=gha,mode=max,scope=embedder
@@ -1278,12 +1397,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: linux/amd64,linux/arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -1313,7 +1439,9 @@ jobs:
           context: .
           file: services/mcp-memory/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=mcp-memory
           cache-to: type=gha,mode=max,scope=mcp-memory
@@ -1339,12 +1467,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: linux/amd64,linux/arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -1374,7 +1509,9 @@ jobs:
           context: .
           file: services/memory/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=memory
           cache-to: type=gha,mode=max,scope=memory
@@ -1399,12 +1536,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: linux/amd64,linux/arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -1434,7 +1578,9 @@ jobs:
           context: .
           file: services/api/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=api
           cache-to: type=gha,mode=max,scope=api
@@ -1458,12 +1604,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: linux/amd64,linux/arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -1493,7 +1646,9 @@ jobs:
           context: .
           file: services/worker/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=worker
           cache-to: type=gha,mode=max,scope=worker
@@ -1518,12 +1673,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: linux/amd64,linux/arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -1553,7 +1715,9 @@ jobs:
           context: .
           file: services/context/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=context
           cache-to: type=gha,mode=max,scope=context
@@ -1578,12 +1742,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: linux/amd64,linux/arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -1613,7 +1784,9 @@ jobs:
           context: .
           file: services/console/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=console
           cache-to: type=gha,mode=max,scope=console
@@ -1638,6 +1811,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/source-date-epoch
       - uses: ./.github/actions/setup-buf
       - name: Generate protobuf stubs
         run: |
@@ -1649,6 +1823,12 @@ jobs:
           platforms: linux/amd64,linux/arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pin Buildx and its BuildKit image so `rewrite-timestamp=true` and
+          # `SOURCE_DATE_EPOCH` behave deterministically across runs. BuildKit
+          # digest resolved 2026-12-31 via the registry manifest API.
+          version: v0.35.0
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -1678,7 +1858,9 @@ jobs:
           context: .
           file: services/relay/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=relay
           cache-to: type=gha,mode=max,scope=relay
