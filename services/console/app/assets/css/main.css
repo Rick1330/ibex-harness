@@ -23,6 +23,8 @@
   --color-line-strong: var(--ix-line-strong);
   --color-accent: var(--ix-accent);
   --color-accent-tint: var(--ix-accent-tint);
+  --color-oxide: var(--ix-oxide);
+  --color-oxide-tint: var(--ix-oxide-tint);
   --color-ok: var(--ix-ok);
   --color-ok-tint: var(--ix-ok-tint);
   --color-warn: var(--ix-warn);
@@ -102,8 +104,6 @@
   --color-ring: var(--ix-accent);
   --color-success: var(--ix-ok);
   --color-warning: var(--ix-warn);
-  --color-info: var(--ix-info);
-  --color-signal: var(--ix-signal);
   --color-signal-ink: var(--ix-accent-ink);
 
   --color-chart-1: var(--ix-s1);
@@ -169,67 +169,77 @@
 }
 
 /*
- * IBEX Console v2 token VALUES.
+ * IBEX Console v2 token VALUES — warm paper/carbon parity with the site demo.
  *
- * Source: `docs/design-v2/tokens.css`. Names and the `@theme inline` mapping are
+ * Source: `docs/design-v2/tokens.css` names and the `@theme inline` mapping are
  * unchanged, so every `bg-surface` / `text-fg-2` / `border-line` utility keeps
- * working; only the values move to the v2 OKLCH ramp. Base hue 255 (graphite),
- * accent 240 (ice), memory 300 (violet), tool 195 (teal), ok 150, warn 85 dark /
- * 70 light, crit 25.
+ * working. The values are the site's interactive Console demo warm palette
+ * (`site/app/assets/site.css`, `site/app/assets/console.css`) converted to
+ * OKLCH: warm paper canvas, near-white warm surface, warm ink and lines.
+ *
+ * Accent is monochrome ink (`--ix-accent: var(--ix-fg-1)`); oxide is the only
+ * annotation/selection hue (`--ix-oxide`, `--ix-signal`), never a button fill.
+ * The brand mark is a theme token (`--ix-mark`) so the sidebar picks the light
+ * or dark PNG from the same light/dark blocks.
+ * Semantic status hues stay distinct: ok 169, warn 70 light / 85 dark, crit 25,
+ * info 235 (blue-teal), memory 300, tool 195.
  *
  * Every token is declared in BOTH blocks. `.dark` is a class, not the default
  * selector, so a token declared only there would be undefined in light mode.
  */
 :root {
-  --ix-canvas: oklch(0.985 0.003 255);
-  --ix-nav: oklch(0.97 0.004 255);
-  --ix-surface: oklch(1 0 0);
-  --ix-raised: oklch(0.965 0.004 255);
-  --ix-overlay: oklch(1 0 0);
-  --ix-line-subtle: oklch(0.94 0.005 255);
-  --ix-line: oklch(0.9 0.006 255);
-  --ix-line-strong: oklch(0.84 0.008 255);
+  --ix-canvas: oklch(0.976 0.007 97.4);
+  --ix-nav: oklch(0.954 0.009 100);
+  --ix-surface: oklch(0.997 0.005 95.1);
+  --ix-raised: oklch(0.961 0.008 91.5);
+  --ix-overlay: oklch(0.997 0.005 95.1);
+  --ix-line-subtle: oklch(0.918 0.011 95.2);
+  --ix-line: oklch(0.85 0.012 96.4);
+  --ix-line-strong: oklch(0.775 0.014 97.5);
   /* Text-on-tint inks: a tinted chip needs a darker label than the status hue
      itself, which is tuned for surface contrast. Board 93 only publishes the
      on-surface ratios; the ink-on-tint floor is asserted separately. */
-  --ix-ok-ink: oklch(0.44 0.14 150);
-  --ix-warn-ink: oklch(0.44 0.14 70);
-  --ix-crit-ink: oklch(0.44 0.2 25);
-  --ix-info-ink: oklch(0.44 0.15 245);
-  --ix-memory-ink: oklch(0.44 0.17 300);
-  --ix-fg-1: oklch(0.2 0.01 255);
-  --ix-fg-2: oklch(0.36 0.01 255);
-  --ix-fg-3: oklch(0.52 0.01 255);
-  --ix-fg-off: oklch(0.66 0.008 255);
-  --ix-accent: oklch(0.55 0.17 245);
-  --ix-accent-ink: oklch(1 0 0);
-  --ix-accent-tint: oklch(0.93 0.04 245);
-  --ix-signal: var(--ix-accent);
-  --ix-info: oklch(0.55 0.15 245);
-  --ix-info-tint: oklch(0.93 0.04 245);
-  --ix-ok: oklch(0.52 0.14 150);
-  --ix-ok-tint: oklch(0.94 0.05 150);
+  --ix-ok-ink: oklch(0.38 0.1 169);
+  --ix-warn-ink: oklch(0.42 0.13 70);
+  --ix-crit-ink: oklch(0.43 0.18 25);
+  --ix-info-ink: oklch(0.4 0.12 235);
+  --ix-memory-ink: oklch(0.4 0.17 300);
+  --ix-fg-1: oklch(0.218 0.006 156.7);
+  --ix-fg-2: oklch(0.385 0.007 170.1);
+  --ix-fg-3: oklch(0.526 0.008 145.5);
+  --ix-fg-off: oklch(0.664 0.01 106.7);
+  --ix-accent: var(--ix-fg-1);
+  --ix-accent-ink: var(--ix-canvas);
+  --ix-accent-tint: var(--ix-raised);
+  --ix-oxide: oklch(0.58 0.14 45);
+  --ix-oxide-tint: oklch(0.97 0.02 55);
+  --ix-signal: var(--ix-oxide);
+  --ix-mark: url("/brand/ibex-mark-light.png");
+  --ix-info: oklch(0.5 0.12 235);
+  --ix-info-tint: oklch(0.93 0.04 235);
+  --ix-ok: oklch(0.48 0.1 169);
+  --ix-ok-tint: oklch(0.94 0.032 169);
   --ix-warn: oklch(0.53 0.14 70);
-  --ix-warn-tint: oklch(0.95 0.06 85);
+  --ix-warn-tint: oklch(0.95 0.05 80);
   --ix-crit: oklch(0.55 0.2 25);
-  --ix-crit-tint: oklch(0.94 0.05 25);
-  --ix-memory: oklch(0.52 0.17 300);
+  --ix-crit-tint: oklch(0.97 0.025 25);
+  --ix-memory: oklch(0.5 0.17 300);
   --ix-memory-tint: oklch(0.94 0.04 300);
   --ix-span-internal: var(--ix-line-strong);
   --ix-span-retrieval: var(--ix-memory);
-  --ix-span-tool: oklch(0.52 0.1 195);
+  --ix-span-tool: oklch(0.5 0.09 195);
   --ix-span-llm: var(--ix-accent);
   --ix-span-policy: var(--ix-warn);
-  --ix-cat-factual: oklch(0.55 0.17 245);
-  --ix-cat-preference: oklch(0.52 0.17 300);
-  --ix-cat-behavioral: oklch(0.55 0.17 350);
-  --ix-cat-episodic: oklch(0.55 0.13 70);
-  --ix-cat-procedural: oklch(0.52 0.1 195);
-  --ix-viz-1: oklch(0.62 0.15 245);
-  --ix-viz-2: oklch(0.52 0.17 300);
-  --ix-viz-3: oklch(0.52 0.1 195);
-  --ix-viz-4: oklch(0.55 0.17 350);
-  --ix-viz-5: oklch(0.45 0.01 255);
+  --ix-cat-factual: oklch(0.5 0.12 235);
+  --ix-cat-preference: oklch(0.5 0.17 300);
+  --ix-cat-behavioral: oklch(0.52 0.16 350);
+  --ix-cat-episodic: oklch(0.53 0.13 70);
+  --ix-cat-procedural: oklch(0.5 0.09 195);
+  --ix-viz-1: var(--ix-fg-1);
+  --ix-viz-2: var(--ix-memory);
+  --ix-viz-3: var(--ix-cat-procedural);
+  --ix-viz-4: var(--ix-cat-behavioral);
+  --ix-viz-5: var(--ix-fg-3);
 
   /* Legacy aliases kept for components not yet rebuilt in the v2 palette. */
   --ix-gold: var(--ix-cat-episodic);
@@ -308,53 +318,56 @@
 }
 
 .dark {
-  --ix-canvas: oklch(0.155 0.008 255);
-  --ix-nav: oklch(0.135 0.008 255);
-  --ix-surface: oklch(0.185 0.009 255);
-  --ix-raised: oklch(0.225 0.01 255);
-  --ix-overlay: oklch(0.265 0.011 255);
-  --ix-line-subtle: oklch(0.235 0.009 255);
-  --ix-line: oklch(0.285 0.01 255);
-  --ix-line-strong: oklch(0.38 0.012 255);
+  --ix-canvas: oklch(0.197 0.005 173.8);
+  --ix-nav: oklch(0.18 0.004 164.6);
+  --ix-surface: oklch(0.227 0.005 173.9);
+  --ix-raised: oklch(0.259 0.008 153.3);
+  --ix-overlay: oklch(0.265 0.011 155);
+  --ix-line-subtle: oklch(0.305 0.007 164.6);
+  --ix-line: oklch(0.35 0.008 159.7);
+  --ix-line-strong: oklch(0.38 0.012 155);
   /* On a dark tint the status hue is already the readable ink. */
   --ix-ok-ink: var(--ix-ok);
   --ix-warn-ink: var(--ix-warn);
   --ix-crit-ink: var(--ix-crit);
   --ix-info-ink: var(--ix-info);
   --ix-memory-ink: var(--ix-memory);
-  --ix-fg-1: oklch(0.96 0.004 255);
-  --ix-fg-2: oklch(0.8 0.008 255);
-  --ix-fg-3: oklch(0.66 0.01 255);
-  --ix-fg-off: oklch(0.54 0.01 255);
-  --ix-accent: oklch(0.8 0.11 240);
-  --ix-accent-ink: oklch(0.155 0.008 255);
-  --ix-accent-tint: oklch(0.27 0.045 240);
-  --ix-signal: var(--ix-accent);
-  --ix-info: var(--ix-accent);
-  --ix-info-tint: var(--ix-accent-tint);
-  --ix-ok: oklch(0.78 0.15 150);
-  --ix-ok-tint: oklch(0.26 0.05 150);
+  --ix-fg-1: oklch(0.96 0.004 155);
+  --ix-fg-2: oklch(0.8 0.008 155);
+  --ix-fg-3: oklch(0.66 0.01 155);
+  --ix-fg-off: oklch(0.54 0.01 155);
+  --ix-accent: var(--ix-fg-1);
+  --ix-accent-ink: var(--ix-canvas);
+  --ix-accent-tint: var(--ix-raised);
+  --ix-oxide: oklch(0.78 0.12 55);
+  --ix-oxide-tint: oklch(0.27 0.04 50);
+  --ix-signal: var(--ix-oxide);
+  --ix-mark: url("/brand/ibex-mark-dark.png");
+  --ix-info: oklch(0.74 0.11 235);
+  --ix-info-tint: oklch(0.27 0.04 235);
+  --ix-ok: oklch(0.78 0.105 169);
+  --ix-ok-tint: oklch(0.26 0.038 169);
   --ix-warn: oklch(0.83 0.14 85);
   --ix-warn-tint: oklch(0.27 0.05 85);
   --ix-crit: oklch(0.7 0.18 25);
   --ix-crit-tint: oklch(0.26 0.06 25);
   --ix-memory: oklch(0.76 0.13 300);
   --ix-memory-tint: oklch(0.27 0.05 300);
-  --ix-span-internal: oklch(0.38 0.012 255);
+  --ix-span-internal: oklch(0.38 0.012 155);
   --ix-span-retrieval: var(--ix-memory);
   --ix-span-tool: oklch(0.78 0.1 195);
   --ix-span-llm: var(--ix-accent);
   --ix-span-policy: var(--ix-warn);
-  --ix-cat-factual: oklch(0.78 0.11 240);
+  --ix-cat-factual: oklch(0.78 0.11 235);
   --ix-cat-preference: oklch(0.76 0.13 300);
   --ix-cat-behavioral: oklch(0.78 0.13 350);
   --ix-cat-episodic: oklch(0.84 0.12 90);
   --ix-cat-procedural: oklch(0.78 0.1 195);
-  --ix-viz-1: oklch(0.8 0.11 240);
-  --ix-viz-2: oklch(0.76 0.13 300);
-  --ix-viz-3: oklch(0.78 0.1 195);
-  --ix-viz-4: oklch(0.78 0.13 350);
-  --ix-viz-5: oklch(0.55 0.01 255);
+  --ix-viz-1: var(--ix-fg-1);
+  --ix-viz-2: var(--ix-memory);
+  --ix-viz-3: var(--ix-cat-procedural);
+  --ix-viz-4: var(--ix-cat-behavioral);
+  --ix-viz-5: var(--ix-fg-3);
 
   /* Legacy aliases kept for components not yet rebuilt in the v2 palette. */
   --ix-gold: var(--ix-cat-episodic);
@@ -575,8 +588,8 @@
   }
 
   .console-panel {
-    border: 1px solid var(--ix-line-subtle);
-    border-radius: 10px;
+    border: 1px solid var(--ix-line);
+    border-radius: 9px;
     background: var(--ix-surface);
   }
 
@@ -658,7 +671,7 @@
   }
 
   .ix-button:hover {
-    background: color-mix(in srgb, var(--ix-accent) 88%, var(--ix-fg-1));
+    background: color-mix(in srgb, var(--ix-accent) 88%, var(--ix-canvas));
   }
 
   .ix-button:disabled {
@@ -714,7 +727,7 @@
   }
 
   .ix-button-primary:hover {
-    background: color-mix(in srgb, var(--ix-accent) 88%, var(--ix-fg-1));
+    background: color-mix(in srgb, var(--ix-accent) 88%, var(--ix-canvas));
   }
 
   .ix-button-primary:disabled {
@@ -811,11 +824,11 @@
   }
 
   .ix-table tbody tr[data-selected="true"] {
-    background: color-mix(in srgb, var(--ix-accent) 6%, transparent);
+    background: color-mix(in srgb, var(--ix-oxide) 7%, transparent);
   }
 
   .ix-table tbody tr[data-selected="true"]:hover {
-    background: color-mix(in srgb, var(--ix-accent) 9%, transparent);
+    background: color-mix(in srgb, var(--ix-oxide) 10%, transparent);
   }
 
   .ix-table .ix-table-sticky {
@@ -839,7 +852,7 @@
   }
 
   .ix-table tbody tr[data-selected="true"] .ix-table-sticky {
-    background: color-mix(in srgb, var(--ix-accent) 6%, var(--ix-surface));
+    background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
   }
 
   .ix-status-pill {
@@ -860,26 +873,26 @@
 
   .ix-status-pill-ok {
     border-color: transparent;
-    background: transparent;
-    color: var(--ix-ok);
+    background: var(--ix-ok-tint);
+    color: var(--ix-ok-ink);
   }
 
   .ix-status-pill-warn {
     border-color: transparent;
-    background: transparent;
-    color: var(--ix-warn);
+    background: var(--ix-warn-tint);
+    color: var(--ix-warn-ink);
   }
 
   .ix-status-pill-crit {
     border-color: transparent;
-    background: transparent;
-    color: var(--ix-crit);
+    background: var(--ix-crit-tint);
+    color: var(--ix-crit-ink);
   }
 
   .ix-status-pill-accent {
     border-color: transparent;
-    background: transparent;
-    color: var(--ix-accent);
+    background: var(--ix-accent-tint);
+    color: var(--ix-fg-1);
   }
 
   .ix-avatar {
@@ -1060,7 +1073,11 @@
   }
 
   .ix-agent-table tbody tr[data-selected="true"] td {
-    background: var(--ix-memory-tint);
+    background: var(--ix-oxide-tint);
+  }
+
+  .ix-agent-table tbody tr[data-selected="true"] td:first-child {
+    box-shadow: inset 2px 0 0 var(--ix-oxide);
   }
 
   .ix-agent-table tbody tr[data-group="true"] td {
@@ -1146,7 +1163,11 @@
   }
 
   .ix-list-table tbody tr[data-selected="true"] td {
-    background: var(--ix-memory-tint);
+    background: var(--ix-oxide-tint);
+  }
+
+  .ix-list-table tbody tr[data-selected="true"] td:first-child {
+    box-shadow: inset 2px 0 0 var(--ix-oxide);
   }
 
   .ix-list-table tbody tr[data-static="true"] {
@@ -1215,7 +1236,7 @@
 
 @keyframes ix-row-tint {
   from {
-    background-color: color-mix(in srgb, var(--ix-accent) 14%, transparent);
+    background-color: color-mix(in srgb, var(--ix-oxide) 16%, transparent);
   }
   to {
     background-color: transparent;

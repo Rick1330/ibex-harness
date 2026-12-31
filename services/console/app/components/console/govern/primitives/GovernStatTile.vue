@@ -13,7 +13,7 @@ withDefaults(
 
 <template>
   <div
-    class="flex min-w-0 flex-col rounded-lg border border-line-subtle bg-surface"
+    class="flex min-w-0 flex-col rounded-[9px] border border-line bg-surface"
     :class="compact ? 'gap-1 px-3 py-2' : 'gap-1 px-4 py-3'"
   >
     <p class="truncate text-xs leading-4 text-fg-3">{{ label }}</p>

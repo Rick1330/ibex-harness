@@ -305,7 +305,7 @@ function onRetry(): void {
         <input
           v-model="searchDraft"
           type="search"
-          class="min-w-24 flex-1 border-0 bg-transparent text-[0.84375rem] text-fg-1 outline-none placeholder:text-fg-3"
+          class="min-h-6 min-w-24 flex-1 border-0 bg-transparent text-[0.84375rem] text-fg-1 outline-none placeholder:text-fg-3"
           aria-label="Search agents"
           placeholder="Search by name or slug, or add a filter"
           autocomplete="off"

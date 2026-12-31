@@ -115,3 +115,41 @@ The axe sweep is clean on 53 routes × 3 viewports. The four accessibility defec
 (`aria-controls` drift, `fg-off` used as text, diff text on its own tint, unfocusable scroll regions) are
 closed with regression tests, and the two structural ones — board 94 responsive, breadcrumb parent — are
 implemented and measured. No open defect is known against these routes beyond the table above.
+
+## 10. Console-demo parity (PR 1 — warm visual-system foundation)
+
+Operator directive: the real Console must look and function like the site's interactive Console demo
+(`site/app/pages/demo.vue`, `site/app/components/ConsoleDemo.vue`, `site/app/assets/{site,console}.css`)
+— warm paper/carbon base, oxide only as annotation, editorial typography, sidebar/header, cards,
+charts and tables — in both light and dark, responsive, while keeping the real Console's tested
+live/preview honesty and behaviour.
+
+**Token decision (values only; names, density constants and breakpoints unchanged).** The site demo
+palette was converted from sRGB to OKLCH in `services/console/app/assets/css/main.css`:
+
+- Light: warm paper canvas, near-white warm surface, warm nav/raised/overlay, warm ink and lines;
+  status hues ok 169 / warn 70 / crit 25 / info 235 / memory 300.
+- Dark: warm carbon canvas, nav, surface and raised, warm lines and fg ramp; status hues ok 169 /
+  warn 85 / crit 25 / info 235 / memory 300.
+- Accent is monochrome ink (`--ix-accent: var(--ix-fg-1)`, `--ix-accent-ink: var(--ix-canvas)`,
+  `--ix-accent-tint: var(--ix-raised)`). Oxide (`--ix-oxide` / `--ix-oxide-tint`) is the only
+  annotation/selection hue and `--ix-signal` maps to it; it is never used as a button fill or large
+  fill. `--ix-info` remains a distinct semantic status hue in both themes.
+- The token-contrast gate was recomputed for the new palette and adds warm/oxide assertions (accent
+  equals fg-1, signal equals oxide, oxide legible on surface/tint, no cool 255/240 base hues).
+- `services/console/nuxt.config.ts` `theme-color` meta values follow the new canvas
+  (`#f8f7f2` light, `#131615` dark).
+
+**Shell/primitives scope (visual only; same props/ARIA semantics, with the brand-label copy and
+`.ix-logo` markup changes noted here):** brand mark uses `/brand/ibex-mark-{light,dark}.png` in the
+`.ix-logo` slot and the visible brand label changes to "IBEX Harness / Console" (the link's
+accessible name follows it); warm sidebar, header,
+layout and footer chrome; panel/card radius 9px and warm border; KPI row as a card grid; warm badge,
+chip, status-pill, verdict, query-bar, filter-popover, preview-dock and table recipes; selected rows
+and active nav carry an oxide annotation; charts use ink as their accent and oxide as the selection /
+annotation mark. Live/preview honesty, data reads, fixtures and page logic are untouched.
+
+**Remaining parity work (PR 2–PR 6):** full surface-by-surface visual pass (Overview, lists, detail
+tabs, platform/preview surfaces), chart component restyling beyond token mapping, and refreshed visual
+baselines. No page data, `shared/operator/surfaces.ts`, preview fixtures or mutation files changed in
+PR 1.

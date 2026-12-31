@@ -86,7 +86,7 @@ const accessibleLabel = computed(() => `Color theme: ${currentLabel.value}. Choo
   height: var(--ix-control-height);
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
+  border-radius: 6px;
   color: var(--ix-fg-3);
   transition: color 120ms ease, background-color 120ms ease;
 }

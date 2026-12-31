@@ -14,6 +14,7 @@ export default defineConfig({
   // is run by `e2e/playwright.real-mutation.config.ts` (test:e2e:real:mutation).
   testIgnore: [
     "live-d1.spec.ts",
+    "live-parity.spec.ts",
     "login-journey.spec.ts",
     "tenant-journey.spec.ts",
     "live-agent-mutation.spec.ts",
