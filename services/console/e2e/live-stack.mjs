@@ -665,7 +665,7 @@ function fixtureBodies(org) {
     trace_id: org.traceId,
     run_id: org.runId,
     request_id: `request-${org.key}-1`,
-    agent_id: null,
+    agent_id: org.agentId,
     session_id: null,
     checkpoint_id: null,
     status: "ok",
@@ -882,7 +882,158 @@ function fixtureBodies(org) {
   }
 }
 
-function resolveFixtureBody(pathname, org) {
+const TIMESERIES_BUCKET_WIDTHS_MS = {
+  "15m": 15 * 60 * 1000,
+  "1h": 60 * 60 * 1000,
+  "6h": 6 * 60 * 60 * 1000,
+  "1d": 24 * 60 * 60 * 1000,
+}
+const TIMESERIES_WINDOW_MS = 24 * 60 * 60 * 1000
+
+/**
+ * The test-only `operator.timeseries.read.v1` fixture for live chart coverage.
+ *
+ * The default window is the last 24 hours in 1 h buckets. A caller's explicit
+ * `from`/`to` bounds are honoured so the page's 24 h request and the response
+ * describe the same window. The response validates against the shared schema:
+ * each point carries `at`, `value`, `n` and `complete`, and `covers_from` is a
+ * timestamp, not null, because the strict contract requires it.
+ */
+function timeseriesFixture(metric, searchParams) {
+  if (metric !== "runs" && metric !== "latency" && metric !== "sessions") {
+    return {
+      status: 400,
+      payload: errorEnvelope("INVALID_QUERY", "metric must be runs, latency or sessions"),
+    }
+  }
+  const now = Date.now()
+  const bucket = searchParams.get("bucket") ?? "1h"
+  if (!Object.hasOwn(TIMESERIES_BUCKET_WIDTHS_MS, bucket)) {
+    return {
+      status: 400,
+      payload: errorEnvelope("INVALID_QUERY", "bucket must be 15m, 1h, 6h or 1d"),
+    }
+  }
+  const bucketMs = TIMESERIES_BUCKET_WIDTHS_MS[bucket]
+  const toRaw = searchParams.get("to")
+  const fromRaw = searchParams.get("from")
+  const toMs = toRaw ? Date.parse(toRaw) : now
+  const fromMs = fromRaw ? Date.parse(fromRaw) : toMs - TIMESERIES_WINDOW_MS
+  if (!Number.isFinite(toMs) || !Number.isFinite(fromMs) || fromMs >= toMs) {
+    return {
+      status: 400,
+      payload: errorEnvelope("INVALID_QUERY", "from must be before to"),
+    }
+  }
+  const from = new Date(fromMs).toISOString()
+  const to = new Date(toMs).toISOString()
+  const count = Math.min(4096, Math.max(1, Math.ceil((toMs - fromMs) / bucketMs)))
+  const base = {
+    schema_version: "operator.timeseries.read.v1",
+    metric,
+    bucket,
+    sampled: false,
+    sample_reason: null,
+    from,
+    to,
+    observed_at: to,
+  }
+  if (metric === "runs") {
+    const runs = []
+    const errors = []
+    for (let index = 0; index < count; index += 1) {
+      const at = new Date(fromMs + index * bucketMs).toISOString()
+      const complete = fromMs + (index + 1) * bucketMs <= toMs
+      const total = 8 + ((index * 5) % 17)
+      const errored = index % 4 === 0 ? Math.min(total, 1 + (index % 3)) : 0
+      runs.push({ at, value: total, n: total, complete })
+      errors.push({ at, value: errored, n: errored, complete })
+    }
+    return {
+      status: 200,
+      payload: {
+        ...base,
+        series: [
+          {
+            key: "runs",
+            label: "Runs",
+            unit: "runs",
+            bucket,
+            covers_from: from,
+            points: runs,
+          },
+          {
+            key: "errors",
+            label: "Errored",
+            unit: "runs",
+            bucket,
+            covers_from: from,
+            points: errors,
+          },
+        ],
+      },
+    }
+  }
+  if (metric === "sessions") {
+    const sessions = []
+    for (let index = 0; index < count; index += 1) {
+      const at = new Date(fromMs + index * bucketMs).toISOString()
+      const complete = fromMs + (index + 1) * bucketMs <= toMs
+      const value = 2 + ((index * 3) % 5)
+      sessions.push({ at, value, n: value, complete })
+    }
+    return {
+      status: 200,
+      payload: {
+        ...base,
+        series: [
+          {
+            key: "sessions",
+            label: "Sessions",
+            unit: "count",
+            bucket,
+            covers_from: from,
+            points: sessions,
+          },
+        ],
+      },
+    }
+  }
+  const p50 = []
+  const p95 = []
+  for (let index = 0; index < count; index += 1) {
+    const at = new Date(fromMs + index * bucketMs).toISOString()
+    const complete = fromMs + (index + 1) * bucketMs <= toMs
+    p50.push({ at, value: 240 + ((index * 37) % 260), n: 12 + (index % 8), complete })
+    p95.push({ at, value: 900 + ((index * 113) % 1200), n: 12 + (index % 8), complete })
+  }
+  return {
+    status: 200,
+    payload: {
+      ...base,
+      series: [
+        {
+          key: "latency_p50",
+          label: "p50",
+          unit: "ms",
+          bucket,
+          covers_from: from,
+          points: p50,
+        },
+        {
+          key: "latency_p95",
+          label: "p95",
+          unit: "ms",
+          bucket,
+          covers_from: from,
+          points: p95,
+        },
+      ],
+    },
+  }
+}
+
+function resolveFixtureBody(pathname, org, searchParams) {
   const bodies = fixtureBodies(org)
   if (pathname === "/v1/operator/sessions") return { status: 200, payload: bodies.sessions }
   if (pathname === `/v1/operator/sessions/${org.sessionId}`) {
@@ -908,6 +1059,10 @@ function resolveFixtureBody(pathname, org) {
   if (pathname === "/v1/operator/context") return { status: 200, payload: bodies.context }
   if (pathname === "/v1/operator/overview") return { status: 200, payload: bodies.overview }
   if (pathname === "/v1/operator/platform/health") return { status: 200, payload: bodies.health }
+  if (pathname === "/v1/operator/timeseries") {
+    const metric = searchParams?.get("metric") ?? ""
+    return timeseriesFixture(metric, searchParams ?? new URLSearchParams())
+  }
   if (pathname === "/v1/operator/traces") return { status: 200, payload: bodies.traces }
   if (pathname === `/v1/operator/traces/runs/${org.runId}`) {
     return { status: 200, payload: bodies.traceDetail }
@@ -919,8 +1074,8 @@ function resolveFixtureBody(pathname, org) {
   return { status: 404, payload: errorEnvelope("NOT_FOUND", "Not found") }
 }
 
-function handleAuthenticatedJson(pathname, org, response, entry) {
-  const resolved = resolveFixtureBody(pathname, org)
+function handleAuthenticatedJson(url, org, response, entry) {
+  const resolved = resolveFixtureBody(url.pathname, org, url.searchParams)
   writeJson(response, resolved.status, resolved.payload, {}, entry)
 }
 
@@ -974,7 +1129,7 @@ async function handleApiRequest(request, response) {
     )
     return
   }
-  handleAuthenticatedJson(url.pathname, org, response, entry)
+  handleAuthenticatedJson(url, org, response, entry)
 }
 
 const previousCwd = process.cwd()

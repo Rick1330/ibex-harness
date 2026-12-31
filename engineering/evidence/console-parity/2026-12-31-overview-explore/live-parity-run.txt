@@ -1,0 +1,19 @@
+[WebServer] (node:2865440) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  (node:2865456) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use node --trace-warnings ... to show where the warning was created)
+[WebServer] 
+
+Running 6 tests using 1 worker
+
+(node:2865786) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 e2e/live-parity.spec.ts:165:1 › live parity: warm tokens, oxide annotation, shell geometry and brand mark (13.0s)
+  ✓  2 e2e/live-parity.spec.ts:236:1 › live parity: overview chart readouts, bucket selection and chart data use the live timeseries (7.6s)
+  ✓  3 e2e/live-parity.spec.ts:301:1 › live parity: explore renders the live list, served preview duration and both themes (9.5s)
+  ✓  4 e2e/live-parity.spec.ts:343:1 › live parity: explore holds at the mobile width in both themes (5.7s)
+  ✓  5 e2e/live-parity.spec.ts:366:1 › live parity: agents detail stays live and axe-clean in both themes (8.7s)
+  ✓  6 e2e/live-parity.spec.ts:389:1 › live parity: warm canvas and shell hold at the mobile width (6.4s)
+
+  6 passed (1.2m)

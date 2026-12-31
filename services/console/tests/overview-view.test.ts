@@ -8,6 +8,8 @@ import {
   latestReportedLatencyPoint,
   latencyBucketIsCurrent,
   overviewCaptureBands,
+  overviewChartBucketLabel,
+  overviewChartRows,
   overviewKpis,
   overviewLatency,
   overviewRunRows,
@@ -701,5 +703,61 @@ describe("overview sources", () => {
     expect(row?.state).toBe("ok")
     expect(row?.contract).toBe("operator.agents.v1")
     expect(row?.detail).toContain("1 agents on one page")
+  })
+})
+
+describe("overview chart data rows", () => {
+  it("maps run buckets to rows and labels tables with the response bucket", () => {
+    const folded = foldRunSeries(runsWindow())
+    const rows = overviewChartRows(folded)
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toMatchObject({
+      at: "2026-10-30T12:00:00Z",
+      runs: 10,
+      errors: 1,
+      gap: false,
+      status: "complete",
+    })
+    expect(rows[2]).toMatchObject({ runs: 4, errors: 2, status: "partial" })
+    expect(rows[0]?.atLabel).toContain("30 Oct 2026")
+    expect(overviewChartBucketLabel(runsWindow())).toBe("1h buckets")
+    expect(overviewChartBucketLabel(latencyWindow())).toBe("1h buckets")
+    expect(overviewChartBucketLabel(runsWindow({ bucket: "1d" }))).toBe("1d buckets")
+  })
+
+  it("marks pre-retention buckets as gaps with null values rather than zero runs", () => {
+    const source = runsWindow()
+    const cut = {
+      ...source,
+      series: source.series.map((entry) => ({ ...entry, covers_from: "2026-10-30T13:00:00Z" })),
+    }
+    const rows = overviewChartRows(foldRunSeries(cut))
+    expect(rows[0]).toMatchObject({ gap: true, runs: null, errors: null, status: "gap" })
+    expect(rows[1]).toMatchObject({ gap: false, runs: 6, errors: 0, status: "complete" })
+  })
+
+  it("never invents a latency row for an omitted percentile point", () => {
+    const source = latencyWindow()
+    const missingTail = {
+      ...source,
+      series: source.series.map((entry) =>
+        entry.key === "latency_p95"
+          ? { ...entry, points: entry.points.filter((point) => point.at !== "2026-10-30T13:00:00Z") }
+          : entry,
+      ),
+    }
+    const rows = overviewChartRows(foldLatencySeries(missingTail))
+    expect(rows.map((row) => row.at)).toEqual(["2026-10-30T12:00:00Z", "2026-10-30T14:00:00Z"])
+    expect(rows.map((row) => [row.p50, row.p95])).toEqual([
+      [400, 1_000],
+      [600, 2_500],
+    ])
+    expect(overviewChartRows(null)).toEqual([])
+  })
+
+  it("marks a latency point before retention as a gap with null percentiles", () => {
+    const rows = overviewChartRows(foldLatencySeries(latencyWindow("2026-10-30T13:00:00Z")))
+    expect(rows[0]).toMatchObject({ gap: true, p50: null, p95: null, status: "gap" })
+    expect(rows[1]).toMatchObject({ gap: false, p50: 500, p95: 3_000, status: "complete" })
   })
 })
