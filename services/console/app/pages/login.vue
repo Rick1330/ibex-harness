@@ -136,7 +136,7 @@ async function submit(): Promise<void> {
     <header class="flex h-14 flex-none items-center justify-between px-4 sm:px-7">
       <span class="flex items-center gap-2 font-mono text-[11.5px] tracking-[0.06em] text-fg-3">
         <IxDot tone="ok" />
-        LOCAL · READ-ONLY
+        LOCAL · PROVISIONAL
       </span>
       <nav class="flex items-center gap-4 text-[13px] text-fg-3" aria-label="Support">
         <a

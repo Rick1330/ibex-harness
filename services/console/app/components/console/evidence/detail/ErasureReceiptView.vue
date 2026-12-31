@@ -182,7 +182,7 @@ function copyRequestId(): void {
             <div class="flex items-start gap-2.5 text-xs leading-5 text-fg-2">
               <Ban :size="15" :stroke-width="1.75" class="mt-0.5 shrink-0 text-fg-3" aria-hidden="true" />
               <span>
-                The console is read-only. Re-run the erasure from the control plane, then re-read this receipt. The receipt
+                This surface has no write contract. Re-run the erasure from the control plane, then re-read this receipt. The receipt
                 seals once every store reports deleted.
               </span>
             </div>

@@ -32,7 +32,7 @@ This section separates repository evidence from product ambition. A route, schem
 - **Context and extraction:** token-budget calculation, parallel retrieval, ranking/packing, degradation behavior, Celery extraction/provider adapters, and evaluation fixtures.
 - **MCP memory:** AuthService-bounded resource/tool transport with `search_memory`, `write_memory`, and feedback behavior; audit persistence is optional.
 - **Management/operator slices:** mounted tenant-scoped API routes plus provisional D1 context/overview/event and D2 metadata-only trace list/detail contracts.
-- **Operator Console:** presentation shell and server-only, read-only D2 live seam; production identity, MFA, mutations, raw provenance, and hosted acceptance remain gated.
+- **Operator Console:** presentation shell and server-only BFF with a D2 read seam plus exactly three agent lifecycle mutation routes (`POST /api/operator/agents/{agentId}/{activate,pause,archive}`), each guarded by owner/admin + `ORG_SETTINGS_WRITE`, per-action TOTP step-up via `POST /v1/auth/step-up/session`, CSRF/Origin, and optional `Idempotency-Key`, with a same-transaction operator audit event on the API; every other Console data route remains read-only, `CONSOLE_READ_ONLY` stays reserved and ignored ([ADR-0107](adr/0107-console-agent-lifecycle-mutations.md) amends ADR-0091), and production identity, MFA, broader mutations, raw provenance, hosted acceptance, and the real two-organization mutation journey (P0-05 open) remain gated.
 
 ### Contract, target, or provisional
 

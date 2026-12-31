@@ -49,7 +49,7 @@ onMounted(() => {
       </main>
       <footer class="ix-footer">
         <span class="ix-footer-status">
-          IBEX Harness · {{ config.public.ibexEnv }} · Read-only console
+          IBEX Harness · {{ config.public.ibexEnv }} · Agent lifecycle actions only · provisional
         </span>
         <nav class="ix-footer-links" aria-label="Footer">
           <a href="https://ibexharness.com/docs" target="_blank" rel="noreferrer">Documentation</a>

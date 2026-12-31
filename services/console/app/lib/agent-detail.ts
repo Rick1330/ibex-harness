@@ -356,6 +356,8 @@ export type AgentDetailRead = {
   shortId: string
   status: AgentStatus | null
   retry: () => Promise<void>
+  /** Apply the OperatorAgent a mutation returned to the shared detail read. */
+  applyAgent: (updated: OperatorAgent) => void
 }
 
 /**
@@ -412,6 +414,9 @@ export function useAgentDetail(): AgentDetailRead {
     },
     retry: async () => {
       await state.refresh()
+    },
+    applyAgent: (updated: OperatorAgent) => {
+      state.data.value = updated
     },
   }
 }

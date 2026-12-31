@@ -251,12 +251,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
                 <FileJson :size="13" :stroke-width="1.9" aria-hidden="true" /> Export JSON
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem class="!text-xs" disabled title="Read-only console.">
+              <DropdownMenuItem class="!text-xs" disabled title="No write contract for this surface.">
                 <Pencil :size="13" :stroke-width="1.9" aria-hidden="true" /> Publish revision
                 <span class="ml-auto text-[0.625rem] text-fg-3">new snapshot</span>
               </DropdownMenuItem>
               <p class="border-t border-line-subtle px-2 py-2 text-[0.625rem] leading-3.5 text-fg-3">
-                Read-only console.
+                No write contract for this surface.
               </p>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -322,7 +322,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
     </div>
 
     <p class="mt-8 text-[0.6875rem] leading-4 text-fg-3">
-      Read-only.
+      No write contract for this surface.
     </p>
   </div>
 </template>

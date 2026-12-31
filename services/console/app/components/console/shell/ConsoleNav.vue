@@ -175,7 +175,7 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
     <div class="ix-sidebar-footer">
       <p class="ix-sidebar-status">
         <IxDot tone="ok" />
-        <span :class="isRail ? 'sr-only' : undefined">Local · read-only</span>
+        <span :class="isRail ? 'sr-only' : undefined">Local · provisional</span>
       </p>
       <ul class="ix-sidebar-links">
         <li v-for="link in footerNavigation" :key="link.href">
