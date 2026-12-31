@@ -25,7 +25,14 @@ import {
   unacceptableReason,
   type MemoryRowContent,
 } from "../app/lib/memory-view"
-import { memorySegments, toMemoryListRows } from "../app/lib/memory-list"
+import {
+  MEMORY_STATUS_EXPLANATIONS,
+  memoryRowKeyIntent,
+  memorySegments,
+  memorySessionHref,
+  memoryStatusExplanation,
+  toMemoryListRows,
+} from "../app/lib/memory-list"
 import { parseQuery } from "../app/lib/query"
 import { OperatorAgentSchema, OperatorMemorySchema } from "../shared/operator/contracts"
 
@@ -333,5 +340,40 @@ describe("memory rows and facets", () => {
   it("describes segments from the loaded statuses only", () => {
     const { rows: built } = rows()
     expect(memorySegments(built).map((segment) => segment.count)).toEqual([2, 1, 1])
+  })
+})
+
+describe("memory preview helpers", () => {
+  it("explains all six served statuses and labels merged_into as merged", () => {
+    expect(Object.keys(MEMORY_STATUS_EXPLANATIONS).sort()).toEqual([
+      "active",
+      "archived",
+      "deleted",
+      "merged_into",
+      "quarantined",
+      "superseded",
+    ])
+    for (const status of Object.keys(MEMORY_STATUS_EXPLANATIONS) as (keyof typeof MEMORY_STATUS_EXPLANATIONS)[]) {
+      expect(memoryStatusExplanation(status), status).toMatch(/[A-Za-z]/)
+    }
+    expect(memoryStatusExplanation("merged_into").startsWith("Merged:")).toBe(true)
+  })
+
+  it("only links the sessions a row actually carries", () => {
+    expect(memorySessionHref(null)).toBeNull()
+    expect(memorySessionHref(SESSION)).toBe(`/sessions/${SESSION}`)
+    expect(memorySessionHref("a/b")).toBe("/sessions/a%2Fb")
+  })
+
+  it("maps row keys to selection/open and leaves controls alone", () => {
+    const plain = { closest: () => null }
+    const control = { closest: () => ({}) }
+    expect(memoryRowKeyIntent("Enter", plain)).toBe("open")
+    expect(memoryRowKeyIntent(" ", plain)).toBe("select")
+    expect(memoryRowKeyIntent("Spacebar", plain)).toBe("select")
+    expect(memoryRowKeyIntent("j", plain)).toBeNull()
+    expect(memoryRowKeyIntent("Enter", control)).toBeNull()
+    expect(memoryRowKeyIntent(" ", control)).toBeNull()
+    expect(memoryRowKeyIntent("Enter", null)).toBe("open")
   })
 })

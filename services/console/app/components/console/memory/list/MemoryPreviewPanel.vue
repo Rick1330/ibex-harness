@@ -5,7 +5,11 @@ import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import LiveMemoryStatusPill from "@/components/console/memory/live/LiveMemoryStatusPill.vue"
 import MemoryNotExposedChip from "./MemoryNotExposedChip.vue"
 import { formatGovernNumber } from "@/lib/govern-format"
-import { MEMORY_VISIBILITY_LABELS } from "@/lib/memory-list"
+import {
+  MEMORY_VISIBILITY_LABELS,
+  memorySessionHref,
+  memoryStatusExplanation,
+} from "@/lib/memory-list"
 import type { MemoryRow } from "@/lib/memory-view"
 
 /**
@@ -25,6 +29,8 @@ const href = computed(() =>
 )
 
 const content = computed(() => props.row?.content ?? null)
+const sessionHref = computed(() => memorySessionHref(props.row?.sessionId ?? null))
+const statusExplanation = computed(() => (props.row ? memoryStatusExplanation(props.row.status) : ""))
 
 const title = computed(() => {
   if (!props.row) return ""
@@ -54,7 +60,7 @@ const recentRetrievals = computed(() => (content.value?.retrievals ?? []).slice(
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-col gap-3">
+  <div data-memory-preview class="flex min-w-0 flex-col gap-3">
     <template v-if="row">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex min-w-0 items-center gap-2">
@@ -73,6 +79,14 @@ const recentRetrievals = computed(() => (content.value?.retrievals ?? []).slice(
         </NuxtLink>
       </div>
 
+      <p
+        class="text-xs leading-5 text-fg-3"
+        data-memory-status-explanation
+        :data-memory-status="row.status"
+      >
+        {{ statusExplanation }}
+      </p>
+
       <h3 class="text-[1.125rem] leading-6 font-semibold text-memory text-pretty">
         <template v-if="content?.text">“{{ content.text }}”</template>
         <template v-else>{{ title }}</template>
@@ -86,7 +100,17 @@ const recentRetrievals = computed(() => (content.value?.retrievals ?? []).slice(
 
       <div class="flex flex-col gap-1">
         <span class="text-xs text-fg-3">Extracted from</span>
-        <span class="rounded-md border-l-2 border-memory bg-raised px-3 py-1.5 font-mono text-[0.8125rem] leading-5 text-fg-2">
+        <NuxtLink
+          v-if="sessionHref"
+          :to="sessionHref"
+          class="rounded-md border-l-2 border-memory bg-raised px-3 py-1.5 font-mono text-[0.8125rem] leading-5 text-fg-2 underline-offset-2 hover:text-fg-1 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          {{ row.extractedFrom }}
+        </NuxtLink>
+        <span
+          v-else
+          class="rounded-md border-l-2 border-memory bg-raised px-3 py-1.5 font-mono text-[0.8125rem] leading-5 text-fg-2"
+        >
           {{ row.extractedFrom }}
         </span>
       </div>

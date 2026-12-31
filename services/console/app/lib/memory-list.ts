@@ -35,6 +35,24 @@ export const MEMORY_STATUS_LABELS: Record<MemoryStatus, string> = {
   deleted: "deleted",
 }
 
+/**
+ * What each served status means, for the one-line explanation under the preview
+ * header. The read carries the status itself; this copy describes the status
+ * vocabulary and never claims a cause or a next step the contract does not carry.
+ */
+export const MEMORY_STATUS_EXPLANATIONS: Record<MemoryStatus, string> = {
+  active: "Active: retrievable and eligible for context injection.",
+  superseded: "Superseded: replaced by a newer memory and kept for lineage.",
+  merged_into: "Merged: this record was merged into another memory.",
+  archived: "Archived: retained, but no longer retrieved.",
+  quarantined: "Quarantined: held back from injection pending review.",
+  deleted: "Deleted: tombstoned and excluded from retrieval.",
+}
+
+export function memoryStatusExplanation(status: MemoryStatus): string {
+  return MEMORY_STATUS_EXPLANATIONS[status]
+}
+
 export const MEMORY_CATEGORY_ORDER: MemoryCategory[] = [
   "factual",
   "preference",
@@ -169,6 +187,36 @@ function extractedFromLabel(source: MemorySource, sessionId: string | null): str
   if (source === "inferred") return "inferred"
   if (source === "user_provided") return "user provided"
   return "no source session"
+}
+
+/** The session route for a served `session_id`, or null when none is attached. */
+export function memorySessionHref(sessionId: string | null): string | null {
+  if (!sessionId) return null
+  return `/sessions/${encodeURIComponent(sessionId)}`
+}
+
+const MEMORY_ROW_CONTROL_SELECTOR =
+  "a, button, input, select, textarea, [role='button'], [role='link']"
+
+export type MemoryRowKeyIntent = "select" | "open" | null
+
+export function memoryRowControlTarget(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false
+  const candidate = target as { closest?: unknown }
+  if (typeof candidate.closest !== "function") return false
+  return Boolean(candidate.closest(MEMORY_ROW_CONTROL_SELECTOR))
+}
+
+/**
+ * The row-level keyboard action for a key event, or null when the row must leave
+ * it alone. A focusable control inside the row owns its own Enter and Space, so
+ * the row never activates a different record beneath the control.
+ */
+export function memoryRowKeyIntent(key: string, target: unknown): MemoryRowKeyIntent {
+  if (memoryRowControlTarget(target)) return null
+  if (key === "Enter") return "open"
+  if (key === " " || key === "Spacebar") return "select"
+  return null
 }
 
 export function toMemoryListRow(memory: OperatorMemory, agent: MemoryAgentLabel | undefined): MemoryListRow {
