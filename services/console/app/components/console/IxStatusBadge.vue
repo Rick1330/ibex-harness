@@ -99,17 +99,20 @@ const aria = computed(() =>
 
 .ix-status[data-tone="ok"] {
   border-color: color-mix(in srgb, var(--ix-ok) 42%, var(--ix-line-subtle));
-  color: var(--ix-ok);
+  background: var(--ix-ok-tint);
+  color: var(--ix-ok-ink);
 }
 
 .ix-status[data-tone="warn"] {
   border-color: color-mix(in srgb, var(--ix-warn) 48%, var(--ix-line-subtle));
-  color: var(--ix-warn);
+  background: var(--ix-warn-tint);
+  color: var(--ix-warn-ink);
 }
 
 .ix-status[data-tone="crit"] {
   border-color: color-mix(in srgb, var(--ix-crit) 44%, var(--ix-line-subtle));
-  color: var(--ix-crit);
+  background: var(--ix-crit-tint);
+  color: var(--ix-crit-ink);
 }
 
 .ix-status[data-tone="preview"] {
@@ -139,6 +142,6 @@ const aria = computed(() =>
   font-family: var(--font-mono);
   font-size: 0.8125rem;
   font-weight: 400;
-  color: var(--ix-fg-3);
+  color: var(--ix-fg-2);
 }
 </style>

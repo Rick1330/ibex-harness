@@ -59,7 +59,7 @@ defineSlots<{
   min-height: 0;
   flex-direction: column;
   border: 1px solid var(--ix-line);
-  border-radius: 10px;
+  border-radius: 9px;
   background: var(--ix-surface);
 }
 
@@ -77,7 +77,7 @@ defineSlots<{
   align-items: center;
   justify-content: space-between;
   gap: 0.25rem 0.75rem;
-  border-bottom: 1px solid var(--ix-line-subtle);
+  border-bottom: 1px solid var(--ix-line);
   padding: 0.375rem 1rem;
 }
 

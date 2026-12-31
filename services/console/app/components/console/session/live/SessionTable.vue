@@ -363,7 +363,8 @@ function agentHref(row: SessionRow): string {
 }
 
 .session-card[data-selected="true"] {
-  background: var(--ix-raised);
+  background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
+  box-shadow: inset 2px 0 0 var(--ix-oxide);
 }
 
 .session-card:focus-visible {
@@ -462,9 +463,20 @@ function agentHref(row: SessionRow): string {
   transition: background-color 120ms ease;
 }
 
-.session-table tbody tr[data-session-row]:hover,
-.session-table tbody tr[data-selected="true"] {
+.session-table tbody tr[data-session-row]:hover {
   background: var(--ix-raised);
+}
+
+.session-table tbody tr[data-selected="true"] {
+  background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
+}
+
+.session-table tbody tr[data-selected="true"]:hover {
+  background: color-mix(in srgb, var(--ix-oxide) 10%, var(--ix-surface));
+}
+
+.session-table tbody tr[data-selected="true"] td:first-child {
+  box-shadow: inset 2px 0 0 var(--ix-oxide);
 }
 
 .session-table tbody tr.session-group th {

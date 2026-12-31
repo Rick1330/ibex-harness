@@ -144,7 +144,7 @@ defineExpose({ focus })
       ref="input"
       v-model="draft"
       type="search"
-      class="min-w-24 flex-1 border-0 bg-transparent text-[0.84375rem] text-fg-1 outline-none placeholder:text-fg-3"
+      class="min-h-6 min-w-24 flex-1 border-0 bg-transparent text-[0.84375rem] text-fg-1 outline-none placeholder:text-fg-3"
       aria-label="Search memories"
       :placeholder="state.clauses.length ? 'Add filter' : placeholder ?? 'Search memory text, tag, source session…  e.g. refund tag:payments category:preference'"
       autocomplete="off"

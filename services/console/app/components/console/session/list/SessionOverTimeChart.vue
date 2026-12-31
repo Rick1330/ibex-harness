@@ -240,8 +240,8 @@ const sampled = computed(() => sampledLabel(props.series))
               y="0"
               :width="selection.width"
               :height="PLOT_HEIGHT"
-              fill="var(--ix-accent)"
-              opacity=".18"
+              fill="var(--ix-oxide)"
+              opacity=".22"
             />
           </svg>
         </div>
