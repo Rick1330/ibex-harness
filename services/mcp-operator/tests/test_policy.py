@@ -657,6 +657,33 @@ def test_policy_snapshot_envelope_bytes_and_clock_types(monkeypatch) -> None:
     finally:
         oversized_signature.release()
 
+    lying_bytes = type(
+        "LyingBytes",
+        (bytes,),
+        {
+            "__len__": lambda self: 1,
+            "__ne__": lambda self, other: False,
+        },
+    )
+    oversized_lying_payload = replace(
+        envelope, payload=lying_bytes(b"x" * 20000)
+    )
+    with pytest.raises(PolicySnapshotMalformedError):
+        verifier.verify(oversized_lying_payload, **expected)
+    oversized_lying_signature = replace(
+        envelope, signature=lying_bytes(b"x" * 2000)
+    )
+    with pytest.raises(PolicySnapshotMalformedError):
+        verifier.verify(oversized_lying_signature, **expected)
+    lying = replace(
+        envelope,
+        payload=lying_bytes(envelope.payload),
+        signature=lying_bytes(envelope.signature),
+    )
+    lying_claims = verifier.verify(lying, **expected)
+    assert lying_claims.org_id == str(ORG)
+    assert lying_claims.subject_id == SUBJECT_A
+
     with monkeypatch.context() as m:
         m.setattr(
             app.policy_snapshot,
