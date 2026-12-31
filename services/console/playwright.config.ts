@@ -9,7 +9,9 @@ export default defineConfig({
   // need PostgreSQL, AuthService and the Python API; they are run by
   // `e2e/playwright.real.config.ts` (test:e2e:real). The Auth-owned session proof
   // needs the nondev profile and is run by
-  // `e2e/playwright.real-auth.config.ts` (test:e2e:real:auth).
+  // `e2e/playwright.real-auth.config.ts` (test:e2e:real:auth). The P0-05
+  // two-organisation mutation journey needs the TOTP-enabled nondev profile and
+  // is run by `e2e/playwright.real-mutation.config.ts` (test:e2e:real:mutation).
   testIgnore: [
     "live-d1.spec.ts",
     "login-journey.spec.ts",
@@ -18,6 +20,7 @@ export default defineConfig({
     "real-tenant-journey.spec.ts",
     "real-clean-browser-journey.spec.ts",
     "real-auth-session.spec.ts",
+    "real-agent-mutation-journey.spec.ts",
     // node:test unit suites, not Playwright specs. Without this ignore
     // Playwright imports them as test files and runs the Node test runner
     // inside the browser gate.

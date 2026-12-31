@@ -104,9 +104,17 @@ export function readSessionPublicKey(): string {
   return readFileSync(join(stateDir(), "session-signing.pub"), "utf8")
 }
 
-/** The per-run lifecycle credential, written 0600 by the launcher for the org-fence proof. */
-export function readLifecycleToken(): string {
-  return readFileSync(join(stateDir(), "lifecycle.token"), "utf8").trim()
+/**
+ * A tenant's per-run lifecycle credential, written 0600 by the launcher as
+ * `lifecycle.<tenantKey>.token` for the org-fence proof. The tenant key is
+ * constrained to a safe filename token so a caller cannot escape the state
+ * directory.
+ */
+export function readLifecycleToken(tenantKey: string): string {
+  if (!/^[a-z0-9_-]+$/.test(tenantKey)) {
+    throw new Error("tenant key must be a safe filename token for the lifecycle token lookup")
+  }
+  return readFileSync(join(stateDir(), `lifecycle.${tenantKey}.token`), "utf8").trim()
 }
 
 /**
