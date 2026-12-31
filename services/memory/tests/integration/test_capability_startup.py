@@ -8,57 +8,33 @@ provisioned role are exercised, not a stub.
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
-
 import pytest
-
-from app.capability_login import (
-    OWNER_LOGIN,
-    CapabilityLoginError,
-    assert_capability_login,
+from infra.testing.capability_startup import (
+    CapabilityStartupSpec,
+    prove_capability_startup,
 )
+
+from app.capability_login import assert_capability_login
 from app.config import Settings
 from app.db import create_engine
 
 pytestmark = pytest.mark.integration
 
 
-def _assert_owner_refusal(message: str, *, service: str, dsn: str) -> None:
-    assert message.startswith(f"{service}: "), message
-    assert "ibex_runtime" in message
-    assert "the owner login" in message
-    assert dsn not in message
-    assert "://" not in message
-    password = urlsplit(dsn).password
-    if password:
-        assert f":{password}@" not in message
-        # The owner login name is the literal "ibex"; when the local test
-        # password happens to equal it, that fixed label is not a secret echo.
-        if password not in (OWNER_LOGIN, "ibex_runtime"):
-            assert password not in message
-
-
 @pytest.mark.asyncio
-async def test_owner_dsn_fails_the_runtime_login_assertion(
-    memory_database_url: str,
+async def test_capability_startup_login_assertion(
+    memory_database_url: str, settings: Settings
 ) -> None:
-    engine = create_engine(Settings(database_url=memory_database_url))
-    try:
-        with pytest.raises(CapabilityLoginError) as excinfo:
-            await assert_capability_login(engine)
-    finally:
-        await engine.dispose()
-    _assert_owner_refusal(
-        str(excinfo.value), service="memory", dsn=memory_database_url
+    capability_dsn = settings.database_url
+    assert capability_dsn is not None
+    await prove_capability_startup(
+        CapabilityStartupSpec(
+            service="memory",
+            expected_login="ibex_runtime",
+            owner_dsn=memory_database_url,
+            capability_dsn=capability_dsn,
+            settings_factory=lambda dsn: Settings(database_url=dsn),
+            create_engine=create_engine,
+            assert_login=assert_capability_login,
+        )
     )
-
-
-@pytest.mark.asyncio
-async def test_runtime_capability_dsn_passes_the_login_assertion(
-    settings: Settings,
-) -> None:
-    engine = create_engine(settings)
-    try:
-        await assert_capability_login(engine)
-    finally:
-        await engine.dispose()
