@@ -11,6 +11,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509 import load_pem_x509_certificate
 
+MIN_RSA_KEY_BITS: int = 2048
+
 
 class PolicyKeySet:
     """Authority-owned policy-signing public keys keyed by ``key_id``."""
@@ -43,6 +45,8 @@ def _store_key(
         raise ValueError(f"duplicate policy snapshot key id {key_id!r}")
     if not isinstance(key, rsa.RSAPublicKey):
         raise TypeError(f"policy snapshot key {key_id!r} is not an RSA public key")
+    if key.key_size < MIN_RSA_KEY_BITS:
+        raise ValueError(f"policy snapshot key {key_id!r} is too weak")
     target[key_id] = key
 
 
@@ -59,14 +63,22 @@ def _checked_key_id(raw_id: object) -> str:
 
 def parse_public_key_pem(pem_data: str) -> rsa.RSAPublicKey:
     """Parse one RSA public key (PKIX PEM or X.509 certificate)."""
+    _require_pem_text(pem_data)
+    return _require_supported_key(_load_public_key(pem_data.encode("utf-8")))
+
+
+def _require_pem_text(pem_data: object) -> None:
     if not isinstance(pem_data, str):
         raise TypeError("public key PEM must be text")
     if not pem_data.strip():
         raise ValueError("invalid public key PEM")
-    raw = pem_data.encode("utf-8")
-    loaded = _load_public_key(raw)
+
+
+def _require_supported_key(loaded: Any) -> rsa.RSAPublicKey:
     if not isinstance(loaded, rsa.RSAPublicKey):
         raise TypeError("public key is not RSA")
+    if loaded.key_size < MIN_RSA_KEY_BITS:
+        raise ValueError("public key is too weak")
     return loaded
 
 
@@ -152,4 +164,9 @@ def _parse_key_entry(key_id: str, pem_data: str) -> rsa.RSAPublicKey:
         raise ValueError(f"policy snapshot key {key_id!r} is invalid") from exc
 
 
-__all__ = ["PolicyKeySet", "parse_policy_key_set_json", "parse_public_key_pem"]
+__all__ = [
+    "MIN_RSA_KEY_BITS",
+    "PolicyKeySet",
+    "parse_policy_key_set_json",
+    "parse_public_key_pem",
+]
