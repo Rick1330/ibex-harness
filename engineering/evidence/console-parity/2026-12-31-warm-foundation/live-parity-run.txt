@@ -1,0 +1,77 @@
+[WebServer] (node:2410397) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  (node:2411091) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use node --trace-warnings ... to show where the warning was created)
+[WebServer] 
+
+Running 3 tests using 1 worker
+
+(node:2418633) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+[WebServer] 
+[WebServer]  WARN 
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/nuxt/dist/app
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-console-demo-parity
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/nuxt/node_modules
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/shadcn-nuxt/node_modules
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@nuxt/eslint/node_modules
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@nuxtjs/color-mode/node_modules
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@nuxt/telemetry/node_modules
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@nuxt/vite-builder/dist
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/nuxt/dist/app/components
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@nuxtjs/color-mode/dist/runtime
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/nuxt/dist/pages/runtime
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/nuxt/dist/head/runtime
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/nuxt/dist/app/plugins
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/nuxt/dist/app/middleware
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-console-demo-parity/services/console/.nuxt
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-console-demo-parity/services/console/app
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-console-demo-parity/services/console
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-console-demo-parity
+[WebServer] - /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/vite/dist/client
+[WebServer] 
+[WebServer] Refer to docs https://vite.dev/config/server-options.html#server-fs-allow for configurations and more details.
+[WebServer] 
+[WebServer] 
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+  ✓  1 e2e/live-parity.spec.ts:165:1 › live parity: warm tokens, oxide annotation, shell geometry and brand mark (14.2s)
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+  ✓  2 e2e/live-parity.spec.ts:233:1 › live parity: agents detail stays live and axe-clean in both themes (8.6s)
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+[WebServer] 
+[WebServer]  ERROR  The request id "/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2" is outside of Vite serving allow list.
+[WebServer] 
+  ✓  3 e2e/live-parity.spec.ts:256:1 › live parity: warm canvas and shell hold at the mobile width (5.6s)
+
+  3 passed (52.0s)

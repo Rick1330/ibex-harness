@@ -82,7 +82,7 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 0.25rem 1rem;
-  border-top: 1px solid var(--ix-line-subtle);
+  border-top: 1px solid var(--ix-line);
   padding: 0.375rem var(--ix-page-gutter);
   font-family: var(--font-mono);
   font-size: 0.71875rem;

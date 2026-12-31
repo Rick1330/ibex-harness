@@ -6,6 +6,7 @@ export default defineConfig({
   testDir: "./e2e",
   testMatch: [
     "live-d1.spec.ts",
+    "live-parity.spec.ts",
     "login-journey.spec.ts",
     "tenant-journey.spec.ts",
     "live-agent-mutation.spec.ts",
