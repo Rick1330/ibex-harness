@@ -76,6 +76,7 @@ func resetSchemaConn(ctx context.Context, db *sql.DB) error {
 		{"ibex_erasure", "DROP ROLE IF EXISTS ibex_erasure"},
 		{"ibex_usage_export", "DROP ROLE IF EXISTS ibex_usage_export"},
 		{"ibex_idempotency_reconcile", "DROP ROLE IF EXISTS ibex_idempotency_reconcile"},
+		{"ibex_enqueue_dispatch", "DROP ROLE IF EXISTS ibex_enqueue_dispatch"},
 		{"ibex_bootstrap", "DROP ROLE IF EXISTS ibex_bootstrap"},
 		{"ibex_auth", "DROP ROLE IF EXISTS ibex_auth"},
 		{"ibex_context", "DROP ROLE IF EXISTS ibex_context"},

@@ -24,7 +24,7 @@ type readerGrant struct {
 // grant that leaks to one of them fails the matrix instead of being missed.
 var capabilityRoles = []string{
 	"ibex_app", "ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_purge", "ibex_auth",
-	"ibex_context", "ibex_erasure", "ibex_evidence_relay", "ibex_usage_export",
+	"ibex_context", "ibex_erasure", "ibex_evidence_relay", "ibex_usage_export", "ibex_enqueue_dispatch",
 }
 
 // bootstrapDefiners are the SECURITY DEFINER functions 000069 creates, plus the
@@ -81,9 +81,30 @@ func usageExportDefinerGrants() []readerGrant {
 	return grants
 }
 
+// workerEnqueueDispatchDefiners are the ADR-0105 dispatch outbox functions:
+// only the dedicated ibex_enqueue_dispatch capability role may execute them.
+var workerEnqueueDispatchDefiners = []string{
+	"ibex_core.worker_enqueue_outbox_claim_pending(integer, double precision)",
+	"ibex_core.worker_enqueue_outbox_begin_delivery(uuid, uuid, integer)",
+	"ibex_core.worker_enqueue_outbox_ack_delivered(uuid, uuid, integer)",
+	"ibex_core.worker_enqueue_outbox_mark_failure(uuid, uuid, integer, double precision, text)",
+	"ibex_core.worker_enqueue_outbox_prune_poison(timestamptz)",
+	"ibex_core.worker_enqueue_outbox_requeue(uuid, uuid)",
+}
+
+func workerEnqueueDispatchDefinerGrants() []readerGrant {
+	grants := make([]readerGrant, 0, len(workerEnqueueDispatchDefiners))
+	for _, signature := range workerEnqueueDispatchDefiners {
+		grants = append(grants, readerGrant{
+			name: signature, signature: signature, allowed: []string{"ibex_enqueue_dispatch"},
+		})
+	}
+	return grants
+}
+
 // readerGrants is the complete function→role grant matrix.
 func readerGrants() []readerGrant {
-	return append([]readerGrant{
+	grants := append([]readerGrant{
 		{"auth token lookup", "ibex_core.auth_find_token_by_prefix(text)", []string{"ibex_auth"}},
 		{"auth service credential lookup", "ibex_core.auth_find_service_credential_by_hash(bytea)", []string{"ibex_auth"}},
 		{"agent memory credential lookup", "ibex_core.lookup_agent_memory_credential(uuid, uuid)", []string{"ibex_context", "ibex_worker"}},
@@ -91,7 +112,9 @@ func readerGrants() []readerGrant {
 		{"session sweep", "ibex_core.sessions_abandon_idle(timestamptz, integer)", []string{"ibex_runtime"}},
 		{"budget sweep", "ibex_core.budget_reservations_expire_stale(interval, integer)", []string{"ibex_worker"}},
 		{"active periods", "ibex_billing.active_periods()", []string{"ibex_worker"}},
+		{"worker enqueue replay lookup", "ibex_core.worker_enqueue_outbox_lookup(uuid, uuid, text)", []string{"ibex_app"}},
 	}, append(bootstrapDefinerGrants(), usageExportDefinerGrants()...)...)
+	return append(grants, workerEnqueueDispatchDefinerGrants()...)
 }
 
 // grantQuery is a role and a function signature for a privilege check.
@@ -490,6 +513,7 @@ var capabilityIdentities = []string{
 	"ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth", "ibex_context",
 	"ibex_purge", "ibex_service", "ibex_evidence_relay",
 	"ibex_erasure", "ibex_usage_export", "ibex_idempotency_reconcile",
+	"ibex_enqueue_dispatch",
 }
 
 // capabilityLogins is the LOGIN subset: the roles a process in the v1 profile
@@ -576,8 +600,8 @@ func capabilityMemberships() []membershipSpec {
 	return []membershipSpec{
 		{role: "ibex_runtime", want: []string{"ibex_app"}},
 		{role: "ibex_worker", want: []string{
-			"ibex_app", "ibex_erasure", "ibex_idempotency_reconcile",
-			"ibex_purge", "ibex_usage_export",
+			"ibex_app", "ibex_enqueue_dispatch", "ibex_erasure",
+			"ibex_idempotency_reconcile", "ibex_purge", "ibex_usage_export",
 		}},
 		{role: "ibex_auth", want: []string{"ibex_app"}},
 		{role: "ibex_context"},
@@ -592,7 +616,7 @@ func capabilityMemberships() []membershipSpec {
 var serviceMemberDenials = []string{
 	"ibex_app", "ibex_runtime", "ibex_worker", "ibex_bootstrap",
 	"ibex_auth", "ibex_context", "ibex_purge", "ibex_erasure", "ibex_evidence_relay",
-	"ibex_usage_export", "ibex_idempotency_reconcile",
+	"ibex_usage_export", "ibex_idempotency_reconcile", "ibex_enqueue_dispatch",
 }
 
 // TestTenancyCapabilityLoginMemberships asserts each login holds exactly the
@@ -733,6 +757,12 @@ func loginDefinerGrants() []loginDefinerGrant {
 	for _, signature := range usageExportDefiners {
 		grants = append(grants, loginDefinerGrant{"ibex_usage_export", "ibex_core", signature})
 	}
+	for _, signature := range workerEnqueueDispatchDefiners {
+		grants = append(grants, loginDefinerGrant{"ibex_enqueue_dispatch", "ibex_core", signature})
+	}
+	grants = append(grants, loginDefinerGrant{
+		"ibex_app", "ibex_core", "ibex_core.worker_enqueue_outbox_lookup(uuid, uuid, text)",
+	})
 	return grants
 }
 

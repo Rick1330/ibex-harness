@@ -39,13 +39,15 @@ type provisionTarget struct {
 
 // provisionTargets is the complete capability-login model. ibex_worker is
 // deliberately allowed to reach ibex_purge, ibex_usage_export (the NOLOGIN
-// ADR-0101 delivery capability), and ibex_idempotency_reconcile (the NOLOGIN
-// ADR-0104 reconciliation capability); ibex_bootstrap is allowed no membership at
-// all; ibex_auth is allowed ibex_app but must never reach a service, purge,
-// bootstrap, runtime, evidence-relay, context or usage-export identity.
-// ibex_context is allowed no membership at all and holds only the lookup
-// definer; every target forbids every other privileged role, so a stray GRANT
-// is caught at provision time instead of widening a login silently.
+// ADR-0101 delivery capability), ibex_idempotency_reconcile (the NOLOGIN
+// ADR-0104 reconciliation capability), and ibex_enqueue_dispatch (the NOLOGIN
+// ADR-0105 worker-enqueue dispatch capability); ibex_bootstrap is allowed no
+// membership at all; ibex_auth is allowed ibex_app but must never reach a
+// service, purge, bootstrap, runtime, evidence-relay, usage-export,
+// idempotency-reconcile, enqueue-dispatch or context identity. ibex_context is
+// allowed no membership at all and holds only the lookup definer; every target
+// forbids every other privileged role, so a stray GRANT is caught at provision
+// time instead of widening a login silently.
 //
 // ibex_runtime is on ibex_auth's forbidden list even though both hold ibex_app
 // today. They are separate login identities: a membership would let the auth
@@ -55,25 +57,25 @@ var provisionTargets = []provisionTarget{
 	{
 		role:           "ibex_runtime",
 		envName:        "IBEX_RUNTIME_DB_PASSWORD",
-		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_auth", "ibex_context", "ibex_usage_export", "ibex_idempotency_reconcile"},
+		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_auth", "ibex_context", "ibex_usage_export", "ibex_idempotency_reconcile", "ibex_enqueue_dispatch"},
 		requiredRoles:  []string{"ibex_app"},
 	},
 	{
 		role:           "ibex_worker",
 		envName:        "IBEX_WORKER_DB_PASSWORD",
 		forbiddenRoles: []string{"ibex_service", "ibex_bootstrap", "ibex_auth", "ibex_context"},
-		requiredRoles:  []string{"ibex_app", "ibex_purge", "ibex_usage_export", "ibex_idempotency_reconcile"},
+		requiredRoles:  []string{"ibex_app", "ibex_purge", "ibex_usage_export", "ibex_idempotency_reconcile", "ibex_enqueue_dispatch"},
 	},
 	{
 		role:           "ibex_bootstrap",
 		envName:        "IBEX_BOOTSTRAP_DB_PASSWORD",
-		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_app", "ibex_auth", "ibex_context", "ibex_usage_export", "ibex_idempotency_reconcile"},
+		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_app", "ibex_auth", "ibex_context", "ibex_usage_export", "ibex_idempotency_reconcile", "ibex_enqueue_dispatch"},
 		requiredRoles:  nil,
 	},
 	{
 		role:           "ibex_auth",
 		envName:        "IBEX_AUTH_DB_PASSWORD",
-		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_runtime", "ibex_context", "ibex_evidence_relay", "ibex_usage_export", "ibex_idempotency_reconcile"},
+		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_runtime", "ibex_context", "ibex_evidence_relay", "ibex_usage_export", "ibex_idempotency_reconcile", "ibex_enqueue_dispatch"},
 		requiredRoles:  []string{"ibex_app"},
 	},
 	{
@@ -82,7 +84,7 @@ var provisionTargets = []provisionTarget{
 		forbiddenRoles: []string{
 			"ibex_service", "ibex_purge", "ibex_app", "ibex_runtime", "ibex_worker",
 			"ibex_bootstrap", "ibex_auth", "ibex_evidence_relay", "ibex_erasure",
-			"ibex_usage_export", "ibex_idempotency_reconcile",
+			"ibex_usage_export", "ibex_idempotency_reconcile", "ibex_enqueue_dispatch",
 		},
 		requiredRoles: nil,
 		noMemberships: true,

@@ -277,6 +277,8 @@ def test_cascade_includes_soft_delete_org() -> None:
     assert "org_model_policies" in pre
     assert "service_credentials" in pre
     assert "agent_memory_credentials" in pre
+    assert "worker_enqueue_outbox" in pre
+    assert "usage_export_outbox" in pre
 
 
 def test_task_time_limits() -> None:

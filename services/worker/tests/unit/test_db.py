@@ -29,6 +29,7 @@ from app.db import (
     create_session_factory,
     session_as_app,
     session_as_app_org,
+    session_as_enqueue_dispatch,
     session_as_erasure_org,
     session_as_idempotency_reconcile,
     session_as_purge_org,
@@ -282,6 +283,17 @@ async def test_session_as_idempotency_reconcile_pins_the_capability_role() -> No
     async with session_as_idempotency_reconcile(_factory(session)) as scoped:  # type: ignore[arg-type]
         assert scoped is session
         assert session.statements == ["SET LOCAL ROLE ibex_idempotency_reconcile"]
+    assert "commit" in session.events
+    assert "rollback" not in session.events
+
+
+@pytest.mark.asyncio
+async def test_session_as_enqueue_dispatch_pins_the_capability_role() -> None:
+    session = _FakeSession()
+    async with session_as_enqueue_dispatch(_factory(session)) as scoped:  # type: ignore[arg-type]
+        assert scoped is session
+        assert session.statements == ["SET LOCAL ROLE ibex_enqueue_dispatch"]
+        assert not any("app.current_org_id" in sql for sql in session.statements)
     assert "commit" in session.events
     assert "rollback" not in session.events
 

@@ -404,7 +404,7 @@ func TestProvisionTargetsModelUsageExportCapability(t *testing.T) {
 var contextForbiddenRoles = []string{
 	"ibex_service", "ibex_purge", "ibex_app", "ibex_runtime", "ibex_worker",
 	"ibex_bootstrap", "ibex_auth", "ibex_evidence_relay", "ibex_erasure",
-	"ibex_usage_export", "ibex_idempotency_reconcile",
+	"ibex_usage_export", "ibex_idempotency_reconcile", "ibex_enqueue_dispatch",
 }
 
 func TestProvisionTargetsModelContextCapability(t *testing.T) {
@@ -447,6 +447,28 @@ func assertNoOtherTargetMembershipsContext(t *testing.T) {
 		}
 		if !containsRole(target.forbiddenRoles, "ibex_context") {
 			t.Fatalf("%s forbiddenRoles = %v, want ibex_context present", target.role, target.forbiddenRoles)
+		}
+	}
+}
+
+// TestProvisionTargetsModelEnqueueDispatchCapability locks the ADR-0105 role
+// into provisioning: ibex_worker must reach ibex_enqueue_dispatch for outbox
+// delivery, and no other login may assume the cross-tenant dispatch capability.
+func TestProvisionTargetsModelEnqueueDispatchCapability(t *testing.T) {
+	worker := provisionTargetFor(t, "ibex_worker")
+	if !containsRole(worker.requiredRoles, "ibex_enqueue_dispatch") {
+		t.Fatalf("ibex_worker requiredRoles = %v, want ibex_enqueue_dispatch present", worker.requiredRoles)
+	}
+	if containsRole(worker.forbiddenRoles, "ibex_enqueue_dispatch") {
+		t.Fatalf("ibex_worker forbiddenRoles = %v must not forbid its enqueue-dispatch capability", worker.forbiddenRoles)
+	}
+	for _, login := range []string{"ibex_runtime", "ibex_bootstrap", "ibex_auth", "ibex_context"} {
+		target := provisionTargetFor(t, login)
+		if !containsRole(target.forbiddenRoles, "ibex_enqueue_dispatch") {
+			t.Fatalf("%s forbiddenRoles = %v, want ibex_enqueue_dispatch present", login, target.forbiddenRoles)
+		}
+		if containsRole(target.requiredRoles, "ibex_enqueue_dispatch") {
+			t.Fatalf("%s requiredRoles = %v must not contain ibex_enqueue_dispatch", login, target.requiredRoles)
 		}
 	}
 }
