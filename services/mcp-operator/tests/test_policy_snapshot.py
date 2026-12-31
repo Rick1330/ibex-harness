@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
-from unittest.mock import Mock
 
 import grpc
 import ibex_jcs
@@ -26,7 +25,6 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 import app.policy_jcs
-import app.policy_snapshot
 from app.policy_snapshot import (
     PolicySnapshotAgentMismatchError,
     PolicySnapshotEnvelope,
@@ -291,7 +289,7 @@ def test_verify_rejects_malformed_payloads(payload: bytes) -> None:
         _verify(envelope)
 
 
-def test_verify_rejects_bad_envelope_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_verify_rejects_bad_envelope_shape() -> None:
     envelope = _envelope()
     bad_algorithm = mutate_envelope(envelope, algorithm="HS256")
     with pytest.raises(PolicySnapshotMalformedError):
@@ -302,47 +300,6 @@ def test_verify_rejects_bad_envelope_shape(monkeypatch: pytest.MonkeyPatch) -> N
     oversized_signature = mutate_envelope(envelope, signature=b"x" * 1025)
     with pytest.raises(PolicySnapshotMalformedError):
         _verify(oversized_signature)
-    for field in ("payload", "signature"):
-        for bad_value in ("not-bytes", 123, None, ["not", "bytes"]):
-            bad = mutate_envelope(envelope, **{field: bad_value})  # type: ignore[arg-type]
-            with pytest.raises(PolicySnapshotMalformedError):
-                _verify(bad)  # type: ignore[arg-type]
-    for wrapper in (bytearray, memoryview):
-        accepted = mutate_envelope(
-            envelope,
-            payload=wrapper(envelope.payload),
-            signature=wrapper(envelope.signature),
-        )
-        claims = _verify(accepted)  # type: ignore[arg-type]
-        assert claims.org_id == ORG_A
-        assert claims.agent_id == AGENT_A
-        assert claims.subject_id == SUBJECT
-    released = memoryview(bytearray(b"x"))
-    released.release()
-
-    for field in ("payload", "signature"):
-        bad = mutate_envelope(envelope, **{field: released})  # type: ignore[arg-type]
-        with pytest.raises(PolicySnapshotMalformedError):
-            _verify(bad)  # type: ignore[arg-type]
-    oversized_payload = mutate_envelope(envelope, payload=bytearray(b"x" * 20000))
-    with pytest.raises(PolicySnapshotMalformedError):
-        _verify(oversized_payload)
-    oversized_signature = memoryview(b"x" * 2000)
-    try:
-        bad_signature = mutate_envelope(envelope, signature=oversized_signature)
-        with pytest.raises(PolicySnapshotMalformedError):
-            _verify(bad_signature)  # type: ignore[arg-type]
-    finally:
-        oversized_signature.release()
-    with monkeypatch.context() as m:
-        m.setattr(
-            app.policy_snapshot,
-            "memoryview",
-            Mock(side_effect=BufferError("boom")),
-            raising=False,
-        )
-        with pytest.raises(PolicySnapshotMalformedError):
-            _verify(mutate_envelope(envelope, payload=bytearray(b"x")))
 
 
 def test_verify_rejects_bad_envelope_key_id_shapes() -> None:
@@ -551,7 +508,6 @@ def _verify_at(envelope: PolicySnapshotEnvelope, when: int):
         ({"revoked_key_ids": b"v1"}, TypeError, "sequence of key ids"),
         ({"revoked_key_ids": bytearray(b"v1")}, TypeError, "sequence of key ids"),
         ({"revoked_key_ids": ("\ud800",)}, ValueError, "not valid text"),
-        ({"clock": "not-callable"}, TypeError, "callable"),
     ],
 )
 def test_verifier_configuration_validation(
