@@ -6,12 +6,16 @@ import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from operator import not_
+from unittest.mock import Mock
 
 import pytest
 from authclient.policy_snapshot import (
     PolicySnapshotDeniedError,
     PolicySnapshotUnavailableError,
 )
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from mcp_gateway import (
@@ -22,6 +26,8 @@ from mcp_gateway import (
     Scope,
 )
 
+import app.policy_keys
+import app.policy_snapshot
 from app.access_token import get_access_token, set_access_token
 from app.policy import (
     POLICY_SOURCE_SNAPSHOT,
@@ -30,8 +36,11 @@ from app.policy import (
 )
 from app.policy_snapshot import (
     PolicyKeySet,
+    PolicySnapshotEnvelope,
+    PolicySnapshotMalformedError,
     PolicySnapshotVerifier,
     PolicySnapshotVerifierConfig,
+    build_policy_snapshot_verifier,
     parse_policy_key_set_json,
     parse_public_key_pem,
 )
@@ -146,6 +155,29 @@ def test_parse_public_key_pem_rejects_non_rsa() -> None:
     ).decode("ascii")
     with pytest.raises(TypeError, match="not RSA"):
         parse_public_key_pem(ec_pem)
+
+
+def test_policy_key_set_and_verifier_builder_validation() -> None:
+    rsa_key = parse_public_key_pem(json.loads(public_keys_json())[TEST_KEY_ID])
+    with pytest.raises(ValueError, match="must not be empty"):
+        PolicyKeySet({})
+    with pytest.raises(ValueError, match="not valid text"):
+        PolicyKeySet({"\ud800": rsa_key})
+    with pytest.raises(ValueError, match="IBEX_MCP_OPERATOR_POLICY|policy snapshot"):
+        build_policy_snapshot_verifier("{bad")
+
+
+def test_unsupported_key_algorithm_maps_to_value_error(monkeypatch) -> None:
+    def fail_load(*_args: object, **_kwargs: object) -> object:
+        raise UnsupportedAlgorithm("unsupported key algorithm")
+
+    monkeypatch.setattr(app.policy_keys.serialization, "load_pem_public_key", fail_load)
+    monkeypatch.setattr(app.policy_keys, "load_pem_x509_certificate", fail_load)
+    valid_pem = json.loads(public_keys_json())[TEST_KEY_ID]
+    with pytest.raises(ValueError):
+        parse_public_key_pem(valid_pem)
+    with pytest.raises(ValueError):
+        parse_policy_key_set_json(public_keys_json())
 
 
 def test_policy_key_error_messages_exclude_key_material() -> None:
@@ -569,3 +601,62 @@ def test_middleware_binds_and_clears_the_access_token_with_the_principal() -> No
         shared.clear_principal()
     assert get_access_token() is None
     assert get_principal() is None
+
+
+def test_policy_snapshot_envelope_bytes_and_clock_types(monkeypatch) -> None:
+    org = str(ORG)
+    wire = sign_claims(signed_claims(org_id=org, subject_id=SUBJECT_A, agent_id="", permissions=0))
+    envelope = PolicySnapshotEnvelope(wire.algorithm, wire.key_id, wire.payload, wire.signature)
+    verifier = _verifier()
+    params = {"expected_org_id": org, "expected_agent_id": "", "expected_subject_id": SUBJECT_A}
+    binding = (org, SUBJECT_A)
+    claims = verifier.verify(envelope, **params)
+    assert (claims.org_id, claims.subject_id) == binding
+
+    released = memoryview(bytearray(b"x"))
+    released.release()
+    for field in ("payload", "signature"):
+        for bad_value in ("not-bytes", 123, None, ["not", "bytes"], released):
+            bad = replace(envelope, **{field: bad_value})  # type: ignore[arg-type]
+            with pytest.raises(PolicySnapshotMalformedError):
+                verifier.verify(bad, **params)
+
+    for wrapper in (bytearray, memoryview):
+        accepted = replace(  # type: ignore[arg-type]
+            envelope, payload=wrapper(wire.payload), signature=wrapper(wire.signature)
+        )
+        wrapped = verifier.verify(accepted, **params)
+        assert (wrapped.org_id, wrapped.subject_id) == binding
+
+    big_sig = memoryview(b"x" * 2000)
+    try:
+        for field, oversized in (("payload", bytearray(b"x" * 20000)), ("signature", big_sig)):
+            bad = replace(envelope, **{field: oversized})  # type: ignore[arg-type]
+            with pytest.raises(PolicySnapshotMalformedError):
+                verifier.verify(bad, **params)
+    finally:
+        big_sig.release()
+
+    # __len__ lies (partial(len, b"x") == 1); __ne__ lies (not_ == False).
+    lying_bytes = type("LyingBytes", (bytes,), {"__len__": partial(len, b"x"), "__ne__": not_})
+    for field, size in (("payload", 20000), ("signature", 2000)):
+        bad = replace(envelope, **{field: lying_bytes(b"x" * size)})  # type: ignore[arg-type]
+        with pytest.raises(PolicySnapshotMalformedError):
+            verifier.verify(bad, **params)
+    lying = replace(
+        envelope, payload=lying_bytes(wire.payload), signature=lying_bytes(wire.signature)
+    )
+    lying_claims = verifier.verify(lying, **params)
+    assert (lying_claims.org_id, lying_claims.subject_id) == binding
+
+    with monkeypatch.context() as m:
+        m.setattr(app.policy_snapshot, "memoryview", Mock(side_effect=BufferError()), raising=False)
+        with pytest.raises(PolicySnapshotMalformedError):
+            verifier.verify(replace(envelope, payload=bytearray(b"x")), **params)
+
+    bad_clock_config = PolicySnapshotVerifierConfig(
+        keys=parse_policy_key_set_json(public_keys_json()),
+        clock="not-callable",  # type: ignore[arg-type]
+    )
+    with pytest.raises(TypeError, match="callable"):
+        PolicySnapshotVerifier(bad_clock_config)

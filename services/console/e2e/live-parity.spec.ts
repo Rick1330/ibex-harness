@@ -172,6 +172,9 @@ test("live parity: warm tokens, oxide annotation, shell geometry and brand mark"
   await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible()
   await expect(page.getByText(/Live Workspace · live-workspace/)).toBeVisible()
   await expect(page.getByText("Acme Corp")).toHaveCount(0)
+  // Both live timeseries reads resolved before the baseline screenshots.
+  await expect(page.locator('[data-chart-readout="runs"]')).toBeVisible()
+  await expect(page.locator('[data-chart-readout="latency"]')).toBeVisible()
 
   // Shell constants are unchanged by the visual pass.
   const geometry = await page.evaluate(() => {
@@ -226,6 +229,142 @@ test("live parity: warm tokens, oxide annotation, shell geometry and brand mark"
 
     await waitForBrandMark(page, theme.mark)
     await captureParity(page, `overview-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+})
+
+test("live parity: overview chart readouts, bucket selection and chart data use the live timeseries", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto("/")
+  await waitForHydration(page)
+
+  const runsReadout = page.locator('[data-chart-readout="runs"]')
+  await expect(runsReadout).toBeVisible()
+  await expect(runsReadout).toContainText(/Select a bucket to inspect/)
+  const runsPlot = page.locator('[data-chart-plot="runs"]')
+  await expect(runsPlot).toHaveAttribute("tabindex", "0")
+  await runsPlot.focus()
+  await page.keyboard.press("ArrowRight")
+  await expect(runsReadout).toContainText(/runs?/)
+  await expect(runsReadout).toContainText(/covered|partial|still open/)
+  const firstRunReadout = await runsReadout.innerText()
+  await page.keyboard.press("End")
+  await expect(runsReadout).not.toHaveText(firstRunReadout)
+  const endRunReadout = await runsReadout.innerText()
+
+  const runsSurface = page.locator('[data-chart-plot-surface="runs"]')
+  const runsBox = await runsSurface.boundingBox()
+  expect(runsBox).not.toBeNull()
+  await runsSurface.hover({ position: { x: runsBox!.width * 0.25, y: runsBox!.height / 2 } })
+  await expect(runsReadout).not.toHaveText(endRunReadout)
+  const hoverRunReadout = await runsReadout.innerText()
+  await runsSurface.click({ position: { x: runsBox!.width * 0.75, y: runsBox!.height / 2 } })
+  await expect(runsReadout).not.toHaveText(hoverRunReadout)
+
+  const latencyReadout = page.locator('[data-chart-readout="latency"]')
+  await expect(latencyReadout).toBeVisible()
+  await expect(latencyReadout).toContainText(/Select a point to inspect/)
+  const latencyPlot = page.locator('[data-chart-plot="latency"]')
+  await latencyPlot.focus()
+  await page.keyboard.press("ArrowRight")
+  await expect(latencyReadout).toContainText(/p50/)
+  await expect(latencyReadout).toContainText(/p95/)
+  const firstLatencyReadout = await latencyReadout.innerText()
+  await page.keyboard.press("End")
+  await expect(latencyReadout).not.toHaveText(firstLatencyReadout)
+  const endLatencyReadout = await latencyReadout.innerText()
+  const latencyBox = await latencyPlot.boundingBox()
+  expect(latencyBox).not.toBeNull()
+  await latencyPlot.hover({ position: { x: latencyBox!.width * 0.25, y: latencyBox!.height / 2 } })
+  await expect(latencyReadout).not.toHaveText(endLatencyReadout)
+  const hoverLatencyReadout = await latencyReadout.innerText()
+  await latencyPlot.click({ position: { x: latencyBox!.width * 0.75, y: latencyBox!.height / 2 } })
+  await expect(latencyReadout).not.toHaveText(hoverLatencyReadout)
+
+  const chartData = page.locator("details[data-chart-data]")
+  await expect.poll(() => chartData.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(false)
+  await chartData.locator("summary").click()
+  await expect.poll(() => chartData.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true)
+
+  const runsTable = chartData.getByRole("table", { name: /Runs and errors per 15m bucket/ })
+  await expect(runsTable).toBeVisible()
+  // A rolling 24h window on the API's default 15m bucket policy has 96 or 97
+  // grid-aligned rows depending on whether the observation lands on a boundary.
+  const runRows = await runsTable.locator("tbody tr").count()
+  expect(runRows).toBeGreaterThanOrEqual(96)
+  expect(runRows).toBeLessThanOrEqual(97)
+  const latencyTable = chartData.getByRole("table", { name: /p50 and p95 latency per 15m bucket/ })
+  await expect(latencyTable).toBeVisible()
+  const latencyRows = await latencyTable.locator("tbody tr").count()
+  expect(latencyRows).toBeGreaterThanOrEqual(96)
+  expect(latencyRows).toBeLessThanOrEqual(97)
+  await expect(chartData.getByText("15m buckets")).toHaveCount(2)
+  await expectNoAxeViolations(page)
+})
+
+test("live parity: explore renders the live list, served preview duration and both themes", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto("/explore")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Explore", exact: true })).toBeVisible()
+  const row = page.locator("[data-run-row]")
+  await expect(row).toHaveCount(1)
+  await expect(row).toContainText("trace-live-1")
+  await expect(row).toContainText("Support Agent")
+  await expect(page.locator('[data-chart-readout="runs"]')).toBeVisible()
+  await expect(page.locator('[data-chart-readout="runs"]')).toContainText(/Select a bucket to inspect/)
+
+  const preview = page.locator('[data-ix-preview="column"]')
+  await expect(preview).toBeVisible()
+  await expect(preview.getByText("Support Agent", { exact: true })).toBeVisible()
+  await expect(preview.locator("dl > div").filter({ hasText: "Duration" })).toContainText("12 ms")
+
+  await row.getByText("Support Agent").click()
+  await expect(row).toHaveAttribute("data-selected", "true")
+
+  // A click on the brushable Explore chart inspects a bucket without writing a
+  // one-bucket brush window to the URL.
+  const exploreUrl = page.url()
+  const exploreReadout = page.locator('[data-chart-readout="runs"]')
+  const exploreSurface = page.locator('[data-chart-plot-surface="runs"]')
+  const exploreBox = await exploreSurface.boundingBox()
+  expect(exploreBox).not.toBeNull()
+  await exploreSurface.click({ position: { x: exploreBox!.width * 0.4, y: exploreBox!.height / 2 } })
+  await expect(exploreReadout).not.toContainText(/Select a bucket to inspect/)
+  expect(page.url()).toBe(exploreUrl)
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `explore-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+})
+
+test("live parity: explore holds at the mobile width in both themes", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/explore")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Explore", exact: true })).toBeVisible()
+  await expect(page.locator("[data-run-row]")).toHaveCount(1)
+  await expect(page.locator('[data-chart-readout="runs"]')).toBeVisible()
+  const dimensions = await page.evaluate(() => ({
+    client: document.documentElement.clientWidth,
+    scroll: document.documentElement.scrollWidth,
+  }))
+  expect(dimensions.scroll, JSON.stringify(dimensions)).toBeLessThanOrEqual(dimensions.client)
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `explore-390-${theme.name}`)
     await expectNoAxeViolations(page)
   }
 })

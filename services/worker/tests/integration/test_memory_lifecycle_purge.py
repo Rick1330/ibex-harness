@@ -108,7 +108,17 @@ async def test_org_postgres_purge_emits_redacted_lifecycle_event(
                 ),
                 {"org": org_id, "memory": memory_id},
             )
+            ledger_event = (
+                await session.execute(
+                    text(
+                        """SELECT revision, event_type FROM ibex_core.memory_revision_ledger
+                           WHERE org_id=:org AND memory_id=:memory"""
+                    ),
+                    {"org": org_id, "memory": memory_id},
+                )
+            ).one()
         assert (int(event.revision), event.event_type) == (2, "purged")
+        assert (int(ledger_event.revision), ledger_event.event_type) == (2, "purged")
         assert remaining == 0
         assert hot_ref == f"{org_id}:hot_memories:{agent_id}", (
             "the purge records the hot address in the same transaction as the delete,"
@@ -155,9 +165,17 @@ async def test_active_legal_hold_defers_org_purge(
                 ),
                 {"org": org_id, "memory": memory_id},
             )
+            ledger_count = await session.scalar(
+                text(
+                    "SELECT COUNT(*) FROM ibex_core.memory_revision_ledger "
+                    "WHERE org_id=:org AND memory_id=:memory"
+                ),
+                {"org": org_id, "memory": memory_id},
+            )
         assert job_status == "hold_blocked"
         assert memory_count == 1
         assert event_count == 0
+        assert ledger_count == 0
     finally:
         await engine.dispose()
 

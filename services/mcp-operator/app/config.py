@@ -17,6 +17,7 @@ from uuid import UUID
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.policy_jcs import MAX_SAFE_INTEGER
 from app.policy_snapshot import build_policy_snapshot_verifier
 from app.ratelimit import parse_org_rpm_overrides
 
@@ -200,6 +201,20 @@ class Settings(BaseSettings):
         parse_org_rpm_overrides(value)
         return value
 
+    @field_validator("policy_min_epoch", mode="before")
+    @classmethod
+    def _reject_bool_policy_min_epoch(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise TypeError("IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH must be an integer >= 0")
+        return value
+
+    @field_validator("policy_min_epoch")
+    @classmethod
+    def _check_policy_min_epoch_range(cls, value: int) -> int:
+        if value > MAX_SAFE_INTEGER:
+            raise ValueError("IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH is out of range")
+        return value
+
     @model_validator(mode="after")
     def _check_requirements(self) -> Settings:
         self._validate_policy_snapshot_config()
@@ -222,6 +237,11 @@ class Settings(BaseSettings):
             if revoked:
                 raise ValueError(
                     "IBEX_MCP_OPERATOR_POLICY_REVOKED_KEY_IDS requires "
+                    "IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS"
+                )
+            if self.policy_min_epoch > 0:
+                raise ValueError(
+                    "IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH requires "
                     "IBEX_MCP_OPERATOR_POLICY_PUBLIC_KEYS"
                 )
             return

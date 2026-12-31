@@ -153,3 +153,53 @@ annotation mark. Live/preview honesty, data reads, fixtures and page logic are u
 tabs, platform/preview surfaces), chart component restyling beyond token mapping, and refreshed visual
 baselines. No page data, `shared/operator/surfaces.ts`, preview fixtures or mutation files changed in
 PR 1.
+
+## 11. Console-demo parity (PR 2 — Overview + Explore)
+
+**Layout (surface-scoped; no token, density or breakpoint changes).** Overview now orders the two charts in
+one `xl` row at the demo's `1.45fr / 1fr` ratio, pairs `Needs attention` with `What changed` in the snapshot
+row, and keeps Capture + Sources beside Recent runs in the final row. All panels and their loading, empty,
+refusal and skeleton states stay mounted. The Runs and errors subtitle now says `1h buckets · select a bucket
+to inspect` instead of claiming a brush the Overview chart does not have.
+
+**Chart data and inspection (live reads only; no fixture fallback).**
+
+- `OverviewChartData.vue` is a closed `<details>` under the charts. Its two tables are built by the pure
+  `overviewChartRows()` helper from the already-read `metrics=runs` and `metrics=latency` folds. The table
+  heading and caption name the actual `series.bucket` (never a hard-coded `15m`); pre-retention buckets
+  render a `gap` state with dashes rather than zero runs; an omitted latency reading has no row; a missing
+  series renders an explicit not-read line.
+- `RunSeriesChart.vue` takes an opt-in `selectable` prop (default off; markup unchanged when off). With it
+  on, pointer hover/click and ArrowLeft/ArrowRight/Home/End select a returned bucket, highlight it and
+  update an `aria-live` readout with its range, runs, errors and covered/gap/partial/still-open state. The
+  focusable plot is a group with no focusable children, so nothing focusable is nested in `role="img"`.
+  Overview enables it; Explore enables it alongside the existing `brushable` drag. A click without
+  movement selects without brushing; a pointer drag (more than 4 px, including inside one bucket)
+  emits the window.
+- `OverviewLatencyChart.vue` inspects the served p50/p95 points with pointer and the same keys, skipping
+  gaps the API omitted, highlighting the selected marker and announcing time, p50 and p95 in an
+  `aria-live` readout. The existing summary and axis are kept; the plot is now a focusable native
+  button wrapper with the SVG `aria-hidden` so the control is not exposed as a static image.
+
+**Explore preview.** `ExplorePreviewPanel.vue` now renders the served `Duration` fact from the row's
+`duration_ms` via `formatDuration()` (honest dash and not-exposed styling when null). Model, Directive and
+Recalled remain `not exposed`, and the Timeline and Completion markers are unchanged. Default columns,
+saved views and URL state are untouched.
+
+**Test-only fixture.** `e2e/live-stack.mjs` serves contract-valid `operator.timeseries.read.v1` responses at
+`/v1/operator/timeseries` for `metric=runs` (runs/errors series), `metric=latency` (p50/p95 series) and
+`metric=sessions` (sessions series). It mirrors the producer policy: observed time captured independently of
+`to`; the default 24 h window selects 15m buckets; spans over 90 days and unknown metric/bucket are rejected
+with 400; a grid over 750 points widens the bucket instead of truncating; retention is measured from the
+observation time (`covers_from` pushed forward, no points for an expired window); and points are
+grid-aligned with clipped edges marked `complete: false`. The fixture trace row now carries its org's
+`agent_id` so the Explore agent join is exercised. Live parity coverage asserts chart readouts,
+keyboard/pointer selection, the Chart data tables (96–97 rows each for the 24 h / 15m default), that an
+Explore chart click selects without writing a brush range, and Explore's served preview Duration plus
+screenshots at 1600 and 390 in both themes. These tests use the live trace read; the pre-existing
+development-only illustrative console-demo fallback (ADR-0089 §4, labelled illustrative) is unchanged and
+is not used as a production fallback.
+
+**Remaining parity work (PR 3–PR 6):** list surfaces (Agents, Sessions, Memories, Evidence, Directives,
+Policies), detail tabs and the run inspector, platform and preview surfaces, broader chart restyling beyond
+the inspection affordances, and refreshed visual baselines across the remaining boards.

@@ -21,7 +21,7 @@ defineProps<{
 </script>
 
 <template>
-  <IxPanel title="Runs and errors" :sub="series ? `${series.bucket} buckets · brush to filter Explore` : undefined" flush>
+  <IxPanel title="Runs and errors" :sub="series ? `${series.bucket} buckets · select a bucket to inspect` : undefined" flush>
     <template #actions>
       <div class="flex items-center gap-4 text-xs text-fg-2">
         <span class="flex items-center gap-1.5"><span class="size-[7px] rounded-full bg-viz-1" aria-hidden="true" />ok</span>
@@ -29,7 +29,14 @@ defineProps<{
       </div>
     </template>
     <div class="px-4 py-3.5">
-      <RunSeriesChart v-if="series" :series="series" label="Runs and errors per bucket" :height="height ?? 250" :legend="false" />
+      <RunSeriesChart
+        v-if="series"
+        :series="series"
+        label="Runs and errors per bucket"
+        :height="height ?? 250"
+        :legend="false"
+        selectable
+      />
       <p v-else-if="pending" class="text-xs text-fg-3">Reading the runs series…</p>
       <IxVerdict v-else tone="unavailable" title="Could not read the runs series" :body="reason ?? undefined" />
     </div>

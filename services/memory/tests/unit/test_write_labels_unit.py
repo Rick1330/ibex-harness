@@ -8,8 +8,12 @@ from uuid import uuid4
 
 import pytest
 
+from app.auth.client import ValidateResult
 from app.exceptions import ValidationError
-from app.routers.memory_write_support import memory_command_from_request
+from app.routers.memory_write_support import (
+    created_by_user_from_token,
+    memory_command_from_request,
+)
 from app.schemas.memories import CreateMemoryRequest, MemoryLabelSchema
 from app.write.labels import (
     MemoryLabelInput,
@@ -155,6 +159,39 @@ def test_memory_command_from_request_multi_label() -> None:
     )
     assert len(command.labels) == 2
     assert command.category == "behavioral"
+
+
+def test_memory_command_from_request_sets_created_by_user() -> None:
+    org_id = uuid4()
+    user_id = uuid4()
+    command = memory_command_from_request(
+        CreateMemoryRequest(agent_id=uuid4(), content="provenance payload"),
+        org_id,
+        created_by_user=user_id,
+    )
+    assert command.created_by_user == user_id
+
+
+def test_memory_command_from_request_defaults_created_by_user_to_none() -> None:
+    command = memory_command_from_request(
+        CreateMemoryRequest(agent_id=uuid4(), content="no provenance payload"),
+        uuid4(),
+    )
+    assert command.created_by_user is None
+
+
+def _token(user_id: str | None) -> ValidateResult:
+    return ValidateResult(org_id=uuid4(), permissions=0, user_id=user_id)
+
+
+def test_created_by_user_from_token_returns_uuid() -> None:
+    user_id = uuid4()
+    assert created_by_user_from_token(_token(str(user_id))) == user_id
+
+
+@pytest.mark.parametrize("raw", [None, "", "   ", "not-a-uuid", "{invalid}"])
+def test_created_by_user_from_token_rejects_missing_or_malformed(raw: str | None) -> None:
+    assert created_by_user_from_token(_token(raw)) is None
 
 
 def test_resolve_write_labels_rejects_non_finite_confidence() -> None:

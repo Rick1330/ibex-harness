@@ -117,7 +117,7 @@ async def _seed_memory(session: AsyncSession, seed: SeedMemory) -> None:
 
 @dataclass(frozen=True)
 class LifecycleEvent:
-    """One recorded transition of a memory, as the outbox stores it."""
+    """One recorded transition of a memory, as the lifecycle history stores it."""
 
     revision: int
     event_type: str
@@ -132,6 +132,13 @@ def _lifecycle_event_type(revision: int) -> str:
 async def _seed_lifecycle_event(
     session: AsyncSession, org_id: UUID, memory_id: UUID, event: LifecycleEvent
 ) -> None:
+    params = {
+        "org_id": str(org_id),
+        "memory_id": str(memory_id),
+        "revision": event.revision,
+        "event_type": event.event_type,
+        "occurred_at": event.occurred_at,
+    }
     await session.execute(
         text(
             "INSERT INTO ibex_core.memory_lifecycle_outbox "
@@ -139,13 +146,16 @@ async def _seed_lifecycle_event(
             "VALUES (CAST(:org_id AS uuid), CAST(:memory_id AS uuid), "
             ":revision, :event_type, :occurred_at)"
         ),
-        {
-            "org_id": str(org_id),
-            "memory_id": str(memory_id),
-            "revision": event.revision,
-            "event_type": event.event_type,
-            "occurred_at": event.occurred_at,
-        },
+        params,
+    )
+    await session.execute(
+        text(
+            "INSERT INTO ibex_core.memory_revision_ledger "
+            "(org_id, memory_id, revision, event_type, occurred_at) "
+            "VALUES (CAST(:org_id AS uuid), CAST(:memory_id AS uuid), "
+            ":revision, :event_type, :occurred_at)"
+        ),
+        params,
     )
 
 
@@ -153,8 +163,17 @@ async def _cleanup(
     session_factory: async_sessionmaker[AsyncSession], org_a: UUID, org_b: UUID
 ) -> None:
     async with session_factory() as cleanup, cleanup.begin():
-        # Lifecycle outbox rows are deliberately not FK-cascaded, so they outlive the
+        # Lifecycle history rows are deliberately not FK-cascaded, so they outlive the
         # organization row and must be removed explicitly before the memories they name.
+        # The cleanup connection is the migration owner (ibex), which the append-only
+        # trigger permits; application roles cannot delete ledger rows.
+        await cleanup.execute(
+            text(
+                "DELETE FROM ibex_core.memory_revision_ledger "
+                "WHERE org_id IN (CAST(:a AS uuid), CAST(:b AS uuid))"
+            ),
+            {"a": str(org_a), "b": str(org_b)},
+        )
         await cleanup.execute(
             text(
                 "DELETE FROM ibex_core.memory_lifecycle_outbox "
@@ -239,7 +258,7 @@ async def _seed_fixture(
 async def _seed_lifecycle_rows(
     session_factory: async_sessionmaker[AsyncSession], ids: SeedIds
 ) -> None:
-    """Seed the lifecycle outbox rows the history assertions read."""
+    """Seed the lifecycle outbox and revision-ledger rows the history assertions read."""
     async with session_factory() as admin, admin.begin():
         # Org A's memory A1 has three named transitions; org B's memory has a single,
         # distinct event so a cross-tenant leak is visible by event type as well as id.
@@ -371,7 +390,7 @@ async def _assert_poison_rows_are_seeded(
             await owner.execute(
                 text(
                     "SELECT memory_id, revision, event_type, occurred_at "
-                    "FROM ibex_core.memory_lifecycle_outbox "
+                    "FROM ibex_core.memory_revision_ledger "
                     "WHERE org_id = CAST(:org_id AS uuid) "
                     "AND memory_id IN (CAST(:a1 AS uuid), CAST(:a2 AS uuid)) "
                     "ORDER BY revision"
@@ -410,7 +429,7 @@ async def _assert_rls_active(session: AsyncSession, ids: SeedIds) -> None:
     rls_visible = (
         await session.execute(
             text(
-                "SELECT count(*) FROM ibex_core.memory_lifecycle_outbox "
+                "SELECT count(*) FROM ibex_core.memory_revision_ledger "
                 "WHERE memory_id = CAST(:memory_id AS uuid)"
             ),
             {"memory_id": str(ids.memory_a1)},

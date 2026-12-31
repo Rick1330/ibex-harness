@@ -771,7 +771,8 @@ CREATE POLICY memory_relationships_isolation ON ibex_core.memory_relationships
 -- Append-only history of memory changes
 -- (Never updated, only new rows inserted)
 -- schema-doc: not-migrated — planning sketch; no migration creates this table.
--- Memory history is carried by evidence tables and memory_lifecycle_outbox today.
+-- Memory history is carried by evidence tables, memory_lifecycle_outbox and the
+-- append-only memory_revision_ledger (000101).
 -- ================================================================
 CREATE TABLE ibex_core.memory_versions (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -2057,6 +2058,14 @@ These four tables use `ibex_core.rls_privacy_visible(org_id)`, which accepts onl
 **Tenancy.** RLS enabled and forced with both `USING` and `WITH CHECK` on `rls_org_visible(org_id)`, so a tenant cannot insert another tenant's event. `org_id` has **no** FK on purpose: purge events must outlive organization row cleanup. `UNIQUE (org_id, memory_id, revision)` gives one event per revision; the pending index is `(available_at, occurred_at, id) WHERE delivered_at IS NULL`. The payload is normalised columns only — no memory content.
 
 **Erasure state (`000074`).** `erasure_state` is the job state of the erasure this row describes, and only the erasure event types (`forgotten`, `purged`, `expired`) ever leave `pending`: the others describe a memory that still exists. `partial` means a store is unproven and a retry can still help; `complete` means every `erasure_store_receipts` row for that revision is `verified` or `not_applicable`; `failed` is terminal, set when `erasure_deadline` passed with a store unproven. `erasure_deadline` is set at the first claim and never extended. Grants are `SELECT, INSERT` for `ibex_app` plus a column-scoped `UPDATE (attempts, locked_until, erasure_state, available_at, delivered_at)` from `000074` (the consumer leases and settles rows as the tenant identity) and `SELECT, INSERT, UPDATE` for `ibex_service`. The column list is the privilege: `org_id`, `memory_id`, `revision` and `event_type` are the row's identity and meaning, so a tenant identity able to rewrite them could forge `erasure_state = 'complete'` on a live `created` row or retarget an erasure. Discovery cannot run as a tenant — the table is RLS-scoped — so `ibex_core.memory_lifecycle_claim_erasure(p_limit, p_lease_seconds, p_deadline_seconds)` is a `SECURITY DEFINER` function owned by `ibex_service` (NOLOGIN, `NOBYPASSRLS` since `000063`) that returns identifiers only and is granted to the `ibex_worker` login, never to `ibex_app`. It reaches every tenant through the `current_user = 'ibex_service'` branch of `rls_org_visible`, not through a role attribute, and it rejects a lease above 3600 s or a deadline above 604800 s regardless of what the caller configured.
+
+##### `ibex_core.memory_revision_ledger` (migration `000101`)
+
+**Purpose.** Provisional append-only history of redacted memory lifecycle transitions (GAP-007, not an accepted contract). The memory write path appends one row per transition alongside its `memory_lifecycle_outbox` event in the same transaction, and the org-purge statement appends the `purged` row in the same statement as the outbox row and memory delete. The outbox remains the delivery/erasure worklist; this ledger is the durable history the operator read consumes.
+
+**Key columns.** `id`, `org_id`, `memory_id`, `revision` (> 0), `schema_version` (must be 1), `event_type` (`created`, `quarantined`, `content_updated`, `superseded`, `forgotten`, `expired`, `purged`), `occurred_at`. The payload is normalized metadata only — no memory content. `UNIQUE (org_id, memory_id, revision)` gives one history row per revision; `org_id` has no FK on purpose so history outlives organization row cleanup.
+
+**Tenancy and grants.** RLS is enabled and forced with both `USING` and `WITH CHECK` on `rls_org_visible(org_id)`, so a tenant can neither read nor append another tenant's rows. `ibex_app` and `ibex_service` hold `SELECT, INSERT`; `ibex_purge` holds `INSERT` only for the purge row. No role holds `UPDATE` or `DELETE`. Migration `000101` backfills existing `memory_lifecycle_outbox` rows with `ON CONFLICT (org_id, memory_id, revision) DO NOTHING`. The `BEFORE UPDATE OR DELETE` trigger `memory_revision_ledger_immutable` calls `ibex_core.memory_revision_ledger_append_only()` (`SET search_path = ibex_core, pg_temp`, `EXECUTE` revoked from `PUBLIC`) and raises `memory revision ledger is append-only` for every identity except the migration owner (`ibex`), which retains direct owner-SQL access for maintenance/test cleanup. The `000101` down migration refuses while any ledger row exists.
 
 ##### `ibex_core.budget_reservations` (migration `000046`, extended by `000081`, comments corrected by `000100`)
 
