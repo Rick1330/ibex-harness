@@ -20,6 +20,9 @@ package gobench
 
 import (
 	"context"
+	"math"
+	"os"
+	"sort"
 	"testing"
 	"time"
 
@@ -225,4 +228,71 @@ func BenchmarkProxyOverhead(b *testing.B) {
 		_ = mustStageDirective(b, s)
 		_ = stagePromptInject(s)
 	}
+}
+
+// runProxyOverheadOnce exercises the same four warm stages as
+// BenchmarkProxyOverhead.
+func runProxyOverheadOnce(b *testing.B, s *warmStages) {
+	b.Helper()
+	mustStageAuth(b, s)
+	mustStageRateLimit(b, s)
+	_ = mustStageDirective(b, s)
+	_ = stagePromptInject(s)
+}
+
+// nearestRankDuration returns the nearest-rank percentile of an ascending slice.
+// It returns 0 for an empty slice and clamps p to [0, 1].
+func nearestRankDuration(sorted []time.Duration, p float64) time.Duration {
+	if len(sorted) == 0 {
+		return 0
+	}
+	if p <= 0 {
+		return sorted[0]
+	}
+	if p >= 1 {
+		return sorted[len(sorted)-1]
+	}
+	rank := int(math.Ceil(p * float64(len(sorted))))
+	if rank < 1 {
+		rank = 1
+	}
+	if rank > len(sorted) {
+		rank = len(sorted)
+	}
+	return sorted[rank-1]
+}
+
+// BenchmarkProxyOverheadPercentiles runs the same warm proxy stages as
+// BenchmarkProxyOverhead but records per-iteration durations to report
+// nearest-rank percentiles. It is a local measurement harness, not part of the
+// PR-time mean-based benchmark gate.
+func BenchmarkProxyOverheadPercentiles(b *testing.B) {
+	if os.Getenv("IBEX_RUN_LOCAL_PERCENTILES") != "1" {
+		b.Skip("local-only percentile harness; set IBEX_RUN_LOCAL_PERCENTILES=1")
+	}
+	s := newWarmStages(b)
+	runProxyOverheadOnce(b, s)
+	durations := make([]time.Duration, b.N)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		start := time.Now()
+		runProxyOverheadOnce(b, s)
+		durations[i] = time.Since(start)
+	}
+	b.StopTimer()
+	if len(durations) == 0 {
+		return
+	}
+	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+	var total time.Duration
+	for _, d := range durations {
+		total += d
+	}
+	b.ReportMetric(float64(nearestRankDuration(durations, 0.50).Nanoseconds()), "p50-ns")
+	b.ReportMetric(float64(nearestRankDuration(durations, 0.95).Nanoseconds()), "p95-ns")
+	b.ReportMetric(float64(nearestRankDuration(durations, 0.99).Nanoseconds()), "p99-ns")
+	b.ReportMetric(float64(total.Nanoseconds())/float64(len(durations)), "mean-ns")
+	b.ReportMetric(float64(durations[0].Nanoseconds()), "min-ns")
+	b.ReportMetric(float64(durations[len(durations)-1].Nanoseconds()), "max-ns")
 }
