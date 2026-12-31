@@ -1,0 +1,62 @@
+{
+  "builder": {
+    "ci_builder": {
+      "buildkit_image": "moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c",
+      "buildx_version": "v0.35.0",
+      "setup_buildx_action": "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 (v4.4.1)"
+    },
+    "flags": [
+      "--no-cache",
+      "--source-date-epoch=1798686081",
+      "--rewrite-timestamp"
+    ],
+    "local_fetch_note": "The local proof forced IPv4 and fetched the Debian archive through a local caching HTTP proxy while sharing the host network; this changes only the fetch transport, not the build inputs or image output.",
+    "platform": "linux/amd64",
+    "runtime": "podman 5.7.0 / buildah 1.42.1"
+  },
+  "built_commit": "3b50b800bdcdc243903d8dae59112e4061740435",
+  "built_tree": "598a5608728e291e1d9cd672d39996406119e2cc",
+  "date": "2026-12-31",
+  "format": "reproducible-builds-proof.v1",
+  "input_identity": "The proof built the repository working tree committed as 3b50b800bdcdc243903d8dae59112e4061740435 (tree 598a5608728e291e1d9cd672d39996406119e2cc), which contains the P1-10 Dockerfile cleanup, with generated (gitignored) packages/proto/gen from `buf generate`. The auth Dockerfile copies only LICENSE, NOTICE, engineering/THIRD-PARTY-NOTICES.md, engineering/licenses, go.mod, go.sum, packages/** and services/auth/**; the proof JSON and docs added after the build are not copied into the image. `source_date_epoch` was taken from base commit 48c8fdd112891bf319f7c5fe58ce738758a4bb1d (2026-12-31T03:01:21Z).",
+  "limitations": [
+    "Build-time apt-get upgrade resolves against the mutable Debian archive, so a rebuild after a Debian point release can produce a different digest; re-removing or pinning the upgrade remains an owner decision and is not changed here.",
+    "Only auth was locally rebuilt twice (Podman/Buildah on linux/amd64); the Python and Node service classes were not locally executed because package-registry fetches stalled, so no reproducibility claim is made for them beyond the shared guarded builder configuration. CI uses the pinned Buildx and BuildKit image. No hosted/HA or arm64 local proof is claimed."
+  ],
+  "results": [
+    {
+      "build_a": {
+        "duration_seconds": 636,
+        "image_id": "93d60d0913cea6e0b0d1fcb34eaa0d4f235b6946a2a7a54420d871a84dcc4a68",
+        "layers": [
+          "sha256:54ae9782e24f4abba5eebc5cc388f983b590abb011b69f20e0e592240bb7a698",
+          "sha256:fe75e1d0979060b20edec7752536ee6a014d18d23ecb6c847b7a029083e70028",
+          "sha256:ec227af02db49518841e2c2e0f9845c2022f0a9960edb4f6d82c34fd271dc1a3",
+          "sha256:e4222c72fa0c73a24dd85470a01780e633b3dce2f2376311922a68f56679d0ed",
+          "sha256:e72508ed39effa7df9c357cc9ec7ea3a454fdf145b3b4479aa341d7b4db65c17"
+        ]
+      },
+      "build_b": {
+        "duration_seconds": 149,
+        "image_id": "93d60d0913cea6e0b0d1fcb34eaa0d4f235b6946a2a7a54420d871a84dcc4a68",
+        "layers": [
+          "sha256:54ae9782e24f4abba5eebc5cc388f983b590abb011b69f20e0e592240bb7a698",
+          "sha256:fe75e1d0979060b20edec7752536ee6a014d18d23ecb6c847b7a029083e70028",
+          "sha256:ec227af02db49518841e2c2e0f9845c2022f0a9960edb4f6d82c34fd271dc1a3",
+          "sha256:e4222c72fa0c73a24dd85470a01780e633b3dce2f2376311922a68f56679d0ed",
+          "sha256:e72508ed39effa7df9c357cc9ec7ea3a454fdf145b3b4479aa341d7b4db65c17"
+        ]
+      },
+      "config_id_match": true,
+      "dockerfile": "services/auth/Dockerfile",
+      "layers_match": true,
+      "result": "reproducible",
+      "service": "auth"
+    }
+  ],
+  "scope": "Executed proof covers auth (a Debian runtime service image). It compares the image config ID and every rootfs layer diffID across two cold rebuilds of the same commit/input tree at the same Debian archive snapshot; it does not measure or claim an OCI image manifest digest comparison or a Buildx/BuildKit execution. Python and Node service classes were not locally proven because their package-registry fetches (uv/PyPI, pnpm/npm) stalled on this host; their Dockerfiles share the same apt-log/ldconfig cleanup and pinned builder/timestamp workflow configuration, which the static guard checks.",
+  "source_commit": "48c8fdd112891bf319f7c5fe58ce738758a4bb1d",
+  "source_date_epoch": 1798686081,
+  "source_date_epoch_utc": "2026-12-31T03:01:21Z",
+  "tested_dockerfile_sha256": "baccb41b0d3d83617f090c4630078a61987f738cae69a2cdf42ef60d1ba6647f"
+}

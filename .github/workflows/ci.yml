@@ -142,6 +142,28 @@ jobs:
       - name: Release SBOM verification guard regression tests
         run: bash infra/scripts/test_verify_release_sbom.sh
 
+      # P1-09: release-docker.yml binds each per-image SBOM to the manifest digest
+      # and stamps project licences through a script; exercise its fixtures offline.
+      - name: Release SBOM per-image binding regression tests
+        run: bash infra/scripts/test_bind_release_sboms.sh
+
+      # P1-09: verify the published per-image SBOM assets offline; they are
+      # digest-bound but unsigned (decision D-A), so no cosign is required.
+      - name: Release per-image SBOM verification regression tests
+        run: bash infra/scripts/test_verify_release_image_sboms.sh
+
+      # P1-10: the image build reproducibility guard's fixtures run offline.
+      - name: Image build reproducibility guard regression tests
+        run: bash infra/scripts/test_check_image_build_reproducibility.sh
+
+      # P1-10: the composite epoch action delegates to this tested shell script.
+      - name: Source date epoch action regression tests
+        run: bash infra/scripts/test_resolve_source_date_epoch.sh
+
+      # P1-10: the local two-build proof runner's comparison fixtures run offline.
+      - name: Image reproducibility proof runner regression tests
+        run: bash infra/scripts/test_verify_image_reproducibility.sh
+
       # The tagged release appends the verbatim ADR-0097 §10 exclusions to the
       # GitHub Release body; exercise the append and idempotence fixtures offline.
       - name: Release exclusion append guard regression tests
@@ -244,8 +266,10 @@ jobs:
 
       # G01: the checker fails closed without jsonschema, so it is installed from the
       # hash-locked requirement file into the interpreter that runs it. Warnings are
-      # reported, not enforced: as of this change 146 published runs are still unrecorded
-      # (65 of them the proxy artifact, which predates the provenance block). Stage 4 flips
+      # reported, not enforced: as of this change 151 of 153 published runs are still
+      # unrecorded (68 of them the proxy artifact, which predates the provenance block).
+      # A deterministic git-derived audit records what is derivable without promoting any
+      # historic run to recorded. Stage 4 flips
       # that; only problems change the exit code.
       - name: Set up Python for the reproducibility checker
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

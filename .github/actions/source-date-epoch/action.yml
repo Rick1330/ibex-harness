@@ -1,0 +1,19 @@
+name: Source Date Epoch
+description: >-
+  Resolve SOURCE_DATE_EPOCH from the checked-out commit timestamp and export it
+  to the job environment so image builds rewrite timestamps deterministically.
+inputs:
+  epoch:
+    description: >-
+      Optional explicit Unix timestamp. Empty (the default) resolves from
+      `git log -1 --format=%ct HEAD` of the checked-out commit.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Resolve SOURCE_DATE_EPOCH
+      shell: bash
+      env:
+        INPUT_EPOCH: ${{ inputs.epoch }}
+      run: bash "$GITHUB_WORKSPACE/infra/scripts/resolve-source-date-epoch.sh"
