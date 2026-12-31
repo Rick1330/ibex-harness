@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
-import { formatGovernClock } from "@/lib/govern-format"
+import { formatGovernClock, formatGovernNumber } from "@/lib/govern-format"
 import { hasRetentionGap } from "@/lib/retention"
 import { runSeriesSummary, type RunSeries } from "@/lib/run-series"
 import { sampledLabel } from "@/lib/sampled-label"
+import { bucketRangeLabel } from "@/lib/timeseries-buckets"
 
 /**
  * Runs and errors over time (boards 11 and 12).
@@ -25,6 +26,12 @@ import { sampledLabel } from "@/lib/sampled-label"
  * `brushable` adds the design's drag-to-select. A pointer drag emits a
  * bucket-aligned window and the caller writes it to the page's time range; the
  * identical control for a keyboard reader is the caller's From/To inputs.
+ *
+ * `selectable` adds bucket inspection on top of the same plot: pointer hover or
+ * click and ArrowLeft/ArrowRight/Home/End select one returned bucket and update
+ * an aria-live readout. The focusable plot is a group with no focusable children
+ * when this is on, so the summary and the live readout are not nested inside a
+ * `role="img"`. With `selectable` off the markup and behaviour are unchanged.
  */
 const props = withDefaults(
   defineProps<{
@@ -36,10 +43,12 @@ const props = withDefaults(
     from?: string | null
     to?: string | null
     brushable?: boolean
+    /** Inspect one bucket with pointer or keyboard; shows the live readout. */
+    selectable?: boolean
     /** Render the ok/error legend above the plot. The panel header owns it on Overview. */
     legend?: boolean
   }>(),
-  { height: 180, from: null, to: null, brushable: false, legend: true },
+  { height: 180, from: null, to: null, brushable: false, selectable: false, legend: true },
 )
 
 const emit = defineEmits<{ brush: [window: { from: string; to: string }] }>()
@@ -49,11 +58,35 @@ const PLOT_HEIGHT = 100
 
 const dragStart = ref<number | null>(null)
 const dragEnd = ref<number | null>(null)
+const selectedIndex = ref<number | null>(null)
+const plotRoot = ref<HTMLElement | null>(null)
 
 const buckets = computed(() => props.series.buckets)
 const step = computed(() => (buckets.value.length > 0 ? PLOT_WIDTH / buckets.value.length : PLOT_WIDTH))
 const barWidth = computed(() => Math.max(1, step.value * 0.72))
 const peak = computed(() => Math.max(1, props.series.maximum))
+
+const selectedBucket = computed(() => {
+  const index = selectedIndex.value
+  if (index === null || index < 0 || index >= buckets.value.length) return null
+  return buckets.value[index] ?? null
+})
+
+function bucketInspectionStatus(status: string): string {
+  if (status === "still-open") return " · still open"
+  if (status === "partial") return " · partial bucket"
+  return " · covered"
+}
+
+const selectionReadout = computed(() => {
+  if (!props.selectable) return ""
+  const bucket = selectedBucket.value
+  if (!bucket) return "Select a bucket to inspect · use Left and Right arrow keys"
+  const range = bucketRangeLabel(bucket.at, props.series.bucket)
+  if (!bucket.covered) return `${range} · gap before retention`
+  const status = bucketInspectionStatus(bucket.status)
+  return `${range} · ${formatGovernNumber(bucket.total)} run${bucket.total === 1 ? "" : "s"} · ${formatGovernNumber(bucket.error)} error${bucket.error === 1 ? "" : "s"}${status}`
+})
 
 const axis = computed(() => [1, 0.75, 0.5, 0.25, 0].map((fraction) => Math.round(peak.value * fraction)))
 
@@ -116,35 +149,82 @@ function indexAt(event: PointerEvent): number {
 }
 
 let pointerId: number | null = null
+let pointerDownX: number | null = null
+let pointerMoved = false
+
+function selectBucket(index: number): void {
+  if (!props.selectable || buckets.value.length === 0) return
+  selectedIndex.value = Math.max(0, Math.min(buckets.value.length - 1, index))
+}
 
 function onPointerDown(event: PointerEvent): void {
-  if (!props.brushable || buckets.value.length === 0) return
+  if (buckets.value.length === 0) return
+  if (props.selectable) {
+    selectBucket(indexAt(event))
+    plotRoot.value?.focus({ preventScroll: true })
+  }
+  if (!props.brushable) return
   pointerId = event.pointerId
+  pointerDownX = event.clientX
+  pointerMoved = false
   dragStart.value = indexAt(event)
   dragEnd.value = dragStart.value
   ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (pointerId === null) return
-  dragEnd.value = indexAt(event)
+  if (pointerId !== null) {
+    if (pointerDownX !== null && Math.abs(event.clientX - pointerDownX) > 4) pointerMoved = true
+    dragEnd.value = indexAt(event)
+    if (props.selectable) selectBucket(dragEnd.value)
+    return
+  }
+  if (props.selectable) selectBucket(indexAt(event))
 }
 
 function onPointerUp(event: PointerEvent): void {
   if (pointerId === null) return
   const start = dragStart.value
   const end = indexAt(event)
+  const moved = pointerMoved
   pointerId = null
+  pointerDownX = null
+  pointerMoved = false
   dragStart.value = null
   dragEnd.value = null
+  if (props.selectable) selectBucket(end)
   if (start === null) return
   const low = Math.min(start, end)
   const high = Math.max(start, end)
+  // A click without movement is bucket inspection, not a brush. A real drag
+  // writes the window, including a drag inside one bucket.
+  if (low === high && !moved) return
   const first = buckets.value[low]
   const after = buckets.value[high + 1]?.at ?? props.series.to
   if (!first || !after) return
   if (Date.parse(first.at) >= Date.parse(after)) return
   emit("brush", { from: first.at, to: after })
+}
+
+function onPointerCancel(): void {
+  pointerId = null
+  pointerDownX = null
+  pointerMoved = false
+  dragStart.value = null
+  dragEnd.value = null
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!props.selectable || buckets.value.length === 0) return
+  const last = buckets.value.length - 1
+  let next: number | null = null
+  if (event.key === "ArrowRight") next = selectedIndex.value === null ? 0 : Math.min(last, selectedIndex.value + 1)
+  else if (event.key === "ArrowLeft") next = selectedIndex.value === null ? last : Math.max(0, selectedIndex.value - 1)
+  else if (event.key === "Home") next = 0
+  else if (event.key === "End") next = last
+  if (next === null) return
+  event.preventDefault()
+  selectBucket(next)
 }
 
 const sampled = computed(() => sampledLabel(props.series))
@@ -165,7 +245,15 @@ const summary = computed(() => runSeriesSummary(props.series, props.label))
       <span v-if="sampled" class="font-mono text-[0.6875rem] text-fg-3">{{ sampled }}</span>
     </div>
 
-    <div class="flex min-w-0 gap-2" role="img" :aria-label="summary">
+    <div
+      ref="plotRoot"
+      class="flex min-w-0 gap-2 rounded-sm"
+      :role="selectable ? 'group' : 'img'"
+      :aria-label="summary"
+      :tabindex="selectable ? 0 : undefined"
+      :data-chart-plot="selectable ? 'runs' : undefined"
+      @keydown="onKeydown"
+    >
       <div
         class="flex flex-none flex-col justify-between text-right font-mono text-[0.625rem] leading-none text-fg-3"
         :style="{ height: `${height}px` }"
@@ -177,12 +265,13 @@ const summary = computed(() => runSeriesSummary(props.series, props.label))
       <div class="min-w-0 flex-1">
         <div
           class="relative touch-none select-none"
-          :class="brushable && 'cursor-crosshair'"
+          :class="[brushable && 'cursor-crosshair', selectable && !brushable && 'cursor-pointer']"
           :style="{ height: `${height}px` }"
+          :data-chart-plot-surface="selectable ? 'runs' : undefined"
           @pointerdown="onPointerDown"
           @pointermove="onPointerMove"
           @pointerup="onPointerUp"
-          @pointercancel="onPointerUp"
+          @pointercancel="onPointerCancel"
         >
           <svg :viewBox="`0 0 ${PLOT_WIDTH} ${PLOT_HEIGHT}`" preserveAspectRatio="none" class="absolute inset-0 h-full w-full" aria-hidden="true">
             <line
@@ -243,6 +332,18 @@ const summary = computed(() => runSeriesSummary(props.series, props.label))
               />
             </g>
             <rect
+              v-if="selectedBucket && selectedIndex !== null"
+              :x="selectedIndex * step"
+              y="0"
+              :width="step"
+              :height="PLOT_HEIGHT"
+              fill="var(--ix-oxide)"
+              fill-opacity=".14"
+              stroke="var(--ix-oxide)"
+              stroke-width="1"
+              vector-effect="non-scaling-stroke"
+            />
+            <rect
               v-if="rangeHighlight"
               :x="rangeHighlight.x"
               y="0"
@@ -277,5 +378,22 @@ const summary = computed(() => runSeriesSummary(props.series, props.label))
         </div>
       </div>
     </div>
+
+    <p
+      v-if="selectable"
+      class="font-mono text-[0.6875rem] leading-4 text-fg-3"
+      aria-live="polite"
+      aria-atomic="true"
+      data-chart-readout="runs"
+    >
+      {{ selectionReadout }}
+    </p>
   </div>
 </template>
+
+<style scoped>
+[data-chart-plot]:focus-visible {
+  outline: 2px solid var(--ix-accent);
+  outline-offset: 2px;
+}
+</style>
