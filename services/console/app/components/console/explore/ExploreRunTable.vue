@@ -218,11 +218,11 @@ function onKey(event: KeyboardEvent, id: string): void {
 }
 
 .explore-table tbody tr[data-selected="true"] td {
-  background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
+  background: var(--ix-raised);
 }
 
 .explore-table tbody tr[data-selected="true"] td.pin-edge {
-  box-shadow: inset 2px 0 0 var(--ix-oxide);
+  box-shadow: inset 3px 0 0 var(--ix-oxide);
 }
 
 .explore-table tbody tr:focus-visible {

@@ -23,7 +23,7 @@ const emit = defineEmits<{ select: [section: SettingsSection] }>()
       class="flex h-[34px] items-center rounded-md px-3 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       :class="
         link.id === active
-          ? 'bg-oxide-tint text-fg-1 shadow-[inset_2px_0_0_var(--ix-oxide)]'
+          ? 'bg-raised text-fg-1 shadow-[inset_3px_0_0_var(--ix-oxide)]'
           : 'text-fg-2 hover:bg-raised/60 hover:text-fg-1'
       "
       :data-active="link.id === active ? 'true' : undefined"

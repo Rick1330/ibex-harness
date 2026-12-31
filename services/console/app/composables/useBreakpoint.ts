@@ -31,7 +31,7 @@ export type IxBreakpoint = keyof typeof IX_BREAKPOINTS
  *
  * | tier      | width        | drawing                                           |
  * |-----------|--------------|---------------------------------------------------|
- * | `wide`    | ≥ 1536       | the canvas: 248px sidebar, preview column, facets |
+ * | `wide`    | ≥ 1536       | the canvas: 200px sidebar, preview column, facets |
  * | `laptop`  | 1440 – 1535  | labelled sidebar; preview drawer, facet popover   |
  * | `compact` | 1280 – 1439  | icon rail; preview drawer, facet popover          |
  * | `tablet`  | 834 – 1279   | sidebar overlay, list cards, filter sheet         |

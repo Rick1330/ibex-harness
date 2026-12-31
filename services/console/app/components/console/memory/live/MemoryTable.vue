@@ -341,8 +341,8 @@ function onRowKeydown(id: string, event: KeyboardEvent): void {
 }
 
 .memory-card[data-selected="true"] {
-  background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
-  box-shadow: inset 2px 0 0 var(--ix-oxide);
+  background: var(--ix-raised);
+  box-shadow: inset 3px 0 0 var(--ix-oxide);
 }
 
 .memory-card:focus-visible {
@@ -453,15 +453,15 @@ function onRowKeydown(id: string, event: KeyboardEvent): void {
 }
 
 .memory-table tbody tr[data-selected="true"] {
-  background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
+  background: var(--ix-raised);
 }
 
 .memory-table tbody tr[data-selected="true"]:hover {
-  background: color-mix(in srgb, var(--ix-oxide) 10%, var(--ix-surface));
+  background: var(--ix-raised);
 }
 
 .memory-table tbody tr[data-selected="true"] td:first-child {
-  box-shadow: inset 2px 0 0 var(--ix-oxide);
+  box-shadow: inset 3px 0 0 var(--ix-oxide);
 }
 
 .memory-table tbody tr.memory-group th {

@@ -7,7 +7,7 @@ import ConsoleNav from "@/components/console/shell/ConsoleNav.vue"
  *
  * | width        | drawing                                                      |
  * |--------------|--------------------------------------------------------------|
- * | ≥ 1536       | 248px column, labels, collapsible groups (the canvas)         |
+ * | ≥ 1536       | 200px column, labels, collapsible groups (the canvas)         |
  * | 1280 – 1535  | 64px icon rail; the label stays the accessible name           |
  * | < 1280       | overlay: off-canvas sheet with a scrim and a close control    |
  *
@@ -60,6 +60,7 @@ const navOpen = useState("console-nav-open", () => false)
   flex: none;
   flex-direction: column;
   border-right: 1px solid var(--ix-line);
+  padding: 0.75rem 0.625rem;
   background: var(--ix-nav);
 }
 

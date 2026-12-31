@@ -52,7 +52,7 @@ export default defineNuxtConfig({
           content:
             "IBEX operator console for evidence-backed sessions, traces, memories, directives, and platform health.",
         },
-        { name: "theme-color", content: "#f8f7f2", media: "(prefers-color-scheme: light)" },
+        { name: "theme-color", content: "#f8fbf9", media: "(prefers-color-scheme: light)" },
         { name: "theme-color", content: "#131615", media: "(prefers-color-scheme: dark)" },
         { name: "color-scheme", content: "light dark" },
       ],

@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue"
-import { BookOpen, ChevronDown, ExternalLink } from "@lucide/vue"
+import { ChevronDown } from "@lucide/vue"
 import {
-  footerNavigation,
   platformTierNavigation,
   shellNavigation,
   type ShellNavGroup,
@@ -11,7 +10,11 @@ import {
 import { useBreakpoint } from "@/composables/useBreakpoint"
 
 /**
- * The sidebar's content: brand, section groups, footer links.
+ * The sidebar's content: brand and section groups.
+ *
+ * The site Console demo has no sidebar footer (its docs links are excluded
+ * site-only affordances), so neither does the Console. Preview pills, the
+ * platform-tier group and `aria-current` stay as honest Console chrome.
  *
  * Board 94 gives this one drawing at three widths, so the *content* is written
  * once and the *chrome* (`AppSidebar`) decides whether it sits in a column, an
@@ -24,8 +27,9 @@ import { useBreakpoint } from "@/composables/useBreakpoint"
  *   become separators and every item is reachable regardless of the persisted
  *   group state, so a collapsed group can never hide a page behind a rail.
  *
- * Reading rules are unchanged: the active item is a 2px accent marker plus
- * `raised`/`fg-1`, never colour alone, and `aria-current="page"` carries it.
+ * Reading rules: the active item is `raised`/`fg-1` with a 3px ink inset edge
+ * (demo `.rail [aria-current]`), never colour alone, and `aria-current="page"`
+ * carries it.
  */
 const route = useRoute()
 const { isRail } = useBreakpoint()
@@ -89,9 +93,6 @@ const panelId = (group: ShellNavGroup): string => `ix-nav-group-${group.key}`
 function showPreviewPill(group: ShellNavGroup, item: ShellNavItem): boolean {
   return item.availability === "preview" && group.key !== "platform"
 }
-
-/** Footer labels stay in the accessibility tree in the rail, like the nav. */
-const footerLabel = (label: string): string => label.replace(" and ", " & ")
 </script>
 
 <template>
@@ -104,7 +105,7 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
       >
         <span class="ix-logo" aria-hidden="true" />
         <span class="min-w-0" :class="isRail ? 'sr-only' : undefined">
-          <span class="block truncate text-[0.9375rem] leading-[1.125rem] font-semibold tracking-tight text-fg-1">
+          <span class="block truncate text-[1rem] leading-[1.15] font-[620] tracking-[-0.035em] text-fg-1">
             IBEX Harness
           </span>
           <span class="block truncate text-xs leading-4 text-fg-3">Console</span>
@@ -168,35 +169,6 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
         </ul>
       </div>
     </nav>
-
-    <div class="ix-sidebar-footer">
-      <p class="ix-sidebar-status">
-        <IxDot tone="ok" />
-        <span :class="isRail ? 'sr-only' : undefined">Local · provisional</span>
-      </p>
-      <ul class="ix-sidebar-links">
-        <li v-for="link in footerNavigation" :key="link.href">
-          <a
-            :href="link.href"
-            target="_blank"
-            rel="noreferrer"
-            class="ix-nav-item ix-nav-item-link"
-            :title="isRail ? footerLabel(link.label) : undefined"
-          >
-            <BookOpen v-if="link.label === 'Documentation'" :size="17" :stroke-width="1.75" aria-hidden="true" />
-            <IxDot v-else tone="ok" />
-            <span class="ix-nav-label" :class="isRail ? 'sr-only' : undefined">{{ footerLabel(link.label) }}</span>
-            <ExternalLink
-              class="ix-nav-external"
-              :class="isRail ? 'sr-only' : undefined"
-              :size="14"
-              :stroke-width="1.75"
-              aria-hidden="true"
-            />
-          </a>
-        </li>
-      </ul>
-    </div>
   </div>
 </template>
 
@@ -209,13 +181,13 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
 }
 
 .ix-sidebar-brand {
-  padding: 0.875rem 0.625rem 0.5rem;
+  padding: 0 0 0.375rem;
 }
 
 .ix-logo {
   display: inline-block;
-  width: 1.75rem;
-  height: 1.875rem;
+  width: 1.875rem;
+  height: 2.125rem;
   flex: none;
   background: var(--ix-mark) center / contain no-repeat;
 }
@@ -228,11 +200,7 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
 }
 
 .ix-nav-group {
-  padding: 0 0.625rem;
-}
-
-.ix-nav-group + .ix-nav-group {
-  margin-top: 0.375rem;
+  padding: 0;
 }
 
 .ix-nav-group-toggle {
@@ -241,8 +209,9 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
   align-items: center;
   gap: 0.375rem;
   border-radius: 4px;
-  padding: 0.875rem 0.625rem 0.3125rem;
+  padding: 1.0625rem 0.625rem 0.3125rem;
   font-size: 0.75rem;
+  font-weight: 450;
   color: var(--ix-fg-3);
   letter-spacing: 0.02em;
   text-align: left;
@@ -287,12 +256,11 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
 .ix-nav-item {
   position: relative;
   display: flex;
-  height: 2rem;
   align-items: center;
   gap: 0.625rem;
-  border-radius: 7px;
-  padding: 0 0.625rem;
-  font-size: 0.875rem;
+  border-radius: 5px;
+  padding: 0.375rem 0.625rem;
+  font-size: 0.8125rem;
   color: var(--ix-fg-2);
   transition: background-color 120ms ease, color 120ms ease;
 }
@@ -304,24 +272,14 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
 
 .ix-nav-item:focus-visible {
   outline: 2px solid var(--ix-accent);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .ix-nav-item[data-active="true"] {
   background: var(--ix-raised);
   color: var(--ix-fg-1);
   font-weight: 500;
-}
-
-.ix-nav-item[data-active="true"]::before {
-  content: "";
-  position: absolute;
-  top: 7px;
-  bottom: 7px;
-  left: -10px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--ix-signal);
+  box-shadow: inset 3px 0 0 var(--ix-accent);
 }
 
 .ix-nav-label {
@@ -331,57 +289,19 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
   white-space: nowrap;
 }
 
-.ix-sidebar-footer {
-  flex: none;
-  border-top: 1px solid var(--ix-line);
-  padding: 0.625rem;
-}
-
-.ix-sidebar-status {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0 0.625rem 0.5rem;
-  font-family: var(--font-mono);
-  font-size: 0.71875rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ix-fg-3);
-}
-
-.ix-sidebar-links {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.ix-nav-item-link {
-  font-size: 0.875rem;
-}
-
-.ix-nav-external {
-  margin-left: auto;
-  flex: none;
-  color: var(--ix-fg-3);
-}
-
 /*
  * Rail geometry. The mode is a `data-mode` attribute set from the one
  * breakpoint source, so this block carries no pixel media query and cannot
  * disagree with the theme.
  */
-:global(.ix-sidebar[data-mode="rail"]) .ix-nav-group,
-:global(.ix-sidebar[data-mode="rail"]) .ix-sidebar-footer {
-  padding: 0 0.75rem;
+:global(.ix-sidebar[data-mode="rail"]) .ix-nav-group {
+  padding: 0 0.25rem;
 }
 
 /* The rail's group header: a separator line that is also the group's toggle. */
 :global(.ix-sidebar[data-mode="rail"]) .ix-nav-group-toggle {
   justify-content: center;
-  margin: 0.625rem 0.25rem 0.375rem;
+  margin: 0.625rem 0 0.375rem;
   border-top: 1px solid var(--ix-line-subtle);
   padding: 0.375rem 0 0;
 }
@@ -393,7 +313,7 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
 :global(.ix-sidebar[data-mode="rail"]) .ix-sidebar-brand {
   display: flex;
   justify-content: center;
-  padding: 0.875rem 0 0.5rem;
+  padding: 0 0 0.5rem;
 }
 
 :global(.ix-sidebar[data-mode="rail"]) .ix-nav-item {
@@ -401,15 +321,6 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
   justify-content: center;
   padding: 0;
   gap: 0;
-}
-
-:global(.ix-sidebar[data-mode="rail"]) .ix-nav-item[data-active="true"]::before {
-  left: -12px;
-}
-
-:global(.ix-sidebar[data-mode="rail"]) .ix-sidebar-status {
-  justify-content: center;
-  padding: 0 0 0.5rem;
 }
 
 .ix-nav-tip {
