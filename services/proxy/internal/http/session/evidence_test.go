@@ -16,13 +16,14 @@ import (
 )
 
 type fakeEvidenceStore struct {
-	calls     int
-	last      evidenceoutbox.RunInput
-	err       error
-	result    evidenceoutbox.PersistResult
-	useResult bool
-	proof     *evidenceoutbox.ReconciliationProof
-	proofErr  error
+	calls          int
+	last           evidenceoutbox.RunInput
+	err            error
+	result         evidenceoutbox.PersistResult
+	useResult      bool
+	proof          *evidenceoutbox.ReconciliationProof
+	proofErr       error
+	reconcileCalls int
 }
 
 type fakeEvidenceFenceStore struct {
@@ -46,6 +47,7 @@ func (f *fakeEvidenceStore) PersistRun(_ context.Context, in evidenceoutbox.RunI
 }
 
 func (f *fakeEvidenceStore) ReconcileRun(_ context.Context, _ evidenceoutbox.RunInput) (evidenceoutbox.ReconciliationProof, error) {
+	f.reconcileCalls++
 	if f.proofErr != nil {
 		return evidenceoutbox.ReconciliationProof{}, f.proofErr
 	}

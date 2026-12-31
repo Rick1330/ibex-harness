@@ -37,6 +37,11 @@ test("agent lifecycle actions require a valid step-up code and update the detail
   await expect(page.getByRole("heading", { name: ORG_A.agentName, exact: true })).toBeVisible()
   await expect(page.locator("[data-agent-status]")).toHaveText("Active")
 
+  // The agent header's About popover names this surface's write contract.
+  await page.locator("summary", { hasText: "About this data" }).click()
+  await expect(page.getByText(/Lifecycle mutations \(activate, pause, archive\)/)).toBeVisible()
+  await page.keyboard.press("Escape")
+
   // Active offers pause and archive, not activate.
   await expect(page.getByRole("button", { name: "Pause Support Agent", exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Archive Support Agent", exact: true })).toBeVisible()
@@ -53,6 +58,8 @@ test("agent lifecycle actions require a valid step-up code and update the detail
     "That authentication code was not accepted",
   )
   await expect(codeInput).toHaveValue("")
+  await expect(codeInput).toBeEnabled()
+  await expect(codeInput).toBeFocused()
   await expect(page.locator("[data-agent-status]")).toHaveText("Active")
 
   const afterWrongCode = await standInRequests(request)

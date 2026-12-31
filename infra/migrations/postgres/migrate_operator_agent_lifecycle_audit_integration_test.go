@@ -17,11 +17,12 @@ const (
 )
 
 type operatorAuditFixture struct {
-	db      *sql.DB
-	dsn     string
-	orgID   string
-	userID  string
-	agentID string
+	db          *sql.DB
+	dsn         string
+	headVersion uint
+	orgID       string
+	userID      string
+	agentID     string
 }
 
 func newOperatorAuditFixture(t *testing.T, ctx context.Context) *operatorAuditFixture {
@@ -33,8 +34,13 @@ func newOperatorAuditFixture(t *testing.T, ctx context.Context) *operatorAuditFi
 	if err := Up(dsn); err != nil {
 		t.Fatalf("up: %v", err)
 	}
+	head := migrationStateAt(t, dsn)
+	if head < operatorAuditVersion {
+		t.Fatalf("head version = %d, want >= %d", head, operatorAuditVersion)
+	}
+	rollDownTo(t, dsn, operatorAuditVersion)
 	requireVersion(t, dsn, operatorAuditVersion)
-	f := &operatorAuditFixture{db: db, dsn: dsn}
+	f := &operatorAuditFixture{db: db, dsn: dsn, headVersion: head}
 	f.seed(t, ctx)
 	return f
 }
@@ -226,7 +232,7 @@ func TestOperatorAgentAudit_DownPreservesLedgerAndUpRestores(t *testing.T) {
 	if err := Up(f.dsn); err != nil {
 		t.Fatalf("re-up: %v", err)
 	}
-	requireFreshVersion(t, f.dsn, operatorAuditVersion)
+	requireFreshVersion(t, f.dsn, f.headVersion)
 	f.requireFunction(t, ctx, functionCheck{signature: operatorAuditSignature, want: true, phase: "re-up"})
 	f.assertDefinerAttributes(t, ctx)
 	f.assertGrants(t, ctx)

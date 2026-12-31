@@ -2,7 +2,8 @@
 """Bounded statement-starter and tail helpers for GUC-write detection.
 
 The prefix gate in ``tenant_pin_prefix.py`` asks where a nested query starter
-begins for ``CREATE ... AS SELECT``, ``COPY (SELECT ...)``, ``PREPARE ... AS
+begins for ``CREATE ... AS SELECT``, ``COPY (query)`` (SELECT/WITH/VALUES/
+TABLE/MERGE/INSERT INTO, including grouped extra parens), ``PREPARE ... AS
 SELECT``, and ``DECLARE ... CURSOR FOR SELECT``; ``_statement_prefix_ok`` then
 validates that nested prefix. This module owns those starter parsers and the
 matching COPY-query tail check (closing query paren plus destination), keeping
@@ -41,6 +42,9 @@ from tenant_pin_tail_expr import (
 )
 
 _QUERY_STARTER_WORDS = frozenset({"select", "with", "table"})
+_COPY_QUERY_BODY_STARTERS = _QUERY_STARTER_WORDS | frozenset({"values"})
+_MERGE_STARTER = frozenset({"merge"})
+_COPY_QUERY_STARTERS = frozenset({"merge", "insert"})
 _CREATE_MODIFIER_WORDS = frozenset({"global", "local"})
 _CREATE_TABLE_MODIFIERS = frozenset({"temp", "temporary", "unlogged"})
 _DECLARE_SENSITIVITY_WORDS = frozenset({"asensitive", "insensitive"})
@@ -62,11 +66,13 @@ _COPY_LEGACY_FLAGS = _COPY_BOOLEAN_OPTIONS | frozenset({"csv", "binary", "text"}
 _COPY_LEGACY_WORDS = _COPY_LEGACY_FLAGS | _COPY_VALUE_OPTIONS | frozenset({"format"})
 
 
+_MAX_CREATE_COLUMN_DEPTH = 64
+
+
 def _query_starter_at(
     tokens: list[tuple[str, str]],
     index: int,
-    *,
-    allow_merge: bool = False,
+    extra_starters: frozenset[str] = frozenset(),
 ) -> bool:
     """True when a bounded query starter opens at ``index``."""
     if not _is_word_token(tokens, index):
@@ -74,20 +80,41 @@ def _query_starter_at(
     word = tokens[index][1]
     if word in _QUERY_STARTER_WORDS:
         return True
-    if word == "merge":
-        return allow_merge
-    if word != "values":
+    if word == "values":
+        return _is_punct(tokens, index + 1, "(")
+    if word not in extra_starters:
         return False
-    return _is_punct(tokens, index + 1, "(")
+    if word == "insert":
+        return _is_word(tokens, index + 1, "into")
+    return True
+
+
+def _open_column_depth(depth: int) -> int:
+    if depth >= _MAX_CREATE_COLUMN_DEPTH:
+        return -1
+    return depth + 1
+
+
+def _column_depth_step(token: tuple[str, str], depth: int) -> int:
+    if token == ("punct", "("):
+        return _open_column_depth(depth)
+    if token == ("punct", ")"):
+        return depth - 1
+    return depth
 
 
 def _skip_paren_group(tokens: list[tuple[str, str]], index: int) -> int:
+    """Skip a balanced group with bounded nesting depth (iterative)."""
     if not _is_punct(tokens, index, "("):
         return -1
-    close = _matching_paren_index(tokens, index + 1)
-    if close == -1:
-        return -1
-    return close + 1
+    depth = 0
+    for cursor in range(index, len(tokens)):
+        depth = _column_depth_step(tokens[cursor], depth)
+        if depth == -1:
+            return -1
+        if depth == 0:
+            return cursor + 1
+    return -1
 
 
 def _skip_if_not_exists(tokens: list[tuple[str, str]], index: int) -> int:
@@ -113,14 +140,13 @@ def _query_start_after_keyword(
     tokens: list[tuple[str, str]],
     cursor: int,
     keyword: str,
-    *,
-    allow_merge: bool = False,
+    extra_starters: frozenset[str] = frozenset(),
 ) -> int:
     if not _is_word(tokens, cursor, keyword):
         return -1
     query_start = cursor + 1
     starter = _skip_leading_groups(tokens, query_start)
-    if not _query_starter_at(tokens, starter, allow_merge=allow_merge):
+    if not _query_starter_at(tokens, starter, extra_starters):
         return -1
     return query_start
 
@@ -166,7 +192,7 @@ def _copy_query_start(tokens: list[tuple[str, str]]) -> int:
         return -1
     query_start = 2
     starter = _skip_leading_groups(tokens, query_start)
-    if not _query_starter_at(tokens, starter, allow_merge=True):
+    if not _query_starter_at(tokens, starter, _COPY_QUERY_STARTERS):
         return -1
     return query_start
 
@@ -181,7 +207,9 @@ def _prepare_query_start(tokens: list[tuple[str, str]]) -> int:
     cursor = _prepare_types_end(tokens, cursor)
     if cursor == -1:
         return -1
-    return _query_start_after_keyword(tokens, cursor, "as", allow_merge=True)
+    return _query_start_after_keyword(
+        tokens, cursor, "as", _MERGE_STARTER
+    )
 
 
 def _declare_no_scroll_end(tokens: list[tuple[str, str]], cursor: int) -> int:
@@ -499,39 +527,123 @@ def _copy_post_tail_status(
     )
 
 
-def _copy_merge_status(
-    inner_text: str, call_start: int
-) -> bool | None:
-    from tenant_pin_later_merge import _merge_query_status
+_MAX_COPY_BODY_GROUPS = 16
 
-    return _merge_query_status(
-        inner_text, _open_case_depth(inner_text, call_start)
-    )
+
+def _unwrap_copy_body(
+    tokens: list[tuple[str, str]]
+) -> list[tuple[str, str]] | None:
+    groups = 0
+    while _is_punct(tokens, 0, "("):
+        if groups >= _MAX_COPY_BODY_GROUPS:
+            return None
+        close = _matching_paren_index(tokens, 1)
+        if close != len(tokens) - 1:
+            return tokens
+        tokens = tokens[1:close]
+        groups += 1
+    return tokens
+
+
+def _copy_insert_body_status(
+    tokens: list[tuple[str, str]], open_case: int
+) -> bool | None:
+    if not _is_word(tokens, 0, "insert"):
+        return None
+    if not _is_word(tokens, 1, "into"):
+        return False
+    from tenant_pin_tail_clause import _later_source_statement_ok
+
+    return _later_source_statement_ok(tokens, open_case)
+
+
+def _copy_body_status(
+    inner_text: str, call_offset: int
+) -> bool | None:
+    tokens = _unwrap_copy_body(_tail_tokens(inner_text))
+    if tokens is None:
+        return None
+    if not tokens:
+        return None
+    open_case = _open_case_depth(inner_text, call_offset)
+    if _is_word(tokens, 0, "merge"):
+        from tenant_pin_later_merge import _merge_statement_ok
+
+        return _merge_statement_ok(tokens, open_case)
+    return _copy_insert_body_status(tokens, open_case)
+
+
+def _copy_query_geometry(
+    text: str, call: re.Match[str]
+) -> tuple[int, int, int] | None:
+    opening = _copy_query_opening(text, call)
+    if opening == -1:
+        return None
+    close_end = _matching_paren_end(text, opening)
+    if close_end == -1:
+        return None
+    call_end = _call_tail_end(text, call)
+    if call_end == -1:
+        return None
+    if call_end > close_end:
+        return None
+    return opening, close_end, call_end
+
+
+def _copy_body_lead_token(inner_text: str) -> tuple[str, str] | None:
+    groups = 0
+    for token in _tail_tokens(inner_text):
+        if token != ("punct", "("):
+            return token
+        if groups >= _MAX_COPY_BODY_GROUPS:
+            return None
+        groups += 1
+    return None
+
+
+def _copy_fallthrough_allowed(inner_text: str) -> bool:
+    lead = _copy_body_lead_token(inner_text)
+    if lead is None:
+        return False
+    if lead[0] != "word":
+        return False
+    return lead[1] in _COPY_QUERY_BODY_STARTERS
+
+
+def _copy_inside_fallback(
+    text: str, call: re.Match[str], close_end: int, call_end: int
+) -> bool | None:
+    status = _copy_inside_tail_status(text, call, close_end, call_end)
+    if status is not True:
+        return status
+    return _copy_post_tail_status(text, close_end, call)
+
+
+def _copy_body_tail_status(
+    text: str, call: re.Match[str], geometry: tuple[int, int, int]
+) -> bool | None:
+    opening, close_end, call_end = geometry
+    inner_text = text[opening + 1:close_end - 1]
+    try:
+        body_status = _copy_body_status(
+            inner_text, call.start() - opening - 1
+        )
+    except RecursionError:
+        return None
+    if body_status is False:
+        return False
+    if body_status is True:
+        return _copy_post_tail_status(text, close_end, call)
+    if not _copy_fallthrough_allowed(inner_text):
+        return None
+    return _copy_inside_fallback(text, call, close_end, call_end)
 
 
 def _copy_statement_tail_status(
     text: str, call: re.Match[str]
 ) -> bool | None:
     """Validate a ``COPY (query) TO ...`` tail after the GUC-write call."""
-    opening = _copy_query_opening(text, call)
-    if opening == -1:
+    geometry = _copy_query_geometry(text, call)
+    if geometry is None:
         return False
-    close_end = _matching_paren_end(text, opening)
-    if close_end == -1:
-        return False
-    call_end = _call_tail_end(text, call)
-    if call_end == -1:
-        return False
-    if call_end > close_end:
-        return False
-    merge_status = _copy_merge_status(
-        text[opening + 1:close_end - 1], call.start() - opening - 1
-    )
-    if merge_status is False:
-        return False
-    if merge_status is True:
-        return _copy_post_tail_status(text, close_end, call)
-    status = _copy_inside_tail_status(text, call, close_end, call_end)
-    if status is not True:
-        return status
-    return _copy_post_tail_status(text, close_end, call)
+    return _copy_body_tail_status(text, call, geometry)

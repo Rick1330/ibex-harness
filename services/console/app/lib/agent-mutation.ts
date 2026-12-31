@@ -121,8 +121,10 @@ export type AgentMutationErrorKind =
   | "step-up-required"
   | "not-found"
   | "conflict"
+  | "in-progress"
   | "rate-limited"
   | "unavailable"
+  | "outcome-unknown"
   | "error"
 
 export type AgentMutationErrorView = {
@@ -132,10 +134,25 @@ export type AgentMutationErrorView = {
 }
 
 function statusOf(error: unknown): number | null {
-  const candidate = error as { statusCode?: unknown; status?: unknown } | null
+  const candidate = error as {
+    statusCode?: unknown
+    status?: unknown
+    response?: { status?: unknown }
+  } | null
   if (typeof candidate?.statusCode === "number") return candidate.statusCode
   if (typeof candidate?.status === "number") return candidate.status
+  if (typeof candidate?.response?.status === "number") return candidate.response.status
   return null
+}
+
+/**
+ * Whether an error means the caller's session could not be verified (401/403).
+ * A network failure, timeout, or 5xx has no status (or a non-auth status) and
+ * must not be treated as a session problem.
+ */
+export function isSessionNotVerified(error: unknown): boolean {
+  const status = statusOf(error)
+  return status === 401 || status === 403
 }
 
 /**
@@ -197,6 +214,13 @@ export function describeAgentMutationError(error: unknown): AgentMutationErrorVi
   }
 
   if (status === 409) {
+    if (code === "IDEMPOTENCY_IN_PROGRESS") {
+      return {
+        kind: "in-progress",
+        message: "An earlier change to this agent is still in progress. Wait a moment and try again.",
+        code,
+      }
+    }
     return {
       kind: "conflict",
       message: "The agent's status changed. Refresh the record and try again.",
@@ -217,6 +241,20 @@ export function describeAgentMutationError(error: unknown): AgentMutationErrorVi
       return {
         kind: "unavailable",
         message: "Console mutation security configuration is unavailable. Try again later.",
+        code,
+      }
+    }
+    if (code === "MUTATION_OUTCOME_UNKNOWN") {
+      return {
+        kind: "outcome-unknown",
+        message: "The change may have been applied. Reload the agent to confirm its status before trying again.",
+        code,
+      }
+    }
+    if (code === "STEP_UP_UNAVAILABLE") {
+      return {
+        kind: "unavailable",
+        message: "Step-up verification is unavailable. Try again shortly.",
         code,
       }
     }

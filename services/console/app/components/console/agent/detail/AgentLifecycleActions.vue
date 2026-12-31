@@ -6,6 +6,7 @@ import {
   agentLifecycleActions,
   agentMutationSuccessMessage,
   describeAgentMutationError,
+  isSessionNotVerified,
   isValidStepUpCode,
   newIdempotencyKey,
   type AgentMutationAction,
@@ -102,8 +103,12 @@ async function csrfHeader(): Promise<string | null> {
       "/api/operator/session/bootstrap",
     )
     return bootstrap?.csrf_token ?? null
-  } catch {
-    return null
+  } catch (caught) {
+    // Only an explicit 401/403 means the session could not be verified. A
+    // network failure or 5xx is a real bootstrap failure: rethrow so the outer
+    // catch maps its actual cause instead of inviting a pointless re-sign-in.
+    if (isSessionNotVerified(caught)) return null
+    throw caught
   }
 }
 
@@ -125,6 +130,7 @@ async function submit(): Promise<void> {
 
   submitting.value = true
   error.value = null
+  let applied = false
   try {
     const csrf = await csrfHeader()
     if (!csrf) {
@@ -134,31 +140,35 @@ async function submit(): Promise<void> {
         code: null,
       }
       code.value = ""
-      await nextTick()
-      codeInput.value?.focus()
-      return
+    } else {
+      const headers: Record<string, string> = { "X-CSRF-Token": csrf }
+      if (idempotencyKey.value) headers["Idempotency-Key"] = idempotencyKey.value
+      const updated = await $fetch<OperatorAgent>(
+        `/api/operator/agents/${encodeURIComponent(props.agent.id)}/${action}`,
+        {
+          method: "POST",
+          headers,
+          body: { code: value },
+        },
+      )
+      notice.value = agentMutationSuccessMessage(updated)
+      emit("updated", updated)
+      applied = true
     }
-    const headers: Record<string, string> = { "X-CSRF-Token": csrf }
-    if (idempotencyKey.value) headers["Idempotency-Key"] = idempotencyKey.value
-    const updated = await $fetch<OperatorAgent>(
-      `/api/operator/agents/${encodeURIComponent(props.agent.id)}/${action}`,
-      {
-        method: "POST",
-        headers,
-        body: { code: value },
-      },
-    )
-    notice.value = agentMutationSuccessMessage(updated)
-    emit("updated", updated)
-    submitting.value = false
-    closeDialog()
   } catch (caught) {
     error.value = describeAgentMutationError(caught)
     code.value = ""
-    await nextTick()
-    codeInput.value?.focus()
   } finally {
     submitting.value = false
+  }
+
+  if (applied) {
+    closeDialog()
+    return
+  }
+  if (error.value) {
+    await nextTick()
+    codeInput.value?.focus()
   }
 }
 

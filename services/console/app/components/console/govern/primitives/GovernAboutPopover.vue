@@ -19,6 +19,8 @@ const props = withDefaults(
     request?: string | null
     /** Defaults to the standard, non-negotiable claim. */
     claim?: string
+    /** Surface-specific access contract; defaults to the no-write claim. */
+    access?: string
     observed?: string | null
     notes?: { lead: string; body: string }[]
   }>(),
@@ -30,6 +32,7 @@ const props = withDefaults(
     retention: undefined,
     request: undefined,
     claim: "No audit, billing, or deletion claim.",
+    access: undefined,
     observed: undefined,
     notes: () => [],
   },
@@ -75,6 +78,8 @@ const observedValue = computed(() => {
   }
 })
 
+const accessValue = computed(() => props.access ?? "No write contract for this surface")
+
 const contractRows = computed(() => {
   const rows = [
     { key: "scope", label: "Scope", value: props.scope },
@@ -84,7 +89,7 @@ const contractRows = computed(() => {
   ]
   if (props.retention) rows.push({ key: "retention", label: "Retention", value: props.retention })
   if (props.request) rows.push({ key: "request", label: "Request", value: props.request })
-  rows.push({ key: "access", label: "Access", value: "No write contract for this surface" })
+  rows.push({ key: "access", label: "Access", value: accessValue.value })
   return rows
 })
 
@@ -202,7 +207,8 @@ defineExpose({ open })
 
       <div class="mt-3 flex items-start gap-1.5 border-t border-line-subtle pt-3 text-xs leading-4 text-fg-3">
         <Lock :size="12" :stroke-width="1.8" class="mt-0.5 shrink-0" aria-hidden="true" />
-        <span>No write contract for this surface. Promotion, approval, rollback, and publication require a privileged write contract.</span>
+        <span v-if="access">Access follows the contract stated above; every other write requires a privileged write contract.</span>
+        <span v-else>No write contract for this surface. Promotion, approval, rollback, and publication require a privileged write contract.</span>
       </div>
 
       <div

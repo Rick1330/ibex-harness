@@ -171,6 +171,16 @@ class Settings(BaseSettings):
             "live claim is never removed"
         ),
     )
+    idempotency_terminal_retention_hours: int = Field(
+        default=720,
+        ge=1,
+        le=8760,
+        validation_alias=AliasChoices("IBEX_WORKER_IDEMPOTENCY_TERMINAL_RETENTION_HOURS"),
+        description=(
+            "Age after terminal failure at which a failed_terminal idempotency "
+            "row is deleted; legal holds defer deletion"
+        ),
+    )
     usage_facts_retention_months: int = Field(
         default=13,
         ge=1,

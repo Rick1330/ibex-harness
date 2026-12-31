@@ -53,6 +53,9 @@ const HEADER_NOTES = [
   },
 ]
 
+const HEADER_ACCESS =
+  "Lifecycle mutations (activate, pause, archive) require an organization owner or admin with settings-write permission, TOTP step-up, same-origin CSRF/Origin checks, and are audited; all other agent data is read-only."
+
 const POSITION_REASON = "position in the list is not in this contract"
 const NEIGHBOUR_REASON = "neighbouring agents are not in this contract"
 
@@ -129,6 +132,7 @@ onBeforeUnmount(() => {
         :coverage="`${formatGovernNumber(agent.total_sessions)} sessions · ${formatGovernNumber(agent.total_memories)} memories on the live counters`"
         :observed="agent.updated_at"
         :notes="HEADER_NOTES"
+        :access="HEADER_ACCESS"
       >
         <template #back>
           <div class="mb-1 flex flex-wrap items-center gap-2 text-[0.8125rem] text-fg-3">

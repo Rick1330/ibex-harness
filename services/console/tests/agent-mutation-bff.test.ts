@@ -403,7 +403,7 @@ describe("agent mutation BFF upstream error mapping", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it("maps a network failure to 503 OPERATOR_API_UNREACHABLE", async () => {
+  it("maps a step-up network failure to 503 STEP_UP_UNAVAILABLE", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -412,9 +412,41 @@ describe("agent mutation BFF upstream error mapping", () => {
     )
     const { event } = mutationEvent()
 
-    await expect(pauseHandler(event)).rejects.toMatchObject({
+    const httpError = await captureHttpError(() => pauseHandler(event))
+    expect(httpError).toMatchObject({
       statusCode: 503,
-      data: { error: { code: "OPERATOR_API_UNREACHABLE" } },
+      data: {
+        error: {
+          code: "STEP_UP_UNAVAILABLE",
+          message: "Step-up verification is unavailable",
+        },
+      },
     })
+  })
+
+  it("maps a mutation network failure to 503 MUTATION_OUTCOME_UNKNOWN", async () => {
+    let calls = 0
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls += 1
+        if (calls === 1) return upstream({ token: PROOF })
+        throw new TypeError("fetch failed")
+      }),
+    )
+    const { event } = mutationEvent()
+
+    const httpError = await captureHttpError(() => pauseHandler(event))
+    expect(httpError).toMatchObject({
+      statusCode: 503,
+      data: {
+        error: {
+          code: "MUTATION_OUTCOME_UNKNOWN",
+          message:
+            "The change may have been applied. Reload the agent to confirm its status before trying again.",
+        },
+      },
+    })
+    expect(calls).toBe(2)
   })
 })

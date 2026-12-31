@@ -181,8 +181,8 @@ async function issueStepUp(
   } catch {
     throw new OperatorUpstreamError(
       503,
-      "OPERATOR_API_UNREACHABLE",
-      "Operator API is unavailable",
+      "STEP_UP_UNAVAILABLE",
+      "Step-up verification is unavailable",
     )
   }
 
@@ -232,10 +232,13 @@ async function applyMutation(
       signal: AbortSignal.timeout(5_000),
     })
   } catch {
+    // A timeout or connection loss after the request left the BFF is ambiguous:
+    // the API may have committed the change. Report that distinctly so the
+    // operator reloads the agent instead of retrying a possibly applied change.
     throw new OperatorUpstreamError(
       503,
-      "OPERATOR_API_UNREACHABLE",
-      "Operator API is unavailable",
+      "MUTATION_OUTCOME_UNKNOWN",
+      "The change may have been applied. Reload the agent to confirm its status before trying again.",
     )
   }
 

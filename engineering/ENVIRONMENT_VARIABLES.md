@@ -662,6 +662,7 @@ worker unless explicitly aliased in a future milestone.
 | `IBEX_WORKER_FAILED_TASKS_SCRUB_DAYS` | No | `7` | Age at which `failed_tasks` payload columns (`args`, `kwargs`, `exception_message`, `traceback`) are overwritten with `[scrubbed]`/`[]`/`{}` (P1-21) | Row keeps its forensic shape; must be less than the retention window |
 | `IBEX_WORKER_FAILED_TASKS_RETENTION_DAYS` | No | `30` | Age at which the `failed_tasks` row is deleted (P1-21) | |
 | `IBEX_WORKER_IDEMPOTENCY_LEDGER_RETENTION_HOURS` | No | `24` | Age after finalize at which an `idempotency_ledger` row is deleted (P2-12) | Only `state='finalized'` rows are removed; a live claim is never pruned |
+| `IBEX_WORKER_IDEMPOTENCY_TERMINAL_RETENTION_HOURS` | No | `720` | Age after terminal failure at which a `failed_terminal` `idempotency_ledger` row is deleted (ADR-0104) | Only `state='failed_terminal'` rows are removed; an active legal hold defers deletion until cleared |
 | `IBEX_WORKER_USAGE_FACTS_RETENTION_MONTHS` | No | `13` | Whole calendar months of `ibex.usage_facts` and `ibex.usage_fact_events` kept before each month partition is dropped (P2-15, ADR-0101) | Needs `CLICKHOUSE_DSN`; the Postgres windows run without it, and this window runs without PostgreSQL |
 | `IBEX_WORKER_RESULT_EXPIRES_SECONDS` | No | `3600` | Result TTL when `ignore_result=False` | Global default ignores results |
 | `IBEX_WORKER_WORKER_CONCURRENCY` | No | `4` | Worker concurrency | Compose/Makefile may override |
@@ -1052,7 +1053,7 @@ The Console has one public, non-secret browser setting: `NUXT_PUBLIC_IBEX_ENV`, 
 | `IBEX_OPERATOR_API_ORIGIN` | Yes | (none) | Server-only API origin used by the Console BFF; never exposed to the browser | Must be HTTPS when the request carries a session cookie |
 | `IBEX_OPERATOR_API_INTERNAL_ORIGIN` | No | (empty) | Server-only internal API origin used only by the Console `/ready` probe | Never exposed to the browser. Empty means liveness only (`upstream:"unchecked"`); the probe is credential-free |
 | `IBEX_OPERATOR_SESSION_COOKIE_NAME` | No | `ibex_session` | Access cookie the BFF forwards to the API |
-| `CONSOLE_READ_ONLY` | No | unset | Reserved and ignored by the Console; there is no runtime flag. The structural read-only boundary (ADR-0091) is amended by [ADR-0107](adr/0107-console-agent-lifecycle-mutations.md) for exactly the three agent lifecycle mutation routes (`POST /api/operator/agents/{agentId}/{activate,pause,archive}`); every other Console data route remains read-only |
+| `CONSOLE_READ_ONLY` | No | unset | Reserved and ignored by the Console; there is no runtime flag, so there is no requirement to set it for live integration. With `CONSOLE_DATA_MODE=live` and `IBEX_OPERATOR_API_ORIGIN` configured, the BFF/UI serves live reads (see [D1_READINESS.md](console/D1_READINESS.md)) and exposes only the three agent lifecycle mutation routes (`POST /api/operator/agents/{agentId}/{activate,pause,archive}`), guarded by owner/admin + `ORG_SETTINGS_WRITE` + TOTP step-up + CSRF/Origin and audited per [ADR-0107](adr/0107-console-agent-lifecycle-mutations.md); every other Console data route remains read-only |
 
 ### Cookie / CSRF / provisional JWT (set on **`services/api`**, not in the browser bundle)
 

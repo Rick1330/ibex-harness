@@ -7,6 +7,7 @@ import {
   agentMutationSuccessMessage,
   canApplyAgentAction,
   describeAgentMutationError,
+  isSessionNotVerified,
   isValidStepUpCode,
   newIdempotencyKey,
   nextAgentStatus,
@@ -172,6 +173,7 @@ describe("agent mutation error mapping", () => {
     expect(describeAgentMutationError(bffError(409, "AGENT_STATUS_CONFLICT"))).toMatchObject({
       kind: "conflict",
       code: "AGENT_STATUS_CONFLICT",
+      message: "The agent's status changed. Refresh the record and try again.",
     })
     expect(describeAgentMutationError(bffError(429, "RATE_LIMITED"))).toMatchObject({
       kind: "rate-limited",
@@ -179,6 +181,50 @@ describe("agent mutation error mapping", () => {
     expect(describeAgentMutationError(bffError(503, "SERVICE_DEGRADED"))).toMatchObject({
       kind: "unavailable",
     })
+  })
+
+  it("separates an in-progress idempotency key from a status conflict on 409", () => {
+    const inProgress = describeAgentMutationError(bffError(409, "IDEMPOTENCY_IN_PROGRESS"))
+    const statusConflict = describeAgentMutationError(bffError(409, "AGENT_STATUS_CONFLICT"))
+    expect(inProgress).toMatchObject({
+      kind: "in-progress",
+      code: "IDEMPOTENCY_IN_PROGRESS",
+    })
+    expect(inProgress.message).toContain("still in progress")
+    expect(inProgress.message).not.toBe(statusConflict.message)
+    expect(describeAgentMutationError(bffError(409, "SOMETHING_ELSE"))).toMatchObject({
+      kind: "conflict",
+      message: "The agent's status changed. Refresh the record and try again.",
+    })
+  })
+
+  it("maps an unknown mutation outcome distinctly from unavailable failures", () => {
+    const unknown = describeAgentMutationError(bffError(503, "MUTATION_OUTCOME_UNKNOWN"))
+    expect(unknown).toMatchObject({
+      kind: "outcome-unknown",
+      code: "MUTATION_OUTCOME_UNKNOWN",
+    })
+    expect(unknown.message).toContain("may have been applied")
+    expect(unknown.message).toContain("Reload the agent")
+
+    const stepUp = describeAgentMutationError(bffError(503, "STEP_UP_UNAVAILABLE"))
+    expect(stepUp).toMatchObject({ kind: "unavailable", code: "STEP_UP_UNAVAILABLE" })
+    expect(stepUp.message).toContain("Step-up verification")
+    expect(stepUp.message).not.toBe(unknown.message)
+
+    const unreachable = describeAgentMutationError(bffError(503, "OPERATOR_API_UNREACHABLE"))
+    expect(unreachable).toMatchObject({ kind: "unavailable", code: "OPERATOR_API_UNREACHABLE" })
+  })
+
+  it("treats only 401/403 as a session-not-verified failure", () => {
+    expect(isSessionNotVerified(bffError(401, "INVALID_SESSION"))).toBe(true)
+    expect(isSessionNotVerified(bffError(403, "PERMISSION_DENIED"))).toBe(true)
+    expect(isSessionNotVerified({ status: 401 })).toBe(true)
+    expect(isSessionNotVerified({ response: { status: 403 } })).toBe(true)
+    expect(isSessionNotVerified(bffError(500, "INTERNAL"))).toBe(false)
+    expect(isSessionNotVerified(bffError(503, "SERVICE_DEGRADED"))).toBe(false)
+    expect(isSessionNotVerified(new TypeError("fetch failed"))).toBe(false)
+    expect(isSessionNotVerified(null)).toBe(false)
   })
 
   it("names audit unavailability when the upstream says audit", () => {
