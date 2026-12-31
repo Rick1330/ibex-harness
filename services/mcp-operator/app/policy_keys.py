@@ -115,7 +115,7 @@ def _load_certificate_key(raw: bytes) -> Any:
         raise ValueError("invalid public key PEM") from exc
 
 
-def parse_policy_key_set_json(raw: str) -> PolicyKeySet:
+def parse_policy_key_set_json(raw: object) -> PolicyKeySet:
     """Parse ``{"key_id": "<PEM>"}`` from server configuration (never callers)."""
     decoded = _decode_key_set(raw)
     keys: dict[str, rsa.RSAPublicKey] = {}
@@ -124,7 +124,9 @@ def parse_policy_key_set_json(raw: str) -> PolicyKeySet:
     return PolicyKeySet(keys)
 
 
-def _decode_key_set(raw: str) -> dict[str, Any]:
+def _decode_key_set(raw: object) -> dict[str, Any]:
+    if not isinstance(raw, str):
+        raise TypeError("policy snapshot key set must be a JSON object string")
     if not raw or not raw.strip():
         raise ValueError("policy snapshot key set is empty")
     decoded = _load_json_object(raw)

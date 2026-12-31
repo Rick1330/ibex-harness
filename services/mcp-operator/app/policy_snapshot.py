@@ -16,7 +16,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from authclient.codec import MAX_KEY_ID_BYTES
 from cryptography.exceptions import InvalidSignature
@@ -190,20 +190,26 @@ class PolicySnapshotVerifier:
         self._keys = _checked_keys(config.keys)
         self._min_epoch = _checked_min_epoch(config.min_epoch)
         self._revoked = _normalize_revoked(config.revoked_key_ids)
-        self._clock = config.clock or _utc_now
+        self._clock = _checked_clock(config.clock)
 
     def verify(
         self,
-        envelope: PolicySnapshotEnvelope,
+        envelope: object,
         *,
         expected_org_id: str,
         expected_agent_id: str,
         expected_subject_id: str,
     ) -> PolicySnapshotClaims:
         """Verify bindings, signature, digest, epoch, and 60 s read freshness."""
-        key = self._verify_envelope_structure(envelope)
-        claims = _verify_claims_payload(envelope.payload)
-        _verify_signature(key, envelope.payload, envelope.signature)
+        if envelope is None:
+            raise PolicySnapshotMalformedError()
+        algorithm = _envelope_field(envelope, "algorithm")
+        key_id = _envelope_field(envelope, "key_id")
+        payload = _envelope_bytes(_envelope_field(envelope, "payload"), MAX_PAYLOAD_BYTES)
+        signature = _envelope_bytes(_envelope_field(envelope, "signature"), MAX_SIGNATURE_BYTES)
+        key = self._verify_envelope_structure(algorithm, key_id, payload, signature)
+        claims = _verify_claims_payload(payload)
+        _verify_signature(key, payload, signature)
         self._verify_authority_and_time(
             claims, expected_org_id, expected_agent_id, expected_subject_id
         )
@@ -217,10 +223,16 @@ class PolicySnapshotVerifier:
     def min_epoch(self) -> int:
         return self._min_epoch
 
-    def _verify_envelope_structure(self, envelope: PolicySnapshotEnvelope) -> rsa.RSAPublicKey:
-        if not _valid_envelope_header(envelope):
+    def _verify_envelope_structure(
+        self,
+        algorithm: object,
+        key_id: object,
+        payload: bytes,
+        signature: bytes,
+    ) -> rsa.RSAPublicKey:
+        if not _valid_envelope_header(algorithm, key_id, payload, signature):
             raise PolicySnapshotMalformedError()
-        return self._resolve_key(envelope.key_id)
+        return self._resolve_key(cast(str, key_id))
 
     def _resolve_key(self, key_id: str) -> rsa.RSAPublicKey:
         if key_id in self._revoked:
@@ -248,7 +260,7 @@ class PolicySnapshotVerifier:
 
     def _verify_freshness(self, claims: PolicySnapshotClaims) -> None:
         issued, expires = _claim_datetimes(claims)
-        if not _within_freshness(issued, expires, _as_utc(self._clock())):
+        if not _within_freshness(issued, expires, _checked_clock_now(self._clock)):
             raise PolicySnapshotExpiredError()
 
 
@@ -306,14 +318,60 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _valid_envelope_header(envelope: PolicySnapshotEnvelope) -> bool:
-    if envelope.algorithm != ALGORITHM_RS256:
+def _checked_clock(clock: Callable[[], datetime] | None) -> Callable[[], datetime]:
+    if clock is None:
+        return _utc_now
+    if not callable(clock):
+        raise TypeError("policy snapshot clock must be callable")
+    return clock
+
+
+def _checked_clock_now(clock: Callable[[], datetime]) -> datetime:
+    value = clock()
+    if not isinstance(value, datetime):
+        raise ValueError("policy snapshot clock must return a datetime")  # noqa: TRY004
+    return _as_utc(value)
+
+
+def _envelope_field(envelope: object, name: str) -> object:
+    if isinstance(envelope, Mapping):
+        return envelope.get(name)
+    return getattr(envelope, name, None)
+
+
+def _envelope_bytes(value: object, limit: int) -> bytes:
+    if type(value) is bytes:
+        return value
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return _normalized_buffer_bytes(value, limit)
+    raise PolicySnapshotMalformedError()
+
+
+def _normalized_buffer_bytes(value: object, limit: int) -> bytes:
+    try:
+        view = memoryview(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, BufferError) as exc:
+        raise PolicySnapshotMalformedError() from exc
+    try:
+        if view.nbytes > limit:
+            raise PolicySnapshotMalformedError()
+        return view.tobytes()
+    except (TypeError, ValueError, BufferError) as exc:
+        raise PolicySnapshotMalformedError() from exc
+    finally:
+        view.release()
+
+
+def _valid_envelope_header(
+    algorithm: object, key_id: object, payload: bytes, signature: bytes
+) -> bool:
+    if algorithm != ALGORITHM_RS256:
         return False
-    if not _valid_key_id(envelope.key_id):
+    if not _valid_key_id(key_id):
         return False
-    if not _valid_length(envelope.payload, MAX_PAYLOAD_BYTES):
+    if not _valid_length(payload, MAX_PAYLOAD_BYTES):
         return False
-    return _valid_length(envelope.signature, MAX_SIGNATURE_BYTES)
+    return _valid_length(signature, MAX_SIGNATURE_BYTES)
 
 
 def _valid_key_id(key_id: object) -> bool:

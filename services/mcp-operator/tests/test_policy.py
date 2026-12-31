@@ -6,6 +6,9 @@ import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from operator import not_
+from unittest.mock import Mock
 
 import pytest
 from authclient.policy_snapshot import (
@@ -24,6 +27,7 @@ from mcp_gateway import (
 )
 
 import app.policy_keys
+import app.policy_snapshot
 from app.access_token import get_access_token, set_access_token
 from app.policy import (
     POLICY_SOURCE_SNAPSHOT,
@@ -32,6 +36,8 @@ from app.policy import (
 )
 from app.policy_snapshot import (
     PolicyKeySet,
+    PolicySnapshotEnvelope,
+    PolicySnapshotMalformedError,
     PolicySnapshotVerifier,
     PolicySnapshotVerifierConfig,
     build_policy_snapshot_verifier,
@@ -595,3 +601,62 @@ def test_middleware_binds_and_clears_the_access_token_with_the_principal() -> No
         shared.clear_principal()
     assert get_access_token() is None
     assert get_principal() is None
+
+
+def test_policy_snapshot_envelope_bytes_and_clock_types(monkeypatch) -> None:
+    org = str(ORG)
+    wire = sign_claims(signed_claims(org_id=org, subject_id=SUBJECT_A, agent_id="", permissions=0))
+    envelope = PolicySnapshotEnvelope(wire.algorithm, wire.key_id, wire.payload, wire.signature)
+    verifier = _verifier()
+    params = {"expected_org_id": org, "expected_agent_id": "", "expected_subject_id": SUBJECT_A}
+    binding = (org, SUBJECT_A)
+    claims = verifier.verify(envelope, **params)
+    assert (claims.org_id, claims.subject_id) == binding
+
+    released = memoryview(bytearray(b"x"))
+    released.release()
+    for field in ("payload", "signature"):
+        for bad_value in ("not-bytes", 123, None, ["not", "bytes"], released):
+            bad = replace(envelope, **{field: bad_value})  # type: ignore[arg-type]
+            with pytest.raises(PolicySnapshotMalformedError):
+                verifier.verify(bad, **params)
+
+    for wrapper in (bytearray, memoryview):
+        accepted = replace(  # type: ignore[arg-type]
+            envelope, payload=wrapper(wire.payload), signature=wrapper(wire.signature)
+        )
+        wrapped = verifier.verify(accepted, **params)
+        assert (wrapped.org_id, wrapped.subject_id) == binding
+
+    big_sig = memoryview(b"x" * 2000)
+    try:
+        for field, oversized in (("payload", bytearray(b"x" * 20000)), ("signature", big_sig)):
+            bad = replace(envelope, **{field: oversized})  # type: ignore[arg-type]
+            with pytest.raises(PolicySnapshotMalformedError):
+                verifier.verify(bad, **params)
+    finally:
+        big_sig.release()
+
+    # __len__ lies (partial(len, b"x") == 1); __ne__ lies (not_ == False).
+    lying_bytes = type("LyingBytes", (bytes,), {"__len__": partial(len, b"x"), "__ne__": not_})
+    for field, size in (("payload", 20000), ("signature", 2000)):
+        bad = replace(envelope, **{field: lying_bytes(b"x" * size)})  # type: ignore[arg-type]
+        with pytest.raises(PolicySnapshotMalformedError):
+            verifier.verify(bad, **params)
+    lying = replace(
+        envelope, payload=lying_bytes(wire.payload), signature=lying_bytes(wire.signature)
+    )
+    lying_claims = verifier.verify(lying, **params)
+    assert (lying_claims.org_id, lying_claims.subject_id) == binding
+
+    with monkeypatch.context() as m:
+        m.setattr(app.policy_snapshot, "memoryview", Mock(side_effect=BufferError()), raising=False)
+        with pytest.raises(PolicySnapshotMalformedError):
+            verifier.verify(replace(envelope, payload=bytearray(b"x")), **params)
+
+    bad_clock_config = PolicySnapshotVerifierConfig(
+        keys=parse_policy_key_set_json(public_keys_json()),
+        clock="not-callable",  # type: ignore[arg-type]
+    )
+    with pytest.raises(TypeError, match="callable"):
+        PolicySnapshotVerifier(bad_clock_config)

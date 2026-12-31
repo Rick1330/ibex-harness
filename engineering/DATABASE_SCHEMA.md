@@ -1833,11 +1833,11 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 
 This section records the tables that exist in [`infra/migrations/postgres/`](../infra/migrations/postgres/) but were missing from this document. Each entry names the migration that creates it, what it is for, the columns that carry the contract, and its tenancy boundary. The migration is authoritative for the complete column list, constraints, and grants; nothing below is invented. `python3 infra/scripts/check-schema-doc.py` fails if a migration table is missing from this section.
 
-##### `ibex_core.memory_conflict_escalations` (migration `000019`)
+##### `ibex_core.memory_conflict_escalations` (migrations `000019`, `000020`)
 
-**Purpose.** Durable `ESCALATE_PENDING` outcomes for the conflict-resolution worker: one row per (new memory, candidate memory) pair that needs an operator decision (ADR-0057). Not a queue — the row is the decision record.
+**Purpose.** Durable `ESCALATE_PENDING` outcomes for the conflict-resolution worker: one row per (new memory, candidate memory) pair that needs an operator decision (ADR-0057). Not a queue — the row is the decision record. Migration `000020` replaces the initial `TEXT` + `CHECK` status with the enum type `ibex_core.memory_conflict_escalation_status` and recreates the pending poll index against that type.
 
-**Key columns.** `id`, `org_id`, `new_memory_id`, `candidate_memory_id`, `conflict_type`, `status` (`pending` / `resolved` / `dismissed`), `subject_key`, `reason`, `created_at`, `resolved_at`, `resolved_by`.
+**Key columns.** `id`, `org_id`, `new_memory_id`, `candidate_memory_id`, `conflict_type`, `status` (`ibex_core.memory_conflict_escalation_status`: `pending` / `resolved` / `dismissed`), `subject_key`, `reason`, `created_at`, `resolved_at`, `resolved_by`.
 
 **Tenancy.** RLS enabled and forced; policy `ibex_core.rls_org_visible(org_id)`. Composite FKs `(new_memory_id, org_id)` and `(candidate_memory_id, org_id)` to `memories`, so a row cannot pair two tenants. Worker poll index `(org_id, created_at DESC) WHERE status = 'pending'`; the read path resolves pending rows through `(org_id, new_memory_id)` and `(org_id, candidate_memory_id)` from `000057` / `000058`.
 
