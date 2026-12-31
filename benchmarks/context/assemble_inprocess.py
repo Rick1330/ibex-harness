@@ -169,11 +169,10 @@ def nearest_rank_percentile(sorted_samples: list[int], p: float) -> float:
     """Nearest-rank percentile over an ascending list; 0.0 for an empty list."""
     if not sorted_samples:
         return 0.0
-    if p <= 0:
+    percentile = min(max(p, 0.0), 1.0)
+    if percentile <= 0.0:
         return float(sorted_samples[0])
-    if p >= 1:
-        return float(sorted_samples[-1])
-    rank = math.ceil(p * len(sorted_samples))
+    rank = math.ceil(percentile * len(sorted_samples))
     rank = max(1, min(rank, len(sorted_samples)))
     return float(sorted_samples[rank - 1])
 
@@ -182,7 +181,9 @@ def summarize_samples_ms(durations_ns: list[int]) -> dict[str, float]:
     """Return p50/p95/p99/mean/min/max in milliseconds over raw nanosecond samples."""
     ordered = sorted(durations_ns)
     if not ordered:
-        return {key: 0.0 for key in ("p50_ms", "p95_ms", "p99_ms", "mean_ms", "min_ms", "max_ms")}
+        return dict.fromkeys(
+            ("p50_ms", "p95_ms", "p99_ms", "mean_ms", "min_ms", "max_ms"), 0.0
+        )
     return {
         "p50_ms": nearest_rank_percentile(ordered, 0.50) / 1_000_000.0,
         "p95_ms": nearest_rank_percentile(ordered, 0.95) / 1_000_000.0,
@@ -288,7 +289,8 @@ def _budget_violation(payload: dict[str, object]) -> str | None:
 
 def _print_summary(payload: dict[str, object]) -> None:
     percentiles = payload["percentiles"]
-    assert isinstance(percentiles, dict)
+    if not isinstance(percentiles, dict):
+        raise TypeError("payload percentiles must be a dict")
     print(
         f"context_assemble_inprocess method={payload['method']} "
         f"warmup={payload['warmup']} samples={payload['samples']} "
