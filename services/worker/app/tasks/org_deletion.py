@@ -137,19 +137,18 @@ _CASCADE_STATEMENTS: tuple[str, ...] = (
         WHERE org_id = CAST(:org_id AS uuid)
         RETURNING org_id, id, lifecycle_revision
     ),
-    outbox_rows AS (
+    outbox_insert AS (
         INSERT INTO ibex_core.memory_lifecycle_outbox (
             org_id, memory_id, revision, schema_version, event_type, occurred_at
         )
         SELECT org_id, id, lifecycle_revision + 1, 1, 'purged', NOW()
         FROM deleted_memories
-        RETURNING org_id, memory_id, revision, occurred_at
     )
     INSERT INTO ibex_core.memory_revision_ledger (
         org_id, memory_id, revision, schema_version, event_type, occurred_at
     )
-    SELECT org_id, memory_id, revision, 1, 'purged', occurred_at
-    FROM outbox_rows
+    SELECT org_id, id, lifecycle_revision + 1, 1, 'purged', NOW()
+    FROM deleted_memories
     """,
     "UPDATE ibex_core.sessions SET directive_version_id = NULL WHERE org_id = CAST(:org_id AS uuid)",
     "DELETE FROM ibex_core.sessions WHERE org_id = CAST(:org_id AS uuid)",
