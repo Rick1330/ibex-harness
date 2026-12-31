@@ -137,6 +137,14 @@ _INSERT_EVENT_SQL = """
     )
 """
 
+_INSERT_LEDGER_SQL = """
+    INSERT INTO ibex_core.memory_revision_ledger (
+        org_id, memory_id, revision, schema_version, event_type, occurred_at
+    ) VALUES (
+        :org_id, :memory_id, :revision, 1, :event_type, :occurred_at
+    )
+"""
+
 _MEMORY_SOURCE_SESSION_SQL = """
     SELECT session_id
     FROM ibex_core.memories
@@ -324,22 +332,20 @@ def _matches_session_fence(row, fence: ExtractionSessionFence) -> bool:
 async def enqueue_memory_lifecycle_event(
     session: AsyncSession, event: MemoryLifecycleEvent
 ) -> None:
-    """Persist only lifecycle identifiers/metadata in the caller's transaction."""
+    """Persist the outbox event and append-only ledger row in the caller's transaction."""
     if event.revision < 1:
         raise ValueError("memory lifecycle revision must be positive")
     if event.event_type not in _EVENT_TYPES:
         raise ValueError("unsupported memory lifecycle event type")
-    await _execute(
-        session,
-        _INSERT_EVENT_SQL,
-        {
-            "org_id": str(event.org_id),
-            "memory_id": str(event.memory_id),
-            "revision": event.revision,
-            "event_type": event.event_type,
-            "occurred_at": event.occurred_at or datetime.now(tz=UTC),
-        },
-    )
+    params = {
+        "org_id": str(event.org_id),
+        "memory_id": str(event.memory_id),
+        "revision": event.revision,
+        "event_type": event.event_type,
+        "occurred_at": event.occurred_at or datetime.now(tz=UTC),
+    }
+    await _execute(session, _INSERT_EVENT_SQL, params)
+    await _execute(session, _INSERT_LEDGER_SQL, params)
 
 
 async def forget_memory_session(

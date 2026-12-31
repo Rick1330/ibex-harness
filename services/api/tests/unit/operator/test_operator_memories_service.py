@@ -289,7 +289,7 @@ def _detail_session(row: object, lifecycle: list[dict[str, object]]) -> AsyncMoc
     def execute(statement: object, params: object = None) -> _MapResult:
         del params
         rendered = str(statement)
-        if "memory_lifecycle_outbox" in rendered:
+        if "memory_revision_ledger" in rendered:
             return _MapResult(lifecycle)
         if "resolve_supersession_tip" in rendered:
             return _MapResult(scalar=None)
@@ -366,7 +366,7 @@ async def test_lifecycle_query_is_tenant_scoped_ordered_and_bounded() -> None:
 
     def execute(statement: object, params: object = None) -> _MapResult:
         rendered = str(statement)
-        if "memory_lifecycle_outbox" in rendered:
+        if "memory_revision_ledger" in rendered:
             seen["sql"] = rendered
             seen["params"] = params
             return _MapResult([])
@@ -381,10 +381,10 @@ async def test_lifecycle_query_is_tenant_scoped_ordered_and_bounded() -> None:
     await memory_service.get_operator_memory(session, org_id, memory_id)
 
     sql = str(seen["sql"])
-    assert "memory_lifecycle_outbox" in sql
-    assert "memory_lifecycle_outbox.org_id" in sql
-    assert "memory_lifecycle_outbox.memory_id" in sql
-    assert "ORDER BY ibex_core.memory_lifecycle_outbox.revision DESC" in sql
+    assert "memory_revision_ledger" in sql
+    assert "memory_revision_ledger.org_id" in sql
+    assert "memory_revision_ledger.memory_id" in sql
+    assert "ORDER BY ibex_core.memory_revision_ledger.revision DESC" in sql
     assert seen["params"] == {"org_id": org_id, "memory_id": memory_id}
     # Newest page only, plus one row to detect truncation.
     assert "LIMIT" in sql

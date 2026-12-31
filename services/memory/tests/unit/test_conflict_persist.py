@@ -179,7 +179,7 @@ async def test_apply_supersession_success_records_status_and_link() -> None:
                 expected_revision=1,
             ),
         )
-    assert len(session.executed) == 3
+    assert len(session.executed) == 4
     update_sql = str(session.executed[0][0])
     update_params = session.executed[0][1]
     assert "LEAST" in update_sql
@@ -195,6 +195,7 @@ async def test_apply_supersession_success_records_status_and_link() -> None:
     relationship_sql = str(session.executed[1][0])
     relationship_params = session.executed[1][1]
     assert "memory_lifecycle_outbox" in str(session.executed[2][0])
+    assert "memory_revision_ledger" in str(session.executed[3][0])
     assert "'supersedes'" in relationship_sql
     assert isinstance(relationship_params, dict)
     assert relationship_params["org_id"] == str(org_id)
