@@ -23,6 +23,9 @@ async function captureParity(page: Page, name: string): Promise<void> {
 const require = createRequire(import.meta.url)
 const apiOrigin = "https://127.0.0.1:3283"
 const consoleOrigin = "https://127.0.0.1:3282"
+const sessionId = "88888888-8888-4888-8888-888888888888"
+const directiveId = "66666666-6666-4666-8666-666666666666"
+const archivedMemoryId = "45454545-4545-4545-8545-454545454545"
 
 async function resetFixtureApi(page: Page): Promise<void> {
   await page.request.post(`${apiOrigin}/__test/reset`)
@@ -444,7 +447,7 @@ test("live parity: agents list saved views, columns, selection and preview stay 
   await expect(agentPreview).toContainText("gpt-4.1")
   await expect(agentPreview).toContainText("prod, support")
   await expect(agentPreview).toContainText("901,234")
-  await expect(agentPreview).toContainText("read unavailable")
+  await expect(agentPreview.locator("dl > div").filter({ hasText: "Directive" })).toContainText("v2")
   await expect(agentPreview.getByRole("link", { name: "Open agent" })).toBeVisible()
   await expect(agentPreview.getByRole("link", { name: "Sessions", exact: true })).toBeVisible()
   await expect(agentPreview.getByRole("link", { name: "Memories", exact: true })).toBeVisible()
@@ -591,6 +594,202 @@ test("live parity: warm canvas and shell hold at the mobile width", async ({ pag
     expect(palette.accent, `${theme.name}: mobile accent is ink`).toBe(theme.fg1)
     expect(palette.signal).toBe(palette.oxide)
     await captureParity(page, `overview-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+})
+
+test("live parity: memories explain served status, link the session and rove row selection", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto(`/memories?session_id=${sessionId}`)
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Memories", exact: true })).toBeVisible()
+  const rows = page.locator("tr[data-memory-row]")
+  await expect(rows).toHaveCount(2)
+  await expect(rows.nth(0)).toHaveAttribute("data-selected", "true")
+  await expect(rows.nth(0)).toHaveAttribute("tabindex", "0")
+  await expect(rows.nth(1)).toHaveAttribute("tabindex", "-1")
+
+  const preview = page.locator('[data-ix-preview="column"] [data-memory-preview]')
+  await expect(preview).toBeVisible()
+  await expect(preview.locator("[data-memory-status-explanation]")).toContainText(
+    "Active: retrievable and eligible for context injection.",
+  )
+  await expect(preview.getByRole("link", { name: /session 88888888/ })).toHaveAttribute(
+    "href",
+    `/sessions/${sessionId}`,
+  )
+
+  await rows.nth(1).focus()
+  await expect(rows.nth(1)).toHaveAttribute("data-selected", "true")
+  await expect(rows.nth(1)).toHaveAttribute("tabindex", "0")
+  await expect(rows.nth(0)).toHaveAttribute("tabindex", "-1")
+  await expect(preview.locator("[data-memory-status-explanation]")).toContainText(
+    "Archived: retained, but no longer retrieved.",
+  )
+
+  await page.keyboard.press("k")
+  await expect(rows.nth(0)).toHaveAttribute("data-selected", "true")
+  await expect(rows.nth(0)).toHaveAttribute("tabindex", "0")
+  await expect(rows.nth(1)).toHaveAttribute("tabindex", "-1")
+  // Roving focus follows selection so Enter/Space act on the selected row.
+  await expect(rows.nth(0)).toBeFocused()
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `memories-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  // At 1280 the preview is a drawer, so focus can be checked not to open it.
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await rows.nth(0).focus()
+  await rows.nth(1).focus()
+  await expect(rows.nth(1)).toHaveAttribute("data-selected", "true")
+  await expect(page.locator('[data-ix-preview="drawer"]')).toHaveCount(0)
+  await page.keyboard.press("Space")
+  const drawer = page.locator('[data-ix-preview="drawer"]')
+  await expect(drawer).toBeVisible()
+  await expect(drawer.locator("[data-memory-preview]")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(drawer).toHaveCount(0)
+
+  await rows.nth(1).focus()
+  await page.keyboard.press("Enter")
+  await expect(page).toHaveURL(new RegExp(`/memories/${archivedMemoryId}`))
+})
+
+test("live parity: memories cards hold at the mobile width in both themes", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/memories?session_id=${sessionId}`)
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Memories", exact: true })).toBeVisible()
+  await expect(page.locator('[role="listitem"][data-memory-row]')).toHaveCount(2)
+  await expect(page.getByText("Acme Corp")).toHaveCount(0)
+  const dimensions = await page.evaluate(() => ({
+    client: document.documentElement.clientWidth,
+    scroll: document.documentElement.scrollWidth,
+  }))
+  expect(dimensions.scroll, JSON.stringify(dimensions)).toBeLessThanOrEqual(dimensions.client)
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `memories-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  // Card Enter opens the selected memory detail, matching the table row.
+  const firstCard = page.locator('[role="listitem"][data-memory-row]').first()
+  await firstCard.focus()
+  await page.keyboard.press("Enter")
+  await expect(page).toHaveURL(/\/memories\/[0-9a-f-]+/)
+})
+
+test("live parity: directives show rows, column switches and an open-directive route", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto("/directives")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Directives", exact: true })).toBeVisible()
+  const row = page.locator(`tr[data-key="${directiveId}"]`)
+  await expect(row).toHaveCount(1)
+  await expect(row).toContainText("Support Agent")
+  await expect(row).toContainText("v2")
+  await expect(row).toContainText("system_first")
+
+  const columnsTrigger = page.getByRole("button", { name: "Columns" })
+  await columnsTrigger.click()
+  const sessionsSwitch = page.getByRole("switch", { name: "Sessions, 7 d" })
+  await expect(sessionsSwitch).toHaveAttribute("aria-checked", "true")
+  await expect(page.getByRole("switch", { name: "p95 on live version" })).toHaveAttribute("aria-checked", "true")
+  await sessionsSwitch.click()
+  await expect(page.getByRole("columnheader", { name: "Sessions, 7 d" })).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  await expect(columnsTrigger).toBeFocused()
+  await expect(columnsTrigger).toHaveAttribute("aria-expanded", "false")
+
+  await columnsTrigger.click()
+  await page.getByRole("switch", { name: "Sessions, 7 d" }).click()
+  await expect(page.getByRole("columnheader", { name: "Sessions, 7 d" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(columnsTrigger).toBeFocused()
+
+  const openLink = page.getByRole("link", { name: "Open directive" })
+  await expect(openLink).toBeVisible()
+  await expect(openLink).toHaveAttribute("href", new RegExp(`^/directives/${directiveId}\\?return=`))
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `directives-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  await openLink.click()
+  await expect(page).toHaveURL(new RegExp(`/directives/${directiveId}`))
+  await expect(page.getByRole("heading", { name: "Support Agent · directive", exact: true })).toBeVisible()
+})
+
+test("live parity: directives hold at the mobile width in both themes", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/directives")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Directives", exact: true })).toBeVisible()
+  await expect(page.locator(`[data-key="${directiveId}"]`)).toHaveCount(1)
+  const dimensions = await page.evaluate(() => ({
+    client: document.documentElement.clientWidth,
+    scroll: document.documentElement.scrollWidth,
+  }))
+  expect(dimensions.scroll, JSON.stringify(dimensions)).toBeLessThanOrEqual(dimensions.client)
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `directives-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+})
+
+test("live parity: evidence renders live summary reads, holds at 390 and stays axe-clean", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto("/evidence")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Evidence", exact: true })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Evidence summary unavailable" })).toHaveCount(0)
+  await expect(page.getByText("1,184", { exact: true }).first()).toBeVisible()
+  await expect(page.getByText("1 erasure failed", { exact: true })).toBeVisible()
+  await expect(page.getByText("2 deliveries poisoned", { exact: true })).toBeVisible()
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `evidence-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  const dimensions = await page.evaluate(() => ({
+    client: document.documentElement.clientWidth,
+    scroll: document.documentElement.scrollWidth,
+  }))
+  expect(dimensions.scroll, JSON.stringify(dimensions)).toBeLessThanOrEqual(dimensions.client)
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `evidence-390-${theme.name}`)
     await expectNoAxeViolations(page)
   }
 })

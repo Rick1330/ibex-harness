@@ -250,3 +250,61 @@ dependency, token, density, breakpoint, mutation, status or `live-stack.mjs` cha
 **Remaining parity work (PR 4–PR 6):** Memories, Evidence, Directives, Policies and remaining list/detail
 surfaces, detail tabs and the run inspector, platform and preview surfaces, broader chart restyling beyond
 the inspection affordances, and refreshed visual baselines across the remaining boards.
+
+## 13. Console-demo parity (PR 4 — Memories, Directives + Evidence)
+
+**Memories (surface-scoped; no default grouping/columns/density changes).**
+`MemoryPreviewPanel.vue` now carries `data-memory-preview`, a served status-explanation line for all six
+contract statuses (`active`, `superseded`, `merged_into` → `merged`, `archived`, `quarantined`,
+`deleted`) derived only from `row.status`, and an `Extracted from` link to `/sessions/:sessionId` when
+`row.sessionId` is present; a null session stays plain text with no fabricated session.
+`MemoryOverviewView.vue` and `MemoryEvidenceView.vue` render a served `session_id` as the same
+`/sessions/:id` link and keep `Not attached` plain text when null. `MemoryTable.vue` adds PR3-style
+roving table rows: the selected row holds `tabindex=0`, focus selects without opening the preview drawer,
+click/Space selects the preview, Enter opens the detail, nested links/buttons are left alone, and the
+focus-visible outline uses the accent token. The card view uses the same key intent with the control
+guard: Enter opens the detail and Space selects the preview. Pure helpers live in `memory-list.ts` (`memoryStatusExplanation`,
+`memorySessionHref`, `memoryRowKeyIntent`, `memoryRowControlTarget`).
+
+**Directives (no contract or default column changes).** New `DirectiveColumnsMenu.vue` mirrors
+`AgentColumnsMenu.vue` (native fieldset, switch buttons, Escape focus return, click-outside close) and
+toggles the existing `DIRECTIVE_OPTIONAL_COLUMNS` (`Sessions, 7 d`, `p95 on live version`) through
+`directiveColumnVisible` / `toggleDirectiveColumn`. Both default on, so the 7-column default and the
+honest not-exposed chips are unchanged. `DirectiveVersionsRail.vue` adds an explicit `Open directive`
+link built by `directiveHref()` with the existing `return` path convention; the list open path uses the
+same helper. Unused `DirectiveStateBadge.vue` was left untouched.
+
+**Evidence (narrow-width fix + accessible table scroll).** `EvidenceAttentionPanel.vue` replaces the
+fixed `w-[22rem] shrink-0` headline with `w-full min-w-0 break-words phone:w-[22rem] phone:shrink-0`, so
+the row wraps inside 390 while keeping the existing fixed width from the `phone` breakpoint up; copy
+and structure are unchanged. `IxDataTable.vue`'s `.ix-table-scroll` wrapper is now a named native
+`<section>` around a `role="grid"` table with `tabindex="0"`, closing the
+`scrollable-region-focusable` axe finding that appeared once the live Evidence erasure-receipts table
+rendered real data.
+
+**Test-only fixtures and coverage.** `e2e/live-stack-parity-fixtures.mjs` (imported by
+`e2e/live-stack.mjs`) provides additive contract-valid fixtures for the operator directives list/detail
+and evidence summary/deletions endpoints, matched only on those paths;
+the default memories page is unchanged, with a session-filtered test-only variant (`session_id=<org
+session>`) carrying two rows so the preview session link and roving rows are exercised without altering
+the pinned live-d1 response. Because the Agents page also reads the directives endpoint, its live-parity
+preview now shows the served pointer (`v2`) instead of `read unavailable`. `e2e/live-parity.spec.ts`
+adds Memories (status explanation, session link, roving selection, focus vs drawer, Enter), Directives
+(list rows, Columns switches + Escape focus, Open directive route) and Evidence (live reads, 390
+overflow, axe) checks with `memories-*`, `directives-*` and `evidence-*` captures at 1600/390 in both
+themes. No `live-d1.spec.ts` or `console-boundaries.spec.ts` assertions were changed. The
+console-boundaries suite has no operator API fixture, so the `/evidence` narrow-width assertion lives in
+the live suite instead.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (102 files, 1177 tests); typecheck passed;
+lint had 0 errors (30 existing warnings); `check:surfaces` passed (16 tests). The live parity spec passed
+(15 tests, 2.4m) and `live-d1.spec.ts` passed (12 tests, 1.8m); status vocabulary and docs checks passed.
+Evidence: `engineering/evidence/console-parity/2026-12-31-memories-directives-evidence/`. No backend,
+shared-contract, generated, dependency, token, density, breakpoint, mutation, status or surface-registry
+changes were made. Proposed completeness chart inspection and the evidence range selector were out of
+scope and left unchanged.
+
+**Remaining parity work (PR 5–PR 6):** Policies and the remaining list/detail surfaces, detail tabs and
+the run inspector, platform and preview surfaces, broader chart restyling beyond the inspection
+affordances, proposed completeness chart inspection and the evidence range selector, and refreshed
+visual baselines across the remaining boards.

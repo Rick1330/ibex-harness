@@ -17,6 +17,7 @@ import {
   type MemoryRetrievalRow,
 } from "@/lib/memory-content"
 import { memoryEventRows, memoryProvenance, useMemoryDetail } from "@/lib/memory-detail"
+import { memorySessionHref } from "@/lib/memory-list"
 import { formatGovernClock, formatGovernNumber } from "@/lib/govern-format"
 
 /**
@@ -52,13 +53,23 @@ const provenance = computed(() => (memory.value ? memoryProvenance(memory.value)
  * value; a row it does not carries the dashed not-exposed marker. `Source message`
  * is the content block above the list.
  */
-const provenanceItems = computed(() => {
+type ProvenanceItem =
+  | { kind: "row"; label: string; value: string; mono?: boolean; href?: string | null }
+  | { kind: "missing"; label: string }
+
+const provenanceItems = computed<ProvenanceItem[]>(() => {
   const value = provenance.value
   const record = memory.value
   if (!value || !record) return []
   return [
-    { kind: "row" as const, label: "Source session", value: value.sessionId ?? "Not attached", mono: true },
-    { kind: "missing" as const, label: "Turn" },
+    {
+      kind: "row",
+      label: "Source session",
+      value: value.sessionId ?? "Not attached",
+      mono: true,
+      href: memorySessionHref(value.sessionId),
+    },
+    { kind: "missing", label: "Turn" },
     { kind: "missing" as const, label: "Extractor" },
     { kind: "row" as const, label: "Extracted at", value: value.createdLabel, mono: true },
     { kind: "missing" as const, label: "Dedup check" },
@@ -109,7 +120,14 @@ const retrievalColumns: IxTableColumn<never>[] = [
                 >
                   <dt class="text-[0.84375rem] text-fg-3">{{ item.label }}</dt>
                   <dd class="min-w-0 truncate text-[0.84375rem] text-fg-1" :class="{ 'font-mono tabular-nums': item.mono }">
-                    {{ item.value }}
+                    <NuxtLink
+                      v-if="item.href"
+                      :to="item.href"
+                      class="underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                    >
+                      {{ item.value }}
+                    </NuxtLink>
+                    <template v-else>{{ item.value }}</template>
                   </dd>
                 </dl>
                 <IxNotExposed

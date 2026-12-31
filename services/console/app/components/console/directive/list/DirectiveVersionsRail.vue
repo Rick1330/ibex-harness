@@ -5,6 +5,7 @@ import IxDot from "@/components/ix/IxDot.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import { useOperatorDirective } from "@/composables/useOperatorData"
 import { diffPair, usageRows, versionHistoryRows } from "@/lib/directive-detail"
+import { directiveHref } from "@/lib/directive-view"
 import { serializeLiveDirectiveDetailQuery } from "~~/shared/operator/directive-query"
 import DirectiveMetricCompare from "../detail/DirectiveMetricCompare.vue"
 import type { DirectiveRow } from "@/lib/directive-view"
@@ -18,7 +19,7 @@ import type { DirectiveRow } from "@/lib/directive-view"
  * per-version usage. A failed read leaves one short clause in each panel rather
  * than a timeline built from the list counters.
  */
-const props = defineProps<{ row: DirectiveRow }>()
+const props = defineProps<{ row: DirectiveRow; returnTo: string }>()
 
 const read = useOperatorDirective(
   () => props.row.id,
@@ -47,6 +48,14 @@ const toLabel = computed(() => (pair.value ? `v${pair.value.to}` : "live"))
 <template>
   <div class="flex min-w-0 flex-col gap-4">
     <IxPanel :title="`${row.agentName} · versions`" sub="release timeline">
+      <template #actions>
+        <NuxtLink
+          :to="directiveHref(row.id, returnTo)"
+          class="ix-button-secondary inline-flex h-7 items-center px-2 text-xs"
+        >
+          Open directive
+        </NuxtLink>
+      </template>
       <p v-if="loading" class="py-3 text-xs text-fg-3">Reading the timeline…</p>
       <p v-else-if="failed" class="py-3 text-xs text-fg-3">Version timeline unavailable.</p>
       <ol v-else class="flex flex-col">
