@@ -12,6 +12,7 @@ from authclient.policy_snapshot import (
     PolicySnapshotDeniedError,
     PolicySnapshotUnavailableError,
 )
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from mcp_gateway import (
@@ -22,6 +23,7 @@ from mcp_gateway import (
     Scope,
 )
 
+import app.policy_keys
 from app.access_token import get_access_token, set_access_token
 from app.policy import (
     POLICY_SOURCE_SNAPSHOT,
@@ -32,6 +34,7 @@ from app.policy_snapshot import (
     PolicyKeySet,
     PolicySnapshotVerifier,
     PolicySnapshotVerifierConfig,
+    build_policy_snapshot_verifier,
     parse_policy_key_set_json,
     parse_public_key_pem,
 )
@@ -146,6 +149,29 @@ def test_parse_public_key_pem_rejects_non_rsa() -> None:
     ).decode("ascii")
     with pytest.raises(TypeError, match="not RSA"):
         parse_public_key_pem(ec_pem)
+
+
+def test_policy_key_set_and_verifier_builder_validation() -> None:
+    rsa_key = parse_public_key_pem(json.loads(public_keys_json())[TEST_KEY_ID])
+    with pytest.raises(ValueError, match="must not be empty"):
+        PolicyKeySet({})
+    with pytest.raises(ValueError, match="not valid text"):
+        PolicyKeySet({"\ud800": rsa_key})
+    with pytest.raises(ValueError, match="IBEX_MCP_OPERATOR_POLICY|policy snapshot"):
+        build_policy_snapshot_verifier("{bad")
+
+
+def test_unsupported_key_algorithm_maps_to_value_error(monkeypatch) -> None:
+    def fail_load(*_args: object, **_kwargs: object) -> object:
+        raise UnsupportedAlgorithm("unsupported key algorithm")
+
+    monkeypatch.setattr(app.policy_keys.serialization, "load_pem_public_key", fail_load)
+    monkeypatch.setattr(app.policy_keys, "load_pem_x509_certificate", fail_load)
+    valid_pem = json.loads(public_keys_json())[TEST_KEY_ID]
+    with pytest.raises(ValueError):
+        parse_public_key_pem(valid_pem)
+    with pytest.raises(ValueError):
+        parse_policy_key_set_json(public_keys_json())
 
 
 def test_policy_key_error_messages_exclude_key_material() -> None:

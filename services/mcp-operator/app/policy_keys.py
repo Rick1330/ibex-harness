@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from authclient.codec import MAX_KEY_ID_BYTES
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509 import load_pem_x509_certificate
@@ -53,12 +54,23 @@ def _store_key(
 def _checked_key_id(raw_id: object) -> str:
     if not isinstance(raw_id, str):
         raise TypeError("policy snapshot key id must be text")
-    key_id = raw_id.strip()
+    return _normalize_key_id_text(raw_id.strip(), "policy snapshot key id")
+
+
+def _normalize_key_id_text(key_id: str, label: str) -> str:
     if not key_id:
-        raise ValueError("policy snapshot key id must not be empty")
-    if len(key_id.encode("utf-8")) > MAX_KEY_ID_BYTES:
-        raise ValueError("policy snapshot key id exceeds decoder limit")
+        raise ValueError(f"{label} must not be empty")
+    _require_encodable_key_id(key_id, label)
     return key_id
+
+
+def _require_encodable_key_id(key_id: str, label: str) -> None:
+    try:
+        encoded = key_id.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{label} is not valid text") from exc
+    if len(encoded) > MAX_KEY_ID_BYTES:
+        raise ValueError(f"{label} exceeds decoder limit")
 
 
 def parse_public_key_pem(pem_data: str) -> rsa.RSAPublicKey:
@@ -92,14 +104,14 @@ def _load_public_key(raw: bytes) -> rsa.RSAPublicKey | Any:
 def _try_load_public_key(raw: bytes) -> Any | None:
     try:
         return serialization.load_pem_public_key(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, UnsupportedAlgorithm):
         return None
 
 
 def _load_certificate_key(raw: bytes) -> Any:
     try:
         return load_pem_x509_certificate(raw).public_key()
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, UnsupportedAlgorithm) as exc:
         raise ValueError("invalid public key PEM") from exc
 
 
