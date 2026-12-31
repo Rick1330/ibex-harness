@@ -63,7 +63,14 @@ def _valid_compose() -> dict[str, object]:
 
 
 def _violations(compose: dict[str, object]) -> list[str]:
-    return GUARD.check_compose(compose)
+    return [
+        GUARD.render_violation(violation)
+        for violation in GUARD.check_compose(compose)
+    ]
+
+
+def _violation_codes(compose: dict[str, object]) -> set[str]:
+    return {violation.code for violation in GUARD.check_compose(compose)}
 
 
 def _run_main(argv: list[str]) -> tuple[int, str, str]:
@@ -156,6 +163,51 @@ class ComposeCapabilityDsnGuardTests(unittest.TestCase):
             ),
             violations,
         )
+
+    def test_malicious_dsn_forms_are_rejected(self) -> None:
+        secret = "supersecret"
+        cases = (
+            (
+                "wrong_authority_login_with_runtime_in_query",
+                "postgres://ibex_app:${IBEX_RUNTIME_DB_PASSWORD:?required}"
+                "@postgres:5432/${POSTGRES_DB:-ibex}?options=://ibex_runtime:",
+                "wrong_login",
+                ("api", "IBEX_API_DATABASE_URL", "ibex_runtime"),
+                "options=",
+            ),
+            (
+                "literal_password_not_in_password_field",
+                f"postgres://ibex_runtime:{secret}@postgres:5432/ibex"
+                "?x=${IBEX_RUNTIME_DB_PASSWORD}",
+                "password_variable",
+                ("api", "IBEX_RUNTIME_DB_PASSWORD"),
+                secret,
+            ),
+            (
+                "embedded_extra_userinfo",
+                "postgres://ibex_runtime:${IBEX_RUNTIME_DB_PASSWORD:?x}"
+                "@evil@postgres:5432/ibex",
+                "embedded_userinfo",
+                ("api", "IBEX_API_DATABASE_URL"),
+                "evil",
+            ),
+        )
+        for name, dsn, expected_code, required_fragments, forbidden in cases:
+            with self.subTest(case=name):
+                compose = _valid_compose()
+                compose["services"]["api"]["environment"][  # type: ignore[index]
+                    "IBEX_API_DATABASE_URL"
+                ] = dsn
+                self.assertIn(expected_code, _violation_codes(compose))
+                violations = _violations(compose)
+                self.assertTrue(
+                    any(
+                        all(fragment in v for fragment in required_fragments)
+                        for v in violations
+                    ),
+                    violations,
+                )
+                self.assertFalse(any(forbidden in v for v in violations), violations)
 
     def test_repo_compose_passes_via_main(self) -> None:
         code, stdout, stderr = _run_main([str(DEFAULT_COMPOSE)])
