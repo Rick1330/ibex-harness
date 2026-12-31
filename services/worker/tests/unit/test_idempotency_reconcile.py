@@ -150,13 +150,40 @@ def test_constants_match_the_recorded_policy() -> None:
 
 
 def test_default_hooks_only_cover_atomic_registered_operations() -> None:
-    assert set(DEFAULT_RECONCILE_HOOKS) == {"memory.create", "management.agent.mutation"}
-    for excluded in (
+    assert set(DEFAULT_RECONCILE_HOOKS) == {
+        "memory.create",
+        "management.agent.mutation",
         "worker.extraction.enqueue",
-        "chat.completion",
-        "session.terminate",
-    ):
+    }
+    for excluded in ("chat.completion", "session.terminate"):
         assert excluded not in DEFAULT_RECONCILE_HOOKS
+
+
+def test_default_enqueue_hook_releases_candidate() -> None:
+    hook = DEFAULT_RECONCILE_HOOKS["worker.extraction.enqueue"]
+    candidate = ReconcileCandidate.from_row(
+        _row(operation_scope="worker.extraction.enqueue")
+    )
+    assert hook(candidate) == ReconcileDecision(kind="release")
+
+
+@pytest.mark.asyncio
+async def test_default_registry_releases_enqueue_candidate_without_outbox_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [_row(operation_scope="worker.extraction.enqueue")]
+    report, claim_session, action_sessions = await _run(
+        monkeypatch, _RunSpec(rows, ["deleted"], None)
+    )
+    assert report == {**zero_counts(), "claimed": 1, "released": 1}
+    statement, params = claim_session.calls[0]
+    assert "ibex_core.idempotency_reconcile_claim" in statement
+    assert params["operations"] == sorted(DEFAULT_RECONCILE_HOOKS)
+    assert len(action_sessions) == 1
+    statements = [call[0] for call in action_sessions[0].calls]
+    assert len(statements) == 1
+    assert "ibex_core.idempotency_reconcile_release" in statements[0]
+    assert all("worker_enqueue_outbox" not in sql for sql in statements)
 
 
 def test_decision_constructors_set_kind_and_fields() -> None:
@@ -336,7 +363,7 @@ async def test_attempts_over_max_fails_terminal_without_hook_call(
 async def test_missing_hook_fails_closed_as_terminal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rows = [_row(operation_scope="worker.extraction.enqueue")]
+    rows = [_row(operation_scope="chat.completion")]
     report, _, action_sessions = await _run(
         monkeypatch,
         _RunSpec(rows, [True], {"memory.create": _release_hook}),
