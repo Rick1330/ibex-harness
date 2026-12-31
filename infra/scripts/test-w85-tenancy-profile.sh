@@ -80,16 +80,61 @@ run_key() {
   printf '%s\n%s\n%s\n' "$base" "$EUID" "$id" | sha256sum | cut -c1-10
 }
 
-# free_port asks the kernel for an unused loopback port, so no test depends on a
-# fixed port being free on the host.
+# free_port asks the kernel for an unused loopback port and records every port
+# it hands out in this test run. The kernel can reuse an ephemeral port after
+# the probe socket closes, so the allocation ledger keeps two renders in the
+# same test from receiving the same port (and the launcher's port registry is
+# checked too, in case an earlier claim already holds it).
 free_port() {
-  python3 - <<'FREEPORT'
+  if [[ -z "${ALLOCATED_PORTS_FILE:-}" ]]; then
+    echo "free_port: ALLOCATED_PORTS_FILE is not set" >&2
+    return 1
+  fi
+  python3 - "$ALLOCATED_PORTS_FILE" "${W85_PORT_DIR:-}" <<'FREEPORT'
+import os
 import socket
+import sys
 
-probe = socket.socket()
-probe.bind(("127.0.0.1", 0))
-print(probe.getsockname()[1])
-probe.close()
+alloc_file = sys.argv[1]
+port_dir = sys.argv[2]
+
+try:
+    with open(alloc_file, "r", encoding="utf-8") as handle:
+        used = {line.strip() for line in handle if line.strip()}
+except FileNotFoundError:
+    used = set()
+
+held = []
+chosen = None
+try:
+    for _ in range(200):
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        held.append(probe)
+        candidate = probe.getsockname()[1]
+        if str(candidate) in used:
+            continue
+        if port_dir and os.path.exists(
+            os.path.join(port_dir, "port-%d.lock" % candidate)
+        ):
+            continue
+        chosen = candidate
+        break
+finally:
+    for probe in held:
+        probe.close()
+
+if chosen is None:
+    sys.stderr.write(
+        "free_port: no unused loopback port found after 200 attempts\n"
+    )
+    sys.exit(1)
+
+with open(alloc_file, "a", encoding="utf-8") as handle:
+    handle.write("%d\n" % chosen)
+    handle.flush()
+    os.fsync(handle.fileno())
+print(chosen)
 FREEPORT
 }
 
@@ -122,11 +167,24 @@ export W85_PORT_DIR
 # test tree for the same reason.
 W85_LOCK_DIR="$WORK/locks"
 export W85_LOCK_DIR
+ALLOCATED_PORTS_FILE="$WORK/free-ports"
+export ALLOCATED_PORTS_FILE
 cleanup() {
   chmod -R u+rwX "$WORK" 2>/dev/null || true
   rm -rf -- "$WORK"
 }
 trap cleanup EXIT
+
+# --- 0. free_port never hands out the same port twice in one run -----------
+
+allocated_sample=()
+for _ in $(seq 1 24); do
+  allocated_sample+=("$(free_port)")
+done
+unique_ports="$(printf '%s\n' "${allocated_sample[@]}" | sort -u | wc -l)"
+[[ "$unique_ports" -eq 24 ]] ||
+  fail "free_port returned duplicates in one run ($unique_ports unique of 24)"
+pass "free_port never returns a duplicate port within one test run"
 
 # --- 1. usage and argument refusals ---------------------------------------
 
