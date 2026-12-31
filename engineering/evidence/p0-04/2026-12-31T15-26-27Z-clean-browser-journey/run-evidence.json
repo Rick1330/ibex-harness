@@ -42,5 +42,17 @@
     "development logout clears browser cookies but does not revoke the access token; P0-22 owns production-profile proof",
     "not wired to CI (default Playwright excludes the real-stack specs; test:e2e:real has no CI caller)"
   ],
-  "secrets_recorded": false
+  "secrets_recorded": false,
+  "host_capacity_limit": {
+    "measured_at": "2026-12-31T15:53:14Z",
+    "mem_total_kb": 15322288,
+    "mem_available_kb": 6806384,
+    "swap_total_kb": 4194300,
+    "swap_free_kb": 480,
+    "full_profile_gate_required_kb": 10760192,
+    "full_profile_gate_required_mib": 10508,
+    "shortfall_kb": 3953808,
+    "gate_source": "engineering/evidence/c2b/README.md",
+    "effect": "full-profile v1-b2-journey stack (TEI, memory, workers, ClickHouse) not started; recorded journey uses the reduced development profile"
+  }
 }

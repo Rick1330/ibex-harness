@@ -34,6 +34,19 @@ Result: **2 passed (1.4m)**; raw transcript in `playwright-transcript.txt`.
    the API skips auth-side revocation under `IBEX_ENV=development`. It is not a production-session
    revocation proof; P0-22 owns the non-development/supported-profile proof.
 
+## Host capacity limit for full-profile runs
+
+A full-profile run (`infra/scripts/v1-b2-journey.sh`, TEI embedder + memory service + workers +
+ClickHouse + Console) is capacity-blocked on this host. The journey's pre-start host-memory gate requires
+`MemAvailable` >= 10,760,192 kB (10,508 MiB = measured TEI peak 8,460 MiB + 2,048 MiB application-plane
+reserve; `engineering/evidence/c2b/README.md`). At `2026-12-31T15:53:14Z` the host measured
+`MemTotal` 15,322,288 kB, `MemAvailable` 6,806,384 kB, `SwapTotal` 4,194,300 kB, `SwapFree` 480 kB:
+a 3,953,808 kB shortfall against the gate, with swap exhausted. No full-profile stack was started for this
+evidence and a full-profile result cannot be produced on this host; the recorded journey uses the reduced
+development profile. Matches the `blocked-capacity` record at
+`engineering/evidence/c2b/20261223T044746Z-6845c2586ebe-KBQDUD/` (4,787,468 kB measured then) and the
+2026-12-31 `P0-21` local-suite record.
+
 ## Scope and limits
 
 - Reduced development stack, not hosted/HA and not the production supported profile.
