@@ -170,6 +170,9 @@ def _admit_budget(
     """Claim a durable admission hold when the org has an active hard cap.
 
     Returns None when no ledger is wired or the org has no hard_cap period.
+    ADR-0106 §2: extraction usage export is anchored to a durable ``hard_cap``
+    reservation; when the org has no active ``hard_cap`` period the ledger
+    returns None and no usage-export event is emitted (explicit V1 policy).
     Transient ledger outages surface as ExtractionTransportError so Celery
     retries; denials (cap, competing owner, missing rate card) fail closed.
     """
@@ -243,7 +246,10 @@ def _settle_budget(
     *,
     sleep: Callable[[float], None] | None = None,
 ) -> None:
-    """Finalize the hold after the provider call; failures keep the audit row."""
+    """Finalize the hold after the provider call; failures keep the audit row.
+
+    No claim means no usage-export event (ADR-0106 §2).
+    """
     if claim is None or job.budget_ledger is None:
         return
     try:

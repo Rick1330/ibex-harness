@@ -32,11 +32,14 @@ async def test_finalize_legacy_row_without_claim_time_fields_skips_outbox(
     session = _Session(_Result(legacy), _Result(rowcount=1))
     install(session)
     ledger = mod._AsyncBudgetLedger(object())
+    skipped_before = mod.USAGE_EXPORT_LEGACY_SKIPPED_COUNTER._value.get()  # type: ignore[attr-defined]
     with caplog.at_level(logging.INFO, logger=mod.logger.name):
         assert (
             await ledger.finalize(claim, input_tokens=100, output_tokens=200)
             == mod.COMPLETENESS_COMPLETE
         )
+    skipped_after = mod.USAGE_EXPORT_LEGACY_SKIPPED_COUNTER._value.get()  # type: ignore[attr-defined]
+    assert skipped_after - skipped_before == 1
     assert len(session.calls) == 3  # org lock + load + finalize update
     assert any(
         record.message == "usage_export_legacy_skipped"

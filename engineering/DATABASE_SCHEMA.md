@@ -2058,13 +2058,27 @@ These four tables use `ibex_core.rls_privacy_visible(org_id)`, which accepts onl
 
 **Erasure state (`000074`).** `erasure_state` is the job state of the erasure this row describes, and only the erasure event types (`forgotten`, `purged`, `expired`) ever leave `pending`: the others describe a memory that still exists. `partial` means a store is unproven and a retry can still help; `complete` means every `erasure_store_receipts` row for that revision is `verified` or `not_applicable`; `failed` is terminal, set when `erasure_deadline` passed with a store unproven. `erasure_deadline` is set at the first claim and never extended. Grants are `SELECT, INSERT` for `ibex_app` plus a column-scoped `UPDATE (attempts, locked_until, erasure_state, available_at, delivered_at)` from `000074` (the consumer leases and settles rows as the tenant identity) and `SELECT, INSERT, UPDATE` for `ibex_service`. The column list is the privilege: `org_id`, `memory_id`, `revision` and `event_type` are the row's identity and meaning, so a tenant identity able to rewrite them could forge `erasure_state = 'complete'` on a live `created` row or retarget an erasure. Discovery cannot run as a tenant — the table is RLS-scoped — so `ibex_core.memory_lifecycle_claim_erasure(p_limit, p_lease_seconds, p_deadline_seconds)` is a `SECURITY DEFINER` function owned by `ibex_service` (NOLOGIN, `NOBYPASSRLS` since `000063`) that returns identifiers only and is granted to the `ibex_worker` login, never to `ibex_app`. It reaches every tenant through the `current_user = 'ibex_service'` branch of `rls_org_visible`, not through a role attribute, and it rejects a lease above 3600 s or a deadline above 604800 s regardless of what the caller configured.
 
-##### `ibex_core.budget_reservations` (migration `000046`, extended by `000081`)
+##### `ibex_core.budget_reservations` (migration `000046`, extended by `000081`, comments corrected by `000100`)
 
 **Purpose.** Durable admission hold behind `hard_cap` enforcement (`budget-reservation.v1`, provisional). A reservation exists only while the org has an active `hard_cap` period; release and expire keep the row, because it is the accounting record.
 
-**Key columns.** `id`, `organization_id`, `agent_id`, `budget_period_id`, `reservation_key` (1–256 chars), `request_hash` (64 lowercase hex), `state` (`claimed` / `finalized` / `released` / `expired`), `amount_estimated_cents`, `price_input_cents_per_1k`, `price_output_cents_per_1k`, `amount_final_cents`, `finalized_completeness` (`complete` / `estimated`), `lease_expires_at`, `version`, `created_at`, `updated_at`, plus claim-time usage-export fields `provider`, `model`, `rate_card_version` added by `000081` (nullable only for rows claimed before that migration).
+**Key columns.** `id`, `organization_id`, `agent_id`, `budget_period_id`, `reservation_key` (1–256 chars), `request_hash` (64 lowercase hex), `state` (`claimed` / `finalized` / `released` / `expired`), `amount_estimated_cents`, `price_input_cents_per_1k`, `price_output_cents_per_1k`, `amount_final_cents`, `finalized_completeness` (`complete` / `estimated`), `lease_expires_at`, `version`, `created_at`, `updated_at`, plus claim-time usage-export fields `provider`, `model`, `rate_card_version` added by `000081`. These three are NULL on pre-`000081` rows and on current Go proxy reservations, which leave the claim-time fields unset by construction (ADR-0106 §1); a reservation missing any of the three claim-time fields is permanently excluded from usage-export events, with no backfill and no fabricated provenance. Migration `000100` corrects the column comments to state this disposition (the `000081` comments incorrectly implied NULL occurred only before `000081`).
 
 **Tenancy.** Column name is `organization_id`; policy `rls_org_visible(organization_id)`, RLS enabled and forced. `UNIQUE (organization_id, agent_id, reservation_key)`; `agent_id` cascades on org teardown, `budget_period_id` does not. Check constraints tie `state` to `amount_final_cents`, `finalized_completeness`, and `lease_expires_at`, so a claim cannot exist without a lease and a finalized row cannot exist without a final amount. No DELETE grant: the reaper only transitions state.
+
+**Legacy provenance inspection (ADR-0106 §1).** Rows lacking claim-time provenance (pre-`000081` rows and current Go proxy reservations) stay in the table for the accounting record and are never backfilled or fabricated into usage-export events. To size that excluded population, run the read-only inspection query below. It is inspection only: it performs no `UPDATE`/`DELETE`, no backfill, and no projection write — the sanitized metric/counter is the worker's runtime accounting for the same disposition.
+
+```sql
+-- Read-only inspection (ADR-0106 §1): budget reservations permanently excluded
+-- from usage-export events for missing claim-time provenance, grouped by state.
+SELECT state, COUNT(*) AS excluded_reservations
+  FROM ibex_core.budget_reservations
+ WHERE provider IS NULL
+    OR model IS NULL
+    OR rate_card_version IS NULL
+ GROUP BY state
+ ORDER BY state;
+```
 
 ---
 
