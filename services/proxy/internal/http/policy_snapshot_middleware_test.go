@@ -76,10 +76,25 @@ func newPolicyVerifier(t *testing.T, key *rsa.PrivateKey, keyID string, minEpoch
 	return ver
 }
 
+const (
+	policyTestSubjectID   = "user-policy-subject"
+	policyTestPermissions = int64(3)
+	policyTestTokenID     = "token-policy-subject"
+)
+
+func policyTestAuth() *auth.ValidateResult {
+	return &auth.ValidateResult{
+		OrgID:       agentTestOrgUUID,
+		Permissions: policyTestPermissions,
+		UserID:      policyTestSubjectID,
+		TokenID:     policyTestTokenID,
+	}
+}
+
 func issuePolicyEnvelope(t *testing.T, iss *policysnapshot.Issuer, orgID, agentID string) policysnapshot.Envelope {
 	t.Helper()
 	env, err := iss.Issue(policysnapshot.IssueParams{
-		OrgID: orgID, SubjectID: uuid.NewString(), AgentID: agentID, Permissions: 3,
+		OrgID: orgID, SubjectID: policyTestSubjectID, AgentID: agentID, Permissions: policyTestPermissions,
 	})
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
@@ -126,19 +141,28 @@ type policyTerminalCapture struct {
 	hasEnvelope bool
 }
 
+type policyChainOptions struct {
+	class policysnapshot.Class
+	auth  *auth.ValidateResult
+}
+
 // runPolicyChain runs agent verification -> policy snapshot -> terminal using a
 // real agent middleware so the enriched principal context is exercised.
 func runPolicyChain(
 	t *testing.T,
 	fetcher PolicySnapshotFetcher,
 	verifier *policysnapshot.Verifier,
-	class policysnapshot.Class,
+	opts policyChainOptions,
 ) (*httptest.ResponseRecorder, *policyTerminalCapture, *recordingPolicyMetrics) {
 	t.Helper()
+	authRes := opts.auth
+	if authRes == nil {
+		authRes = policyTestAuth()
+	}
 	metrics := &recordingPolicyMetrics{}
 	capture := &policyTerminalCapture{}
 	policyHandler := PolicySnapshotMiddleware(policySnapshotConfig{
-		fetcher: fetcher, verifier: verifier, class: class,
+		fetcher: fetcher, verifier: verifier, class: opts.class,
 		metrics: metrics, logger: logger.Discard("proxy"),
 	})(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -155,9 +179,7 @@ func runPolicyChain(
 	req := httptest.NewRequest(http.MethodGet, "/v1/internal/auth-probe", nil)
 	req.Header.Set("Authorization", "Bearer ibex_pat_test")
 	req.Header.Set(validation.HeaderAgentID, agentTestAgentID())
-	req = req.WithContext(auth.WithContext(req.Context(), &auth.ValidateResult{
-		OrgID: agentTestOrgUUID,
-	}))
+	req = req.WithContext(auth.WithContext(req.Context(), authRes))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec, capture, metrics
@@ -185,7 +207,7 @@ func TestUnit_PolicySnapshot_RoundTripEnrichesPrincipal(t *testing.T) {
 	}
 	fetcher := &mockPolicyFetcher{envelope: &env}
 
-	rec, capture, metrics := runPolicyChain(t, fetcher, ver, policysnapshot.ClassMutation)
+	rec, capture, metrics := runPolicyChain(t, fetcher, ver, policyChainOptions{class: policysnapshot.ClassMutation})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -274,7 +296,7 @@ func TestUnit_PolicySnapshot_IssueFailures(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rec, _, metrics := runPolicyChain(t, &mockPolicyFetcher{err: tc.err}, ver, policysnapshot.ClassMutation)
+			rec, _, metrics := runPolicyChain(t, &mockPolicyFetcher{err: tc.err}, ver, policyChainOptions{class: policysnapshot.ClassMutation})
 			assertPolicyCode(t, rec, tc.wantStatus, tc.wantCode)
 			if metrics.last() != tc.wantMetric {
 				t.Fatalf("metric = %q want %q", metrics.last(), tc.wantMetric)
@@ -339,7 +361,7 @@ func TestUnit_PolicySnapshot_VerifyFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			env := tc.envelope
-			rec, _, metrics := runPolicyChain(t, &mockPolicyFetcher{envelope: &env}, newPolicyVerifier(t, key, "v1", 1), policysnapshot.ClassMutation)
+			rec, _, metrics := runPolicyChain(t, &mockPolicyFetcher{envelope: &env}, newPolicyVerifier(t, key, "v1", 1), policyChainOptions{class: policysnapshot.ClassMutation})
 			assertPolicyCode(t, rec, tc.wantStatus, tc.wantCode)
 			if metrics.last() != tc.wantMetric {
 				t.Fatalf("metric = %q want %q", metrics.last(), tc.wantMetric)
@@ -364,7 +386,7 @@ func TestUnit_PolicySnapshot_RevokedKeyMapsToKeyUnknown(t *testing.T) {
 		t.Fatalf("NewVerifier: %v", err)
 	}
 
-	rec, _, metrics := runPolicyChain(t, &mockPolicyFetcher{envelope: &env}, ver, policysnapshot.ClassMutation)
+	rec, _, metrics := runPolicyChain(t, &mockPolicyFetcher{envelope: &env}, ver, policyChainOptions{class: policysnapshot.ClassMutation})
 	assertPolicyCode(t, rec, http.StatusForbidden, apierror.CodeSnapshotKeyUnknown)
 	if metrics.last() != policysnapshot.MetricKeyUnknown {
 		t.Fatalf("metric = %q want %q", metrics.last(), policysnapshot.MetricKeyUnknown)
@@ -376,7 +398,7 @@ func TestUnit_PolicySnapshot_RevokedKeyMapsToKeyUnknown(t *testing.T) {
 
 func TestUnit_PolicySnapshot_FailsClosedWhenUnconfigured(t *testing.T) {
 	t.Parallel()
-	rec, _, metrics := runPolicyChain(t, nil, nil, policysnapshot.ClassMutation)
+	rec, _, metrics := runPolicyChain(t, nil, nil, policyChainOptions{class: policysnapshot.ClassMutation})
 	assertPolicyCode(t, rec, http.StatusServiceUnavailable, apierror.CodeSnapshotUnavailable)
 	if metrics.last() != policysnapshot.MetricUnavailable {
 		t.Fatalf("metric = %q", metrics.last())
@@ -389,10 +411,10 @@ func TestUnit_PolicySnapshot_ReadClassRejectsMutationAge(t *testing.T) {
 	iss := newPolicyIssuer(t, key, "v1", 1, func() time.Time { return time.Now().UTC().Add(-45 * time.Second) })
 	env := issuePolicyEnvelope(t, iss, agentTestOrgID(), agentTestAgentID())
 
-	mutationRec, _, _ := runPolicyChain(t, &mockPolicyFetcher{envelope: &env}, newPolicyVerifier(t, key, "v1", 1), policysnapshot.ClassMutation)
+	mutationRec, _, _ := runPolicyChain(t, &mockPolicyFetcher{envelope: &env}, newPolicyVerifier(t, key, "v1", 1), policyChainOptions{class: policysnapshot.ClassMutation})
 	assertPolicyCode(t, mutationRec, http.StatusForbidden, apierror.CodeSnapshotExpired)
 
-	readRec, _, _ := runPolicyChain(t, &mockPolicyFetcher{envelope: &env}, newPolicyVerifier(t, key, "v1", 1), policysnapshot.ClassRead)
+	readRec, _, _ := runPolicyChain(t, &mockPolicyFetcher{envelope: &env}, newPolicyVerifier(t, key, "v1", 1), policyChainOptions{class: policysnapshot.ClassRead})
 	if readRec.Code != http.StatusOK {
 		t.Fatalf("read class status = %d body=%s", readRec.Code, readRec.Body.String())
 	}
@@ -436,7 +458,7 @@ func TestUnit_PolicySnapshot_InvalidAuthorizationHeader(t *testing.T) {
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }),
 	)
 	agentCtx := WithAgent(context.Background(), auth.AgentRecord{ID: uuid.MustParse(agentTestAgentID()), OrgID: agentTestOrgUUID})
-	ctx := auth.WithContext(agentCtx, &auth.ValidateResult{OrgID: agentTestOrgUUID})
+	ctx := auth.WithContext(agentCtx, policyTestAuth())
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/internal/auth-probe", nil).WithContext(ctx)
 	rec := httptest.NewRecorder()
@@ -447,7 +469,7 @@ func TestUnit_PolicySnapshot_InvalidAuthorizationHeader(t *testing.T) {
 func TestUnit_PolicySnapshot_NilEnvelopeFailsClosed(t *testing.T) {
 	t.Parallel()
 	key := policyTestKeyPair(t)
-	rec, _, metrics := runPolicyChain(t, &mockPolicyFetcher{}, newPolicyVerifier(t, key, "v1", 1), policysnapshot.ClassMutation)
+	rec, _, metrics := runPolicyChain(t, &mockPolicyFetcher{}, newPolicyVerifier(t, key, "v1", 1), policyChainOptions{class: policysnapshot.ClassMutation})
 	assertPolicyCode(t, rec, http.StatusServiceUnavailable, apierror.CodeSnapshotUnavailable)
 	if metrics.last() != policysnapshot.MetricUnavailable {
 		t.Fatalf("metric = %q want unavailable", metrics.last())
@@ -542,7 +564,7 @@ func TestUnit_PolicySnapshot_SucceedsWithoutPrincipalContext(t *testing.T) {
 		}),
 	)
 	agentCtx := WithAgent(context.Background(), auth.AgentRecord{ID: uuid.MustParse(agentTestAgentID()), OrgID: agentTestOrgUUID})
-	ctx := auth.WithContext(agentCtx, &auth.ValidateResult{OrgID: agentTestOrgUUID})
+	ctx := auth.WithContext(agentCtx, policyTestAuth())
 	req := httptest.NewRequest(http.MethodGet, "/v1/internal/auth-probe", nil)
 	req.Header.Set("Authorization", "Bearer ibex_pat_test")
 	req = req.WithContext(ctx)

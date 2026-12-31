@@ -13,7 +13,10 @@ ADR-0101: a finalized reservation and its immutable usage-export outbox event
 commit atomically; a least-privilege delivery task projects the event into
 ClickHouse with exact query-level dedupe. Legacy pre-migration reservation rows
 without durable claim-time fields settle/replay without an event and are logged
-as a sanitized residual.
+as a sanitized residual. ADR-0106: such legacy rows (pre-000081 and current Go
+proxy reservations) are permanently excluded from usage-export events — there
+is no backfill and no fabricated provenance — and are counted by a sanitized
+metric alongside the log.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from uuid import UUID
 
+from prometheus_client import Counter
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -56,6 +60,11 @@ logger = logging.getLogger(__name__)
 
 BUDGET_LEDGER_LEASE_SECONDS = 900.0
 _CLAIM_CLOSED_MSG = "claim is no longer owned"
+USAGE_EXPORT_LEGACY_SKIPPED_COUNTER = Counter(
+    "ibex_worker_usage_export_legacy_skipped_total",
+    "Worker budget reservations finalized without claim-time provenance and "
+    "permanently excluded from usage-export events (ADR-0106)",
+)
 
 __all__ = [
     "BUDGET_LEDGER_LEASE_SECONDS",
@@ -791,6 +800,7 @@ async def _write_usage_export_outbox(
     """Insert the immutable usage-export event in the finalize transaction."""
     fields = _claim_time_fields(row)
     if fields is None:
+        USAGE_EXPORT_LEGACY_SKIPPED_COUNTER.inc()
         logger.warning(
             "usage_export_legacy_skipped",
             extra={"org_id": str(claim.org_id), "reason": "missing_claim_time_fields"},

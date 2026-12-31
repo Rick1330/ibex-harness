@@ -2,6 +2,7 @@
 
 TASK_EXTRACT_SESSION_MEMORIES = "ibex.worker.extraction.extract_session_memories"
 TASK_MAINTENANCE_RETENTION_SWEEP = "ibex.worker.maintenance.retention_sweep"
+TASK_RECONCILE_IDEMPOTENCY = "ibex.worker.maintenance.reconcile_idempotency"
 TASK_ORG_DELETE_ORGANIZATION = "ibex.worker.org.delete_organization"
 TASK_LIFECYCLE_ERASE_MEMORY = "ibex.worker.lifecycle.erase_memory"
 TASK_RECONCILE_USAGE_ACTUALS = "ibex.worker.billing.reconcile_usage_actuals"
@@ -13,6 +14,7 @@ TASK_APPLY_CAPTURE_REDACTION = "ibex.privacy.apply_capture_redaction"
 ALL_TASK_NAMES: tuple[str, ...] = (
     TASK_EXTRACT_SESSION_MEMORIES,
     TASK_MAINTENANCE_RETENTION_SWEEP,
+    TASK_RECONCILE_IDEMPOTENCY,
     TASK_ORG_DELETE_ORGANIZATION,
     TASK_LIFECYCLE_ERASE_MEMORY,
     TASK_RECONCILE_USAGE_ACTUALS,

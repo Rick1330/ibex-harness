@@ -11,7 +11,8 @@ func (r *ProxyRegistry) initPolicySnapshotMetrics() {
 
 // IncPolicySnapshot records one policy snapshot outcome.
 // result is a stable label (issued, denied, invalid_token, expired,
-// org_mismatch, agent_mismatch, key_unknown, signature_invalid, unavailable);
+// org_mismatch, agent_mismatch, subject_mismatch, permission_mismatch,
+// key_unknown, signature_invalid, unavailable);
 // never org, agent, or claim content.
 func (r *ProxyRegistry) IncPolicySnapshot(result string) {
 	if r == nil || r.policySnapshotTotal == nil {

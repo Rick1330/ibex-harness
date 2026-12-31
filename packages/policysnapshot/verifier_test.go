@@ -179,17 +179,22 @@ func TestVerifyBindingMismatches(t *testing.T) {
 		name    string
 		org     string
 		agent   string
+		subject string
 		wantErr error
 	}{
-		{"cross org", "org-2", "agent-1", ErrOrgMismatch},
-		{"missing expected org", "", "agent-1", ErrOrgMismatch},
-		{"cross agent", "org-1", "agent-2", ErrAgentMismatch},
-		{"empty expected agent skipped", "org-1", "", nil},
+		{"cross org", "org-2", "agent-1", "user-1", ErrOrgMismatch},
+		{"missing expected org", "", "agent-1", "user-1", ErrOrgMismatch},
+		{"cross agent", "org-1", "agent-2", "user-1", ErrAgentMismatch},
+		{"empty expected agent skipped", "org-1", "", "user-1", nil},
+		{"cross subject", "org-1", "agent-1", "user-2", ErrSubjectMismatch},
+		{"matching subject", "org-1", "agent-1", "user-1", nil},
+		{"empty expected subject skipped", "org-1", "agent-1", "", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := mustVerify(t, set, verifyOpts{now: baseTime}, VerifyParams{
-				Envelope: envelope, ExpectedOrgID: tc.org, ExpectedAgentID: tc.agent, Class: ClassMutation,
+				Envelope: envelope, ExpectedOrgID: tc.org, ExpectedAgentID: tc.agent,
+				ExpectedSubjectID: tc.subject, Class: ClassMutation,
 			})
 			if tc.wantErr == nil {
 				if err != nil {

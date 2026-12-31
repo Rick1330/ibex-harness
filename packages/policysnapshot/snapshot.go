@@ -50,6 +50,7 @@ const (
 	MetricExpired          = "expired"
 	MetricOrgMismatch      = "org_mismatch"
 	MetricAgentMismatch    = "agent_mismatch"
+	MetricSubjectMismatch  = "subject_mismatch"
 	MetricKeyUnknown       = "key_unknown"
 	MetricSignatureInvalid = "signature_invalid"
 	MetricUnavailable      = "unavailable"
@@ -100,6 +101,8 @@ var (
 	ErrOrgMismatch = errors.New("policy snapshot org mismatch")
 	// ErrAgentMismatch indicates the snapshot agent does not match the request agent.
 	ErrAgentMismatch = errors.New("policy snapshot agent mismatch")
+	// ErrSubjectMismatch indicates the snapshot subject does not match the request subject.
+	ErrSubjectMismatch = errors.New("policy snapshot subject mismatch")
 )
 
 // Claims is the immutable scope attested by the policy-signing authority.

@@ -34,8 +34,9 @@ type provisionTarget struct {
 }
 
 // provisionTargets is the complete capability-login model. ibex_worker is
-// deliberately allowed to reach ibex_purge and ibex_usage_export (the NOLOGIN
-// ADR-0101 delivery capability); ibex_bootstrap is allowed no membership at
+// deliberately allowed to reach ibex_purge, ibex_usage_export (the NOLOGIN
+// ADR-0101 delivery capability), and ibex_idempotency_reconcile (the NOLOGIN
+// ADR-0104 reconciliation capability); ibex_bootstrap is allowed no membership at
 // all; ibex_auth is allowed ibex_app but must never reach a service, purge,
 // bootstrap, runtime, evidence-relay or usage-export identity. Every target
 // forbids every other privileged role, so a stray GRANT is caught at provision
@@ -49,25 +50,25 @@ var provisionTargets = []provisionTarget{
 	{
 		role:           "ibex_runtime",
 		envName:        "IBEX_RUNTIME_DB_PASSWORD",
-		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_auth", "ibex_usage_export"},
+		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_auth", "ibex_usage_export", "ibex_idempotency_reconcile"},
 		requiredRoles:  []string{"ibex_app"},
 	},
 	{
 		role:           "ibex_worker",
 		envName:        "IBEX_WORKER_DB_PASSWORD",
 		forbiddenRoles: []string{"ibex_service", "ibex_bootstrap", "ibex_auth"},
-		requiredRoles:  []string{"ibex_app", "ibex_purge", "ibex_usage_export"},
+		requiredRoles:  []string{"ibex_app", "ibex_purge", "ibex_usage_export", "ibex_idempotency_reconcile"},
 	},
 	{
 		role:           "ibex_bootstrap",
 		envName:        "IBEX_BOOTSTRAP_DB_PASSWORD",
-		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_app", "ibex_auth", "ibex_usage_export"},
+		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_app", "ibex_auth", "ibex_usage_export", "ibex_idempotency_reconcile"},
 		requiredRoles:  nil,
 	},
 	{
 		role:           "ibex_auth",
 		envName:        "IBEX_AUTH_DB_PASSWORD",
-		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_runtime", "ibex_evidence_relay", "ibex_usage_export"},
+		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_runtime", "ibex_evidence_relay", "ibex_usage_export", "ibex_idempotency_reconcile"},
 		requiredRoles:  []string{"ibex_app"},
 	},
 }

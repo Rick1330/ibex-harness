@@ -17,6 +17,7 @@ from app.task_names import (
     TASK_LIFECYCLE_ERASE_MEMORY,
     TASK_MAINTENANCE_RETENTION_SWEEP,
     TASK_ORG_DELETE_ORGANIZATION,
+    TASK_RECONCILE_IDEMPOTENCY,
     TASK_RECONCILE_USAGE_ACTUALS,
 )
 
@@ -25,6 +26,7 @@ EXTRACTION_MAX_PRIORITY = 10
 TASK_ROUTES: dict[str, dict[str, str]] = {
     TASK_EXTRACT_SESSION_MEMORIES: {"queue": "extraction"},
     TASK_MAINTENANCE_RETENTION_SWEEP: {"queue": "maintenance"},
+    TASK_RECONCILE_IDEMPOTENCY: {"queue": "maintenance"},
     TASK_ORG_DELETE_ORGANIZATION: {"queue": "maintenance"},
     TASK_LIFECYCLE_ERASE_MEMORY: {"queue": "maintenance"},
     TASK_RECONCILE_USAGE_ACTUALS: {"queue": "maintenance"},
@@ -112,6 +114,11 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
             # ClickHouse DSN (the Postgres windows still apply).
             "retention-sweep": {
                 "task": TASK_MAINTENANCE_RETENTION_SWEEP,
+                "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
+                "options": {"queue": "maintenance"},
+            },
+            "reconcile-idempotency": {
+                "task": TASK_RECONCILE_IDEMPOTENCY,
                 "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
                 "options": {"queue": "maintenance"},
             },

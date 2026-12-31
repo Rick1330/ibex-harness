@@ -485,7 +485,7 @@ func TestTenancyBudgetSweepValidation(t *testing.T) {
 var capabilityIdentities = []string{
 	"ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth",
 	"ibex_purge", "ibex_service", "ibex_evidence_relay",
-	"ibex_erasure", "ibex_usage_export",
+	"ibex_erasure", "ibex_usage_export", "ibex_idempotency_reconcile",
 }
 
 // capabilityLogins is the LOGIN subset: the roles a process in the v1 profile
@@ -571,7 +571,10 @@ func (f *tenancyFixture) loadCapabilityFlags(ctx context.Context, name string) c
 func capabilityMemberships() []membershipSpec {
 	return []membershipSpec{
 		{role: "ibex_runtime", want: []string{"ibex_app"}},
-		{role: "ibex_worker", want: []string{"ibex_app", "ibex_erasure", "ibex_purge", "ibex_usage_export"}},
+		{role: "ibex_worker", want: []string{
+			"ibex_app", "ibex_erasure", "ibex_idempotency_reconcile",
+			"ibex_purge", "ibex_usage_export",
+		}},
 		{role: "ibex_auth", want: []string{"ibex_app"}},
 		{role: "ibex_bootstrap"},
 	}
@@ -584,7 +587,7 @@ func capabilityMemberships() []membershipSpec {
 var serviceMemberDenials = []string{
 	"ibex_app", "ibex_runtime", "ibex_worker", "ibex_bootstrap",
 	"ibex_auth", "ibex_purge", "ibex_erasure", "ibex_evidence_relay",
-	"ibex_usage_export",
+	"ibex_usage_export", "ibex_idempotency_reconcile",
 }
 
 // TestTenancyCapabilityLoginMemberships asserts each login holds exactly the

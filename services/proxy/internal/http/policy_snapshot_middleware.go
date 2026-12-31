@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	apierror "github.com/Rick1330/ibex-harness/packages/apierror"
 	"github.com/Rick1330/ibex-harness/packages/logger"
@@ -14,6 +15,10 @@ import (
 )
 
 const policySnapshotUnavailableMessage = "The policy snapshot could not be verified. The request cannot be authorized."
+
+// policySnapshotMetricPermissionMismatch records a snapshot whose permissions
+// do not equal the validated token permissions.
+const policySnapshotMetricPermissionMismatch = "permission_mismatch"
 
 // policySnapshotRecorder records issuance/verification outcomes.
 type policySnapshotRecorder interface {
@@ -109,11 +114,27 @@ func (req *policySnapshotRequest) loadScope() bool {
 	return true
 }
 
+// policySnapshotExpectedSubject mirrors the auth issuer
+// (services/auth/internal/grpc/policy_snapshot.go): trimmed user id, else
+// trimmed token id. Missing both fails closed rather than skipping binding.
+func policySnapshotExpectedSubject(result *auth.ValidateResult) (string, bool) {
+	subject := strings.TrimSpace(result.UserID)
+	if subject == "" {
+		subject = strings.TrimSpace(result.TokenID)
+	}
+	return subject, subject != ""
+}
+
 func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (policysnapshot.Claims, *authv1.PolicySnapshotEnvelope, bool) {
 	bearer, err := auth.ParseAuthorizationHeader(req.r.Header.Get("Authorization"))
 	if err != nil {
 		h.record(policysnapshot.MetricInvalidToken)
 		req.failed(http.StatusUnauthorized, apierror.CodeInvalidToken, "Invalid Authorization header", "")
+		return policysnapshot.Claims{}, nil, false
+	}
+
+	if _, ok := policySnapshotExpectedSubject(req.auth); !ok {
+		req.failed(http.StatusInternalServerError, apierror.CodeServiceDegraded, "Internal error", "missing subject context")
 		return policysnapshot.Claims{}, nil, false
 	}
 
@@ -128,17 +149,36 @@ func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (polic
 		h.writeUnavailable(req, nil)
 		return policysnapshot.Claims{}, nil, false
 	}
-	claims, err := h.verifier.Verify(policysnapshot.VerifyParams{
-		Envelope:        *envelope,
-		ExpectedOrgID:   orgID,
-		ExpectedAgentID: agentID,
-		Class:           h.class,
-	})
-	if err != nil {
-		h.writeVerifyError(req, err)
+	claims, verified := h.verifySnapshot(req, envelope)
+	if !verified {
 		return policysnapshot.Claims{}, nil, false
 	}
 	return claims, verifiedProtoEnvelope(envelope), true
+}
+
+func (h *policySnapshotHandler) verifySnapshot(req *policySnapshotRequest, envelope *policysnapshot.Envelope) (policysnapshot.Claims, bool) {
+	expectedSubject, _ := policySnapshotExpectedSubject(req.auth)
+	claims, err := h.verifier.Verify(policysnapshot.VerifyParams{
+		Envelope:          *envelope,
+		ExpectedOrgID:     req.auth.OrgID.String(),
+		ExpectedAgentID:   req.agent.ID.String(),
+		ExpectedSubjectID: expectedSubject,
+		Class:             h.class,
+	})
+	if err != nil {
+		h.writeVerifyError(req, err)
+		return policysnapshot.Claims{}, false
+	}
+	// Permission drift between the validated token (including auth-cache hits)
+	// and the issued snapshot fails closed intentionally; mismatched permissions
+	// are never stamped into the principal context.
+	if claims.Permissions != req.auth.Permissions {
+		h.record(policySnapshotMetricPermissionMismatch)
+		req.failed(http.StatusForbidden, apierror.CodeSnapshotSignatureInvalid,
+			"The policy snapshot failed verification.", "")
+		return policysnapshot.Claims{}, false
+	}
+	return claims, true
 }
 
 // verifiedProtoEnvelope converts a verified envelope to its proto wire form.
@@ -208,6 +248,10 @@ func (h *policySnapshotHandler) writeVerifyError(req *policySnapshotRequest, err
 		h.record(policysnapshot.MetricAgentMismatch)
 		req.failed(http.StatusForbidden, apierror.CodeSnapshotAgentMismatch,
 			"The policy snapshot is not valid for this agent.", "")
+	case errors.Is(err, policysnapshot.ErrSubjectMismatch):
+		h.record(policysnapshot.MetricSubjectMismatch)
+		req.failed(http.StatusForbidden, apierror.CodeSnapshotSignatureInvalid,
+			"The policy snapshot failed verification.", "")
 	case errors.Is(err, policysnapshot.ErrKeyUnknown), errors.Is(err, policysnapshot.ErrKeyRevoked):
 		h.record(policysnapshot.MetricKeyUnknown)
 		req.failed(http.StatusForbidden, apierror.CodeSnapshotKeyUnknown,
