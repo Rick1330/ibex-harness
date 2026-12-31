@@ -2,10 +2,15 @@ import { describe, expect, it } from "vitest"
 
 import {
   activeAgentSavedView,
+  agentColumnVisible,
   agentListViewString,
+  agentPreviewFacts,
   agentTagOptions,
+  AGENT_OPTIONAL_COLUMNS,
+  AGENT_SAVED_VIEWS,
   buildAgentListKpis,
   buildAgentRows,
+  DEFAULT_AGENT_COLUMNS,
   groupAgentRows,
   isAcceptableAgentListUrl,
   parseAgentListState,
@@ -13,8 +18,8 @@ import {
   parseAgentSessionsTab,
   serializeAgentListState,
   serializeAgentTabState,
+  toggleAgentColumn,
   unacceptableAgentListReason,
-  AGENT_SAVED_VIEWS,
 } from "../app/lib/agent-view"
 import { AGENT_ACTIVITY_FIXTURE } from "../app/lib/agent-content"
 import { OperatorAgentSchema, OperatorDirectiveSummarySchema, OperatorOverviewSchema } from "../shared/operator/contracts"
@@ -146,6 +151,37 @@ describe("agent rows and grouping", () => {
   })
 })
 
+describe("agent list columns and preview", () => {
+  const rows = buildAgentRows([agent()], [directive()], () => null)
+
+  it("tracks the served optional columns without changing their canonical order", () => {
+    expect(AGENT_OPTIONAL_COLUMNS.map((column) => column.id)).toEqual(["tokens", "directive", "provider", "model"])
+    expect(DEFAULT_AGENT_COLUMNS).toEqual(["tokens", "directive", "provider", "model"])
+    expect(agentColumnVisible(DEFAULT_AGENT_COLUMNS, "tokens")).toBe(true)
+    expect(toggleAgentColumn(DEFAULT_AGENT_COLUMNS, "provider")).toEqual(["tokens", "directive", "model"])
+    expect(toggleAgentColumn(["model"], "provider")).toEqual(["provider", "model"])
+  })
+
+  it("shows only served preview facts, including the live directive pointer", () => {
+    const facts = agentPreviewFacts(rows[0]!, false)
+    const byLabel = Object.fromEntries(facts.map((fact) => [fact.label, fact.value]))
+    expect(byLabel).toEqual({
+      Provider: "openai",
+      Model: "gpt-4.1",
+      Tags: "prod, support",
+      Sessions: "42",
+      Memories: "7",
+      Tokens: "901,234",
+      "Last active": "24 Nov 2026, 11:00 UTC",
+      Directive: "v4",
+    })
+    expect(facts.some((fact) => /error rate|latency|24 h/i.test(fact.label))).toBe(false)
+    expect(agentPreviewFacts(rows[0]!, true).find((fact) => fact.label === "Directive")?.value).toBe(
+      "read unavailable",
+    )
+  })
+})
+
 describe("agent list key figures and saved views", () => {
   const orgSpark = {
     sessionsLabel: "2,931",
@@ -195,6 +231,20 @@ describe("agent list key figures and saved views", () => {
     const state = active.apply(parseAgentListState({}))
     expect(activeAgentSavedView(state)).toBe("active")
     expect(activeAgentSavedView({ ...state, live: { ...state.live, search: "x" } })).toBeNull()
+  })
+
+  it("clears manual search and tags when a saved view is applied", () => {
+    const active = AGENT_SAVED_VIEWS.find((view) => view.id === "active")!
+    const state = active.apply(parseAgentListState({ search: "support", tags: "prod,beta", view: "all" }))
+    expect(state.live.search).toBeNull()
+    expect(state.live.tags).toEqual([])
+    expect(state.live.status).toBe("active")
+    expect(activeAgentSavedView(state)).toBe("active")
+  })
+
+  it("refuses an unknown saved view in a hand-edited URL", () => {
+    expect(() => parseAgentListState({ view: "bogus" }, true)).toThrow(/unknown view/)
+    expect(parseAgentListState({ view: "bogus" }).view).toBeNull()
   })
 })
 

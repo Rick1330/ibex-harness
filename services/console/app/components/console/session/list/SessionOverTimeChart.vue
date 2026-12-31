@@ -3,7 +3,11 @@ import { computed, ref } from "vue"
 import { formatGovernClock } from "@/lib/govern-format"
 import { hasRetentionGap } from "@/lib/retention"
 import { sampledLabel } from "@/lib/sampled-label"
-import { sessionSeriesSummary, type SessionSeries } from "@/lib/session-content"
+import {
+  sessionBucketReadout,
+  sessionSeriesSummary,
+  type SessionSeries,
+} from "@/lib/session-content"
 
 /**
  * Sessions over time (board 14).
@@ -21,13 +25,25 @@ import { sessionSeriesSummary, type SessionSeries } from "@/lib/session-content"
  * The brush is real: a pointer drag over the plot emits a bucket-aligned window,
  * the page writes it to `range`/`from`/`to` in the URL, and the same window is
  * highlighted here.
+ *
+ * `selectable` adds bucket inspection on top of the same plot: pointer hover or
+ * click and ArrowLeft/ArrowRight/Home/End select one returned bucket and update
+ * an aria-live readout. A click that moves no more than 4 px selects without
+ * brushing; a drag still emits the window. The focusable plot is a group with no
+ * focusable children when this is on, so nothing focusable is nested in
+ * `role="img"`. With `selectable` off the markup and behaviour are unchanged.
  */
-const props = defineProps<{
-  series: SessionSeries
-  /** Current window, for the highlight. */
-  from: string | null
-  to: string | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    series: SessionSeries
+    /** Current window, for the highlight. */
+    from: string | null
+    to: string | null
+    /** Inspect one bucket with pointer or keyboard; shows the live readout. */
+    selectable?: boolean
+  }>(),
+  { selectable: false },
+)
 
 const emit = defineEmits<{ brush: [window: { from: string; to: string }] }>()
 
@@ -36,15 +52,39 @@ const PLOT_HEIGHT = 100
 
 const dragStart = ref<number | null>(null)
 const dragEnd = ref<number | null>(null)
+const selectedAt = ref<string | null>(null)
+const plotRoot = ref<HTMLElement | null>(null)
 
 const buckets = computed(() => props.series.buckets)
 const step = computed(() => (buckets.value.length > 0 ? PLOT_WIDTH / buckets.value.length : PLOT_WIDTH))
 const barWidth = computed(() => Math.max(1, step.value * 0.76))
 const peak = computed(() => Math.max(1, props.series.maximum))
 
+/** Resolve the selected timestamp against the current series, so a refresh keeps identity. */
+const selectedIndex = computed(() => {
+  if (!selectedAt.value) return null
+  const index = buckets.value.findIndex((bucket) => bucket.at === selectedAt.value)
+  return index >= 0 ? index : null
+})
+
+const selectedBucket = computed(() => {
+  const index = selectedIndex.value
+  return index === null ? null : (buckets.value[index] ?? null)
+})
+
+const selectionReadout = computed(() =>
+  props.selectable ? sessionBucketReadout(selectedBucket.value, props.series.bucket) : "",
+)
+
 const axis = computed(() =>
   [1, 0.75, 0.5, 0.25, 0].map((fraction) => Math.round(peak.value * fraction)),
 )
+
+function tickAnchor(index: number, count: number): "start" | "end" | "middle" {
+  if (index === 0) return "start"
+  if (index === count - 1) return "end"
+  return "middle"
+}
 
 const ticks = computed(() => {
   const list = buckets.value
@@ -61,7 +101,7 @@ const ticks = computed(() => {
     left: ((index + 0.5) / list.length) * 100,
     // Keep the first and last labels inside the plot instead of half-clipping
     // them against the y-axis and the panel edge.
-    anchor: index === 0 ? "start" : index === list.length - 1 ? "end" : "middle",
+    anchor: tickAnchor(index, list.length),
     label: formatGovernClock(list[index]!.at).replace(" UTC", ""),
   }))
 })
@@ -114,34 +154,57 @@ const rangeHighlight = computed(() => {
 
 function indexAt(event: PointerEvent): number {
   const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  const ratio = (event.clientX - box.left) / box.width
-  const index = Math.floor(ratio * buckets.value.length)
-  return Math.max(0, Math.min(buckets.value.length - 1, index))
+  const ratio = (box.width === 0 ? 0 : (event.clientX - box.left) / box.width) as number
+  return Math.max(0, Math.min(buckets.value.length - 1, Math.floor(ratio * buckets.value.length)))
 }
 
 let pointerId: number | null = null
+let pointerDownX: number | null = null
+let pointerMoved = false
+
+function selectBucket(index: number): void {
+  if (!props.selectable || buckets.value.length === 0) return
+  const clamped = Math.max(0, Math.min(buckets.value.length - 1, index))
+  selectedAt.value = buckets.value[clamped]?.at ?? null
+}
 
 function onPointerDown(event: PointerEvent): void {
   if (buckets.value.length === 0) return
+  if (props.selectable) {
+    selectBucket(indexAt(event))
+    plotRoot.value?.focus({ preventScroll: true })
+  }
   pointerId = event.pointerId
+  pointerDownX = event.clientX
+  pointerMoved = false
   dragStart.value = indexAt(event)
   dragEnd.value = dragStart.value
   ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (pointerId === null) return
-  dragEnd.value = indexAt(event)
+  if (pointerId !== null) {
+    if (pointerDownX !== null && Math.abs(event.clientX - pointerDownX) > 4) pointerMoved = true
+    dragEnd.value = indexAt(event)
+    if (props.selectable) selectBucket(dragEnd.value)
+    return
+  }
+  if (props.selectable) selectBucket(indexAt(event))
 }
 
 function onPointerUp(event: PointerEvent): void {
   if (pointerId === null) return
   const start = dragStart.value
   const end = indexAt(event)
+  const moved = pointerMoved
   pointerId = null
+  pointerDownX = null
+  pointerMoved = false
   dragStart.value = null
   dragEnd.value = null
+  if (props.selectable) selectBucket(end)
   if (start === null) return
+  if (props.selectable && !moved) return
   const low = Math.min(start, end)
   const high = Math.max(start, end)
   const first = buckets.value[low]
@@ -149,6 +212,28 @@ function onPointerUp(event: PointerEvent): void {
   if (!first || !after) return
   if (Date.parse(first.at) >= Date.parse(after)) return
   emit("brush", { from: first.at, to: after })
+}
+
+function onPointerCancel(): void {
+  pointerId = null
+  pointerDownX = null
+  pointerMoved = false
+  dragStart.value = null
+  dragEnd.value = null
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!props.selectable || buckets.value.length === 0) return
+  const last = buckets.value.length - 1
+  const current = selectedIndex.value
+  let next: number | null = null
+  if (event.key === "ArrowRight") next = current === null ? 0 : Math.min(last, current + 1)
+  else if (event.key === "ArrowLeft") next = current === null ? last : Math.max(0, current - 1)
+  else if (event.key === "Home") next = 0
+  else if (event.key === "End") next = last
+  if (next === null) return
+  event.preventDefault()
+  selectBucket(next)
 }
 
 const summary = computed(() => sessionSeriesSummary(props.series))
@@ -162,13 +247,29 @@ const sampled = computed(() => sampledLabel(props.series))
       <span v-if="sampled" class="font-mono text-[0.6875rem] text-fg-3">{{ sampled }}</span>
     </div>
 
-    <div class="flex min-w-0 gap-2" role="img" :aria-label="summary">
-      <div class="flex h-24 flex-none flex-col justify-between text-right font-mono text-[0.625rem] leading-none text-fg-3">
+    <div
+      ref="plotRoot"
+      class="flex min-w-0 gap-2"
+      :role="selectable ? 'group' : 'img'"
+      :aria-label="summary"
+      :tabindex="selectable ? 0 : undefined"
+      :data-chart-plot="selectable ? 'sessions' : undefined"
+      @keydown="onKeydown"
+    >
+      <div class="flex h-24 flex-none flex-col justify-between text-right font-mono text-[0.625rem] leading-none text-fg-3" aria-hidden="true">
         <span v-for="value in axis" :key="value">{{ value }}</span>
       </div>
 
       <div class="min-w-0 flex-1">
-        <div class="relative h-24 touch-none select-none" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp">
+        <div
+          class="relative h-24 touch-none select-none"
+          :class="selectable ? 'cursor-crosshair' : undefined"
+          :data-chart-plot-surface="selectable ? 'sessions' : undefined"
+          @pointerdown="onPointerDown"
+          @pointermove="onPointerMove"
+          @pointerup="onPointerUp"
+          @pointercancel="onPointerCancel"
+        >
           <svg
             :viewBox="`0 0 ${PLOT_WIDTH} ${PLOT_HEIGHT}`"
             preserveAspectRatio="none"
@@ -224,6 +325,18 @@ const sampled = computed(() => sampledLabel(props.series))
               />
             </g>
             <rect
+              v-if="selectedBucket && selectedIndex !== null"
+              :x="selectedIndex * step"
+              y="0"
+              :width="step"
+              :height="PLOT_HEIGHT"
+              fill="var(--ix-oxide)"
+              fill-opacity=".14"
+              stroke="var(--ix-oxide)"
+              stroke-width="1"
+              vector-effect="non-scaling-stroke"
+            />
+            <rect
               v-if="rangeHighlight"
               :x="rangeHighlight.x"
               y="0"
@@ -246,7 +359,7 @@ const sampled = computed(() => sampledLabel(props.series))
           </svg>
         </div>
 
-        <div class="relative mt-1 h-4 font-mono text-[0.625rem] leading-4 text-fg-3">
+        <div class="relative mt-1 h-4 font-mono text-[0.625rem] leading-4 text-fg-3" aria-hidden="true">
           <span
             v-for="tick in ticks"
             :key="tick.index"
@@ -257,5 +370,22 @@ const sampled = computed(() => sampledLabel(props.series))
         </div>
       </div>
     </div>
+
+    <p
+      v-if="selectable"
+      class="font-mono text-[0.6875rem] leading-4 text-fg-3"
+      aria-live="polite"
+      aria-atomic="true"
+      data-chart-readout="sessions"
+    >
+      {{ selectionReadout }}
+    </p>
   </div>
 </template>
+
+<style scoped>
+[data-chart-plot]:focus-visible {
+  outline: 2px solid var(--ix-accent);
+  outline-offset: 2px;
+}
+</style>

@@ -1,5 +1,5 @@
 import type { AgentActivityRow } from "@/lib/agent-content"
-import { formatGovernNumber } from "@/lib/govern-format"
+import { formatGovernNumber, formatGovernStamp } from "@/lib/govern-format"
 import {
   queryStateFromSearchParams,
   queryStateToSearchParams,
@@ -94,6 +94,10 @@ export function unacceptableAgentListReason(query: Record<string, unknown>): str
   if (group !== null && !(AGENT_LIST_GROUPS as readonly string[]).includes(group)) {
     return `unknown grouping “${group}”`
   }
+  const view = params.get("view")
+  if (view !== null && !AGENT_SAVED_VIEWS.some((entry) => entry.id === view)) {
+    return `unknown view “${view}”`
+  }
   return null
 }
 
@@ -129,10 +133,11 @@ export function parseAgentListState(query: Record<string, unknown>, strict = fal
   }
 
   const group = params.get("group")
+  const rawView = params.get("view")
   return {
     live,
     group: group !== null && (AGENT_LIST_GROUPS as readonly string[]).includes(group) ? (group as AgentListGroup) : "provider",
-    view: params.get("view"),
+    view: rawView !== null && AGENT_SAVED_VIEWS.some((entry) => entry.id === rawView) ? rawView : null,
   }
 }
 
@@ -208,6 +213,66 @@ export type AgentRow = {
 }
 
 export const AGENT_PROVIDER_UNSET = "Not set"
+
+export type AgentColumnId = "tokens" | "directive" | "provider" | "model"
+
+export type AgentColumnOption = { id: AgentColumnId; label: string }
+
+export const AGENT_OPTIONAL_COLUMNS: AgentColumnOption[] = [
+  { id: "tokens", label: "Tokens" },
+  { id: "directive", label: "Dir." },
+  { id: "provider", label: "Provider" },
+  { id: "model", label: "Model" },
+]
+
+/**
+ * The served columns shown by default. All four are optional in the Columns
+ * menu and default on so the live table keeps every served field and the demo's
+ * column order; turning one off removes only its cell.
+ */
+export const DEFAULT_AGENT_COLUMNS: AgentColumnId[] = AGENT_OPTIONAL_COLUMNS.map((column) => column.id)
+
+export function agentColumnVisible(columns: AgentColumnId[], id: AgentColumnId): boolean {
+  return columns.includes(id)
+}
+
+export function toggleAgentColumn(columns: AgentColumnId[], id: AgentColumnId): AgentColumnId[] {
+  if (columns.includes(id)) return columns.filter((column) => column !== id)
+  return AGENT_OPTIONAL_COLUMNS.map((column) => column.id).filter(
+    (column) => column === id || columns.includes(column),
+  )
+}
+
+export type AgentPreviewFact = { label: string; value: string; mono: boolean }
+
+/**
+ * The served fields the preview inspector shows for one row.
+ *
+ * Nothing from the proposed activity contract is included: the preview is the
+ * live inventory record, not telemetry. The directive pointer keeps the same
+ * three-way honesty as the table cell: a failed directive read is not "none".
+ */
+export function agentPreviewFacts(row: AgentRow, directiveReadFailed: boolean): AgentPreviewFact[] {
+  const directive = directiveReadFailed
+    ? "read unavailable"
+    : row.directiveVersion !== null
+      ? `v${row.directiveVersion}`
+      : "none"
+  return [
+    { label: "Provider", value: row.provider, mono: false },
+    { label: "Model", value: row.model, mono: true },
+    { label: "Tags", value: row.tags.length > 0 ? row.tags.join(", ") : "none", mono: false },
+    { label: "Sessions", value: formatGovernNumber(row.totalSessions), mono: true },
+    { label: "Memories", value: formatGovernNumber(row.totalMemories), mono: true },
+    { label: "Tokens", value: formatGovernNumber(row.totalTokens), mono: true },
+    {
+      label: "Last active",
+      value: row.lastActiveAt ? formatGovernStamp(row.lastActiveAt) : "Never",
+      mono: true,
+    },
+    { label: "Directive", value: directive, mono: true },
+  ]
+}
 
 /**
  * A UUID no agent can hold.
@@ -381,22 +446,38 @@ export const AGENT_SAVED_VIEWS: AgentSavedView[] = [
   {
     id: "all",
     label: "All agents",
-    apply: (state) => ({ ...state, live: { ...state.live, status: null, cursor: null }, view: "all" }),
+    apply: (state) => ({
+      ...state,
+      live: { ...state.live, search: null, status: null, tags: [], cursor: null },
+      view: "all",
+    }),
   },
   {
     id: "active",
     label: "Active",
-    apply: (state) => ({ ...state, live: { ...state.live, status: "active", cursor: null }, view: "active" }),
+    apply: (state) => ({
+      ...state,
+      live: { ...state.live, search: null, status: "active", tags: [], cursor: null },
+      view: "active",
+    }),
   },
   {
     id: "paused",
     label: "Paused",
-    apply: (state) => ({ ...state, live: { ...state.live, status: "paused", cursor: null }, view: "paused" }),
+    apply: (state) => ({
+      ...state,
+      live: { ...state.live, search: null, status: "paused", tags: [], cursor: null },
+      view: "paused",
+    }),
   },
   {
     id: "archived",
     label: "Archived",
-    apply: (state) => ({ ...state, live: { ...state.live, status: "archived", cursor: null }, view: "archived" }),
+    apply: (state) => ({
+      ...state,
+      live: { ...state.live, search: null, status: "archived", tags: [], cursor: null },
+      view: "archived",
+    }),
   },
 ]
 

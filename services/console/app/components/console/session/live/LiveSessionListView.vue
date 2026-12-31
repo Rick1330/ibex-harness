@@ -591,7 +591,12 @@ function copyRequestId(): void {
         </template>
       </IxVerdict>
 
-      <IxPanel v-if="!unavailable" title="Sessions over time" sub="drag to set the time range" flush>
+      <IxPanel
+        v-if="!unavailable"
+        title="Sessions over time"
+        sub="sessions buckets · drag to set the time range · select a bucket to inspect"
+        flush
+      >
         <template #actions>
           <label class="inline-flex h-7 items-center gap-1 rounded border border-line bg-surface px-2 text-xs text-fg-2">
             <span class="sr-only">Time range</span>
@@ -614,6 +619,7 @@ function copyRequestId(): void {
             :series="series"
             :from="state.query.range.from"
             :to="state.query.range.to"
+            selectable
             @brush="onBrush"
           />
           <p v-else-if="sessionSeriesRead.pending" class="text-xs text-fg-3">Reading the sessions series…</p>

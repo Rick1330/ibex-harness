@@ -14,6 +14,7 @@ import {
   sessionColumnVisible,
   sessionExtraction,
   sessionFacets,
+  sessionLatencyFact,
   sessionPageFilterCount,
   activeSessionFilterCount,
   agentSecondaryLabel,
@@ -178,6 +179,14 @@ describe("session latency", () => {
   it("never prints a negative or unusable value", () => {
     expect(formatSessionLatency(-1)).toBe("Not recorded")
     expect(formatSessionLatency(Number.NaN)).toBe("Not recorded")
+  })
+
+  it("exposes the served row latency as the preview fact", () => {
+    expect(row({ total_latency_ms: 4_900 }).latencyLabel).toBe("4.9 s")
+    expect(sessionLatencyFact(row({ total_latency_ms: 4_900 }))).toEqual({
+      label: "Latency",
+      value: "4.9 s",
+    })
   })
 })
 

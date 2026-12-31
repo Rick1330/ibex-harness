@@ -88,6 +88,13 @@ export type SessionListRow = {
   createdAt: string
 }
 
+export type SessionLatencyFact = { label: "Latency"; value: string }
+
+/** The served latency fact shown in the session preview. */
+export function sessionLatencyFact(row: Pick<SessionListRow, "latencyLabel">): SessionLatencyFact {
+  return { label: "Latency", value: row.latencyLabel }
+}
+
 export type SessionSegment = {
   id: "all" | SessionStatus
   label: string

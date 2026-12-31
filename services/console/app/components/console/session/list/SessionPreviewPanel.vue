@@ -5,6 +5,7 @@ import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import LiveSessionStatusPill from "@/components/console/session/live/LiveSessionStatusPill.vue"
 import SessionNotExposedChip from "./SessionNotExposedChip.vue"
 import { formatGovernClock } from "@/lib/govern-format"
+import { sessionLatencyFact } from "@/lib/session-list"
 import type { SessionRow } from "@/lib/session-view"
 
 /**
@@ -25,6 +26,7 @@ const href = computed(() =>
 )
 
 const content = computed(() => props.row?.content ?? null)
+const latencyFact = computed(() => (props.row ? sessionLatencyFact(props.row) : null))
 
 const hasMessages = computed(
   () =>
@@ -97,6 +99,13 @@ const memoryRows = computed(() => {
           {{ row.turnsLabel }} {{ row.turnsLabel === "1" ? "turn" : "turns" }} · {{ row.tokensLabelShort }} tok
         </span>
       </div>
+
+      <dl v-if="latencyFact" class="flex flex-wrap items-center gap-2 text-xs text-fg-2">
+        <div class="flex items-center gap-1.5">
+          <dt class="text-fg-3">{{ latencyFact.label }}</dt>
+          <dd class="font-mono tabular-nums">{{ latencyFact.value }}</dd>
+        </div>
+      </dl>
 
       <div class="flex items-center justify-between gap-2">
         <span class="text-xs text-fg-3">First and last message</span>

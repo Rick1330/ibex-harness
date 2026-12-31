@@ -1,6 +1,8 @@
 import { resolveSurfaceResult, type SurfaceDataStatus, type SurfaceResolution, type SurfaceSource } from "@/lib/surface-data"
+import { formatGovernNumber } from "@/lib/govern-format"
 import { pointStatus, type PointStatus } from "@/lib/point-status"
 import { hasRetentionGap } from "@/lib/retention"
+import { bucketRangeLabel } from "@/lib/timeseries-buckets"
 import type { OperatorTimeseries, OperatorTimeseriesPoint } from "~~/shared/operator/contracts"
 import type { ProposedConversation } from "@/lib/v2-contracts"
 import { fixtures } from "@/lib/v2-fixtures"
@@ -268,6 +270,17 @@ export type LiveSessionSeries = {
  * says "counted across buckets, not distinct sessions" instead of announcing a
  * window total the data cannot produce.
  */
+/** One bucket's aria-live inspection text for the sessions chart. */
+export function sessionBucketReadout(bucket: SessionBucket | null, bucketSize: string): string {
+  if (!bucket) return "Select a bucket to inspect · use Left and Right arrow keys"
+  const range = bucketRangeLabel(bucket.at, bucketSize)
+  if (!bucket.covered) return `${range} · gap before retention`
+  const sessions = `${formatGovernNumber(bucket.value)} session${bucket.value === 1 ? "" : "s"}`
+  if (bucket.status === "still-open") return `${range} · ${sessions} · still open`
+  if (bucket.status === "partial") return `${range} · ${sessions} · partial bucket`
+  return `${range} · ${sessions} · covered`
+}
+
 export function sessionSeriesSummary(series: SessionSeries): string {
   const counted = series.buckets.reduce((sum, bucket) => sum + bucket.value, 0)
   const open = series.buckets.find((bucket) => bucket.status === "still-open")
