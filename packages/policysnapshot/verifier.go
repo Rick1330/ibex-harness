@@ -73,6 +73,10 @@ type VerifyParams struct {
 	ExpectedOrgID string
 	// ExpectedAgentID binds the selected agent; empty skips the binding check.
 	ExpectedAgentID string
+	// ExpectedSubjectID binds the attested subject (empty skips the check, same
+	// convention as ExpectedAgentID; callers that require binding must supply a
+	// non-empty value).
+	ExpectedSubjectID string
 	// Class applies the accepted maximum-age bound.
 	Class Class
 }
@@ -156,12 +160,22 @@ func verifySignature(key *rsa.PublicKey, payload, signature []byte) error {
 	return nil
 }
 
-func (v *Verifier) verifyAuthorityAndTime(claims Claims, p VerifyParams) error {
+func verifyScopeBindings(claims Claims, p VerifyParams) error {
 	if p.ExpectedOrgID == "" || claims.OrgID != p.ExpectedOrgID {
 		return fmt.Errorf("%w", ErrOrgMismatch)
 	}
 	if p.ExpectedAgentID != "" && claims.AgentID != p.ExpectedAgentID {
 		return fmt.Errorf("%w", ErrAgentMismatch)
+	}
+	if p.ExpectedSubjectID != "" && claims.SubjectID != p.ExpectedSubjectID {
+		return fmt.Errorf("%w", ErrSubjectMismatch)
+	}
+	return nil
+}
+
+func (v *Verifier) verifyAuthorityAndTime(claims Claims, p VerifyParams) error {
+	if err := verifyScopeBindings(claims, p); err != nil {
+		return err
 	}
 	if err := verifyClaimDigest(claims); err != nil {
 		return err
