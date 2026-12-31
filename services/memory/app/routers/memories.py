@@ -66,6 +66,7 @@ from app.routers.memory_write_idempotency import Principal, begin_idempotency
 from app.routers.memory_write_support import (
     KeyedResponseHolder,
     create_memory_outcome,
+    created_by_user_from_token,
     created_response_payload,
     keyed_before_commit,
     memory_command_from_request,
@@ -155,7 +156,11 @@ async def create_memory(
                 "message": "Request body is outside the canonical JSON domain",
             },
         ) from exc
-    command = memory_command_from_request(request, ctx.token.org_id)
+    command = memory_command_from_request(
+        request,
+        ctx.token.org_id,
+        created_by_user=created_by_user_from_token(ctx.token),
+    )
     idem = await begin_idempotency(
         ledger=ctx.idempotency_ledger,
         principal=Principal(org_id=ctx.token.org_id, agent_id=request.agent_id),

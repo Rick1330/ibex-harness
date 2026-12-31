@@ -17,6 +17,7 @@ from uuid import UUID
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.policy_jcs import MAX_SAFE_INTEGER
 from app.policy_snapshot import build_policy_snapshot_verifier
 from app.ratelimit import parse_org_rpm_overrides
 
@@ -198,6 +199,20 @@ class Settings(BaseSettings):
     @classmethod
     def _check_org_overrides(cls, value: str) -> str:
         parse_org_rpm_overrides(value)
+        return value
+
+    @field_validator("policy_min_epoch", mode="before")
+    @classmethod
+    def _reject_bool_policy_min_epoch(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise TypeError("IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH must be an integer >= 0")
+        return value
+
+    @field_validator("policy_min_epoch")
+    @classmethod
+    def _check_policy_min_epoch_range(cls, value: int) -> int:
+        if value > MAX_SAFE_INTEGER:
+            raise ValueError("IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH is out of range")
         return value
 
     @model_validator(mode="after")

@@ -592,6 +592,7 @@ const shortcutGroups = [
             :from="props.state.query.range.from"
             :to="props.state.query.range.to"
             :legend="false"
+            selectable
             brushable
             @brush="onBrush"
           />

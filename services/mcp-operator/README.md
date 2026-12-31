@@ -84,7 +84,9 @@ authorized by an AuthService-issued `policy-snapshot.v1` envelope:
    (`IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH`), and applies the 60-second read-class
    freshness bound with 5-second clock skew. The key set requires an RSA >=2048
    public key per entry, rejects duplicate trimmed key ids and duplicate JSON
-   properties, and a positive min epoch requires configured keys.
+   properties, and a positive min epoch requires configured keys. Unsupported
+   key algorithms, non-text or overlong revoked key ids, and out-of-range epochs
+   fail configuration with `ValueError`.
 3. The snapshot must bind the same `org_id`, subject (user id, else token id),
    and selected agent as the validated token. A snapshot that widens the token's
    permissions is denied; the typed tool scope must be present in the snapshot.

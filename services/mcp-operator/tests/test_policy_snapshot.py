@@ -26,7 +26,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 import app.policy_jcs
 from app.policy_snapshot import (
-    PolicyKeySet,
     PolicySnapshotAgentMismatchError,
     PolicySnapshotEnvelope,
     PolicySnapshotExpiredError,
@@ -69,13 +68,17 @@ SUBJECT = "user-a"
 NOW = 1_800_000_000
 
 
-def _verifier(**overrides: object) -> PolicySnapshotVerifier:
+def _config(**overrides: object) -> PolicySnapshotVerifierConfig:
     config_kwargs: dict[str, object] = {
         "keys": parse_policy_key_set_json(public_keys_json()),
         "clock": clock_at(NOW),
     }
     config_kwargs.update(overrides)
-    return PolicySnapshotVerifier(PolicySnapshotVerifierConfig(**config_kwargs))  # type: ignore[arg-type]
+    return PolicySnapshotVerifierConfig(**config_kwargs)  # type: ignore[arg-type]
+
+
+def _verifier(**overrides: object) -> PolicySnapshotVerifier:
+    return PolicySnapshotVerifier(_config(**overrides))
 
 
 def _claims(**overrides: object) -> dict:
@@ -299,6 +302,75 @@ def test_verify_rejects_bad_envelope_shape() -> None:
         _verify(oversized_signature)
 
 
+def test_verify_rejects_bad_envelope_key_id_shapes() -> None:
+    envelope = _envelope()
+    for key_id in ("", "k" * 129, "é" * 65, 123, None, b"v1", "\ud800"):
+        bad_key_id = mutate_envelope(envelope, key_id=key_id)
+        with pytest.raises(PolicySnapshotMalformedError):
+            _verify(bad_key_id)  # type: ignore[arg-type]
+    whitespace_key_id = mutate_envelope(envelope, key_id=" ")
+    with pytest.raises(PolicySnapshotKeyUnknownError):
+        _verify(whitespace_key_id)  # type: ignore[arg-type]
+
+
+def test_revoked_key_ids_contract() -> None:
+    envelope = _envelope()
+    accepted: tuple[tuple[object, bool], ...] = (
+        (None, False),
+        ((), False),
+        ([], False),
+        ((TEST_KEY_ID,), True),
+        ([TEST_KEY_ID], True),
+        (TEST_KEY_ID, True),
+    )
+    for revoked_key_ids, expect_revoked in accepted:
+        verifier = _verifier(revoked_key_ids=revoked_key_ids)
+        if expect_revoked:
+            with pytest.raises(PolicySnapshotKeyRevokedError):
+                verifier.verify(
+                    envelope,
+                    expected_org_id=ORG_A,
+                    expected_agent_id=AGENT_A,
+                    expected_subject_id=SUBJECT,
+                )
+        else:
+            claims = verifier.verify(
+                envelope,
+                expected_org_id=ORG_A,
+                expected_agent_id=AGENT_A,
+                expected_subject_id=SUBJECT,
+            )
+            assert claims.epoch == 1
+
+    built = build_policy_snapshot_verifier(
+        public_keys_json(), revoked_key_ids=TEST_KEY_ID, clock=clock_at(NOW)
+    )
+    with pytest.raises(PolicySnapshotKeyRevokedError):
+        built.verify(
+            envelope,
+            expected_org_id=ORG_A,
+            expected_agent_id=AGENT_A,
+            expected_subject_id=SUBJECT,
+        )
+
+    rejected: tuple[tuple[object, type[Exception], str], ...] = (
+        ({"v1"}, TypeError, "sequence of key ids"),
+        ({"v1": "v2"}, TypeError, "sequence of key ids"),
+        ((raw for raw in ("v1",)), TypeError, "sequence of key ids"),
+        ("", ValueError, "must not be empty"),
+        ((123,), TypeError, "must be text"),
+        ((" ",), ValueError, "must not be empty"),
+        (("",), ValueError, "must not be empty"),
+        (("k" * 129,), ValueError, "decoder limit"),
+        (("\ud800",), ValueError, "not valid text"),
+        (b"v1", TypeError, "sequence of key ids"),
+        (bytearray(b"v1"), TypeError, "sequence of key ids"),
+    )
+    for revoked_key_ids, exc_type, match in rejected:
+        with pytest.raises(exc_type, match=match):
+            _verifier(revoked_key_ids=revoked_key_ids)
+
+
 def test_verify_rejects_digest_mismatch() -> None:
     claims = _claims()
     claims["digest"] = "0" * 64
@@ -420,24 +492,29 @@ def _verify_at(envelope: PolicySnapshotEnvelope, when: int):
     )
 
 
-def test_verifier_configuration_validation() -> None:
-    with pytest.raises(ValueError):
-        PolicyKeySet({})
-    with pytest.raises(ValueError):
-        PolicySnapshotVerifier(
-            PolicySnapshotVerifierConfig(
-                keys=parse_policy_key_set_json(public_keys_json()), min_epoch=-1
-            )
-        )
-    with pytest.raises(ValueError, match="must not be empty"):
-        PolicySnapshotVerifier(
-            PolicySnapshotVerifierConfig(
-                keys=parse_policy_key_set_json(public_keys_json()),
-                revoked_key_ids=(" ",),
-            )
-        )
-    with pytest.raises(ValueError, match="IBEX_MCP_OPERATOR_POLICY|policy snapshot"):
-        build_policy_snapshot_verifier("{bad")
+@pytest.mark.parametrize(
+    ("overrides", "exc_type", "match"),
+    [
+        ({"min_epoch": -1}, ValueError, "must be >= 0"),
+        ({"min_epoch": True}, TypeError, "must be an integer"),
+        ({"min_epoch": 1.0}, TypeError, "must be an integer"),
+        ({"min_epoch": "1"}, TypeError, "must be an integer"),
+        ({"min_epoch": 1 << 60}, ValueError, "out of range"),
+        ({"revoked_key_ids": (" ",)}, ValueError, "must not be empty"),
+        ({"revoked_key_ids": ("",)}, ValueError, "must not be empty"),
+        ({"revoked_key_ids": ""}, ValueError, "must not be empty"),
+        ({"revoked_key_ids": ("k" * 129,)}, ValueError, "decoder limit"),
+        ({"revoked_key_ids": (123,)}, TypeError, "must be text"),
+        ({"revoked_key_ids": b"v1"}, TypeError, "sequence of key ids"),
+        ({"revoked_key_ids": bytearray(b"v1")}, TypeError, "sequence of key ids"),
+        ({"revoked_key_ids": ("\ud800",)}, ValueError, "not valid text"),
+    ],
+)
+def test_verifier_configuration_validation(
+    overrides: dict, exc_type: type[Exception], match: str
+) -> None:
+    with pytest.raises(exc_type, match=match):
+        PolicySnapshotVerifier(_config(**overrides))
 
 
 def test_issue_policy_snapshot_request_codec() -> None:

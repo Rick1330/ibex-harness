@@ -17,7 +17,7 @@ import { GOVERN_SEVERITY_ORDER, severityForDependency, type GovernSeverity } fro
 import { exploreAttention } from "@/lib/explore-view"
 import type { LatencyPoint, LatencySeries } from "@/lib/latency-series"
 import { bucketWidthMs, closingBucketStart } from "@/lib/latency-geometry"
-import type { RunSeries } from "@/lib/run-series"
+import type { RunSeries, RunSeriesBucket } from "@/lib/run-series"
 import { startsBeforeRetention } from "@/lib/retention"
 import { formatDuration } from "@/lib/format"
 import { liveStaleness } from "@/lib/live-format"
@@ -488,6 +488,62 @@ export function seriesSpanLabel(series: { from: string; to: string }): string {
   if (span % 3_600_000 === 0) return `${span / 3_600_000} h`
   if (span % 60_000 === 0) return `${span / 60_000} m`
   return "the window"
+}
+
+/** The bucket width label for the chart data tables, read from the response. */
+export function overviewChartBucketLabel(series: { bucket: string }): string {
+  return `${series.bucket} buckets`
+}
+
+export type OverviewRunChartRow = {
+  at: string
+  atLabel: string
+  runs: number | null
+  errors: number | null
+  gap: boolean
+  status: RunSeriesBucket["status"] | "gap"
+}
+
+export type OverviewLatencyChartRow = {
+  at: string
+  atLabel: string
+  p50: number | null
+  p95: number | null
+  gap: boolean
+  status: LatencyPoint["status"] | "gap"
+}
+
+/**
+ * Rows for the "Chart data" disclosure, built from the series already read.
+ *
+ * A bucket before retention is a gap, so its values are null rather than zeros;
+ * a latency reading the API omitted has no row because the fold never invented
+ * one. The timestamp label is the bucket start the response carried.
+ */
+export function overviewChartRows(series: RunSeries | null | undefined): OverviewRunChartRow[]
+export function overviewChartRows(series: LatencySeries | null | undefined): OverviewLatencyChartRow[]
+export function overviewChartRows(
+  series: RunSeries | LatencySeries | null | undefined,
+): OverviewRunChartRow[] | OverviewLatencyChartRow[] {
+  if (!series) return []
+  if ("buckets" in series) {
+    return series.buckets.map((bucket) => ({
+      at: bucket.at,
+      atLabel: formatGovernStamp(bucket.at),
+      runs: bucket.covered ? bucket.total : null,
+      errors: bucket.covered ? bucket.error : null,
+      gap: !bucket.covered,
+      status: bucket.covered ? bucket.status : "gap",
+    }))
+  }
+  return series.points.map((point) => ({
+    at: point.at,
+    atLabel: formatGovernStamp(point.at),
+    p50: point.covered ? point.p50 : null,
+    p95: point.covered ? point.p95 : null,
+    gap: !point.covered,
+    status: point.covered ? point.status : "gap",
+  }))
 }
 
 /** A positive span as the same short shape, rounding to a minute when it is not round. */

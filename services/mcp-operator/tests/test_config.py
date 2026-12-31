@@ -312,6 +312,10 @@ def test_policy_key_configuration_is_validated_at_construction() -> None:
         Settings(enabled=False, policy_min_epoch=1)
     with pytest.raises(ValueError):
         Settings(enabled=False, policy_min_epoch=-1)
+    with pytest.raises(TypeError, match="integer"):
+        Settings(enabled=False, policy_min_epoch=True)
+    with pytest.raises(ValueError, match="out of range"):
+        Settings(enabled=False, policy_min_epoch=1 << 60)
     valid = Settings(
         enabled=False,
         policy_public_keys=public_keys_json(),

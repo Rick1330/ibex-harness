@@ -7,6 +7,7 @@ import {
   clearExploreFilters,
   exploreFacets,
   exploreHref,
+  explorePreviewFacts,
   exploreRequest,
   exploreRunRows,
   groupExploreRows,
@@ -247,6 +248,24 @@ describe("explore rows", () => {
     expect(sortExploreRows(rows, { field: "duration", direction: "desc" })[0]?.durationMs).toBe(30_000)
     expect(sortExploreRows(rows, { field: "duration", direction: "asc" })[0]?.durationMs).toBe(900)
     expect(sortExploreRows(rows, { field: "status", direction: "asc" })[0]?.status).toBe("error")
+  })
+
+  it("serves Duration in the preview facts and keeps unserved rows not exposed", () => {
+    const [served] = exploreRunRows([trace()], agents)
+    const facts = explorePreviewFacts(served ?? null)
+    const byLabel = Object.fromEntries(facts.map((fact) => [fact.label, fact]))
+    expect(byLabel.Duration).toEqual({ label: "Duration", value: "30.0 s", exposed: true })
+    expect(byLabel.Model).toEqual({ label: "Model", value: "not exposed", exposed: false })
+    expect(byLabel.Directive?.exposed).toBe(false)
+    expect(byLabel.Recalled?.exposed).toBe(false)
+
+    const [noDuration] = exploreRunRows([trace({ duration_ms: null })], agents)
+    expect(explorePreviewFacts(noDuration ?? null).find((fact) => fact.label === "Duration")).toEqual({
+      label: "Duration",
+      value: "—",
+      exposed: false,
+    })
+    expect(explorePreviewFacts(null)).toEqual([])
   })
 })
 

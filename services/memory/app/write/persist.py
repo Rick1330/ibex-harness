@@ -116,18 +116,25 @@ async def insert_memory_session(
         "valid_from": valid_from,
         "valid_until": command.valid_until or ctx.valid_until,
         "expires_at": command.expires_at,
+        "created_by_user": str(command.created_by_user) if command.created_by_user else None,
     }
     row = (
         await session.execute(
             text(  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
                 """
                 INSERT INTO ibex_core.memories (
-                    org_id, agent_id, session_id, content, content_hash, content_tokens,
-                    category, status, confidence, source, pii_detected, pii_redacted,
-                    metadata, valid_from, valid_until, expires_at
+                    org_id, agent_id, session_id, created_by_user, content, content_hash,
+                    content_tokens, category, status, confidence, source, pii_detected,
+                    pii_redacted, metadata, valid_from, valid_until, expires_at
                 ) VALUES (
-                    :org_id, :agent_id, :session_id, :content, :content_hash, :content_tokens,
-                    :category, :status, :confidence, :source, :pii_detected, :pii_redacted,
+                    :org_id, :agent_id, :session_id,
+                    (
+                        SELECT id FROM ibex_core.users
+                        WHERE id = CAST(:created_by_user AS uuid)
+                          AND org_id = CAST(:org_id AS uuid)
+                    ),
+                    :content, :content_hash, :content_tokens, :category, :status,
+                    :confidence, :source, :pii_detected, :pii_redacted,
                     CAST(:metadata AS jsonb), :valid_from, :valid_until, :expires_at
                 )
                 RETURNING

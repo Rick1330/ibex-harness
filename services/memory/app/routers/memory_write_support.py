@@ -21,6 +21,7 @@ from fastapi import HTTPException
 from ibex_idempotency import FinalizeSpec, LedgerError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.client import ValidateResult
 from app.exceptions import (
     DuplicateMemoryError,
     EmbeddingServiceError,
@@ -184,9 +185,27 @@ def _unexpected_write_error(
     return http_internal_error_for_write()
 
 
+def created_by_user_from_token(token: ValidateResult) -> UUID | None:
+    """Return the token's user id when it is a valid UUID, else ``None``.
+
+    ``user_id`` is an optional string claim. A legacy or non-UUID claim must
+    never fail a write that is otherwise valid, and the raw value is never
+    logged.
+    """
+    raw = (token.user_id or "").strip()
+    if not raw:
+        return None
+    try:
+        return UUID(raw)
+    except (ValueError, AttributeError):
+        return None
+
+
 def memory_command_from_request(
     request: CreateMemoryRequest,
     org_id: UUID,
+    *,
+    created_by_user: UUID | None = None,
 ) -> CreateMemoryCommand:
     label_inputs: tuple[MemoryLabelInput, ...] | None = None
     if request.labels is not None:
@@ -215,6 +234,7 @@ def memory_command_from_request(
         expires_at=request.expires_at,
         expected_session_revision=request.expected_session_revision,
         labels=resolved,
+        created_by_user=created_by_user,
     )
 
 

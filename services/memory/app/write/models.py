@@ -34,6 +34,7 @@ class CreateMemoryCommand:
     expires_at: datetime | None = None
     expected_session_revision: int | None = None
     labels: tuple[MemoryLabelInput, ...] = ()
+    created_by_user: UUID | None = None
 
     def __post_init__(self) -> None:
         if not self.labels:

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from authclient.codec import MAX_KEY_ID_BYTES
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -178,7 +179,7 @@ class PolicySnapshotClaims:
 class PolicySnapshotVerifierConfig:
     keys: PolicyKeySet
     min_epoch: int = 0
-    revoked_key_ids: Sequence[str] = ()
+    revoked_key_ids: Sequence[str] | str | None = ()
     clock: Callable[[], datetime] | None = None
 
 
@@ -257,20 +258,48 @@ def _checked_keys(keys: PolicyKeySet) -> PolicyKeySet:
     return keys
 
 
-def _checked_min_epoch(min_epoch: int) -> int:
+def _checked_min_epoch(min_epoch: object) -> int:
+    if isinstance(min_epoch, bool) or not isinstance(min_epoch, int):
+        raise TypeError("policy snapshot min_epoch must be an integer")
     if min_epoch < 0:
         raise ValueError("policy snapshot min_epoch must be >= 0")
+    if min_epoch > MAX_SAFE_INTEGER:
+        raise ValueError("policy snapshot min_epoch is out of range")
     return min_epoch
 
 
-def _normalize_revoked(raw_ids: Sequence[str]) -> frozenset[str]:
-    revoked: set[str] = set()
-    for raw_id in raw_ids:
-        key_id = raw_id.strip()
-        if not key_id:
-            raise ValueError("revoked policy key id must not be empty")
-        revoked.add(key_id)
-    return frozenset(revoked)
+def _normalize_revoked(raw_ids: object) -> frozenset[str]:
+    if raw_ids is None:
+        return frozenset()
+    if isinstance(raw_ids, str):
+        entries: Sequence[object] = (raw_ids,)
+    elif isinstance(raw_ids, Sequence) and not isinstance(raw_ids, (bytes, bytearray)):
+        entries = raw_ids
+    else:
+        raise TypeError("revoked policy key ids must be a sequence of key ids")
+    return frozenset(_checked_revoked_key_id(raw_id) for raw_id in entries)
+
+
+def _checked_revoked_key_id(raw_id: object) -> str:
+    if not isinstance(raw_id, str):
+        raise TypeError("revoked policy key id must be text")
+    return _normalize_revoked_key_id(raw_id.strip())
+
+
+def _normalize_revoked_key_id(key_id: str) -> str:
+    if not key_id:
+        raise ValueError("revoked policy key id must not be empty")
+    _require_encodable_revoked_key_id(key_id)
+    return key_id
+
+
+def _require_encodable_revoked_key_id(key_id: str) -> None:
+    try:
+        encoded = key_id.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("revoked policy key id is not valid text") from exc
+    if len(encoded) > MAX_KEY_ID_BYTES:
+        raise ValueError("revoked policy key id exceeds decoder limit")
 
 
 def _utc_now() -> datetime:
@@ -280,9 +309,20 @@ def _utc_now() -> datetime:
 def _valid_envelope_header(envelope: PolicySnapshotEnvelope) -> bool:
     if envelope.algorithm != ALGORITHM_RS256:
         return False
+    if not _valid_key_id(envelope.key_id):
+        return False
     if not _valid_length(envelope.payload, MAX_PAYLOAD_BYTES):
         return False
     return _valid_length(envelope.signature, MAX_SIGNATURE_BYTES)
+
+
+def _valid_key_id(key_id: object) -> bool:
+    if not isinstance(key_id, str) or key_id == "":
+        return False
+    try:
+        return len(key_id.encode("utf-8")) <= MAX_KEY_ID_BYTES
+    except UnicodeEncodeError:
+        return False
 
 
 def _valid_length(value: bytes, limit: int) -> bool:
@@ -493,7 +533,7 @@ def _verify_signature(key: rsa.RSAPublicKey, payload: bytes, signature: bytes) -
 def build_policy_snapshot_verifier(
     keys_json: str,
     *,
-    revoked_key_ids: Sequence[str] = (),
+    revoked_key_ids: Sequence[str] | str | None = (),
     min_epoch: int = 0,
     clock: Callable[[], datetime] | None = None,
 ) -> PolicySnapshotVerifier:
@@ -504,7 +544,7 @@ def build_policy_snapshot_verifier(
             PolicySnapshotVerifierConfig(
                 keys=keys,
                 min_epoch=min_epoch,
-                revoked_key_ids=tuple(revoked_key_ids),
+                revoked_key_ids=revoked_key_ids,
                 clock=clock,
             )
         )

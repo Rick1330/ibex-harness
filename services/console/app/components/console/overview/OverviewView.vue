@@ -9,6 +9,7 @@ import GovernShortcutsDialog from "@/components/console/govern/primitives/Govern
 import OverviewAttentionPanel from "./OverviewAttentionPanel.vue"
 import OverviewCapturePanel from "./OverviewCapturePanel.vue"
 import OverviewChangePanel from "./OverviewChangePanel.vue"
+import OverviewChartData from "./OverviewChartData.vue"
 import OverviewLatencyPanel from "./OverviewLatencyPanel.vue"
 import OverviewRunsErrorsPanel from "./OverviewRunsErrorsPanel.vue"
 import OverviewRunsPanel from "./OverviewRunsPanel.vue"
@@ -372,18 +373,30 @@ const shortcutGroups = [
       </IxKpiRow>
     </div>
 
-    <section class="grid min-w-0 gap-4 xl:grid-cols-2 2xl:grid-cols-[1.85fr_1.3fr_1fr]">
+    <section class="grid min-w-0 gap-4 xl:grid-cols-[1.45fr_1fr]">
       <OverviewRunsErrorsPanel :series="series.series" :pending="series.pending" :reason="series.reason" />
       <OverviewLatencyPanel :series="latencySeries.series" :pending="latencySeries.pending" :reason="latencySeries.reason" />
+    </section>
+
+    <OverviewChartData
+      :run-series="series.series"
+      :run-pending="series.pending"
+      :run-reason="series.reason"
+      :latency-series="latencySeries.series"
+      :latency-pending="latencySeries.pending"
+      :latency-reason="latencySeries.reason"
+    />
+
+    <section class="grid min-w-0 gap-4 xl:grid-cols-2">
+      <OverviewAttentionPanel
+        :rows="issues"
+        :loading="overviewLoading || healthLoading || tracesLoading"
+      />
       <OverviewChangePanel />
     </section>
 
     <section class="grid min-w-0 gap-4 xl:grid-cols-2 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
       <div class="flex min-w-0 flex-col gap-4">
-        <OverviewAttentionPanel
-          :rows="issues"
-          :loading="overviewLoading || healthLoading || tracesLoading"
-        />
         <OverviewCapturePanel :bands="captureBands" :total="runCount" />
         <OverviewSourcesPanel
           :sources="sources"

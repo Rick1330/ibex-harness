@@ -665,7 +665,7 @@ function fixtureBodies(org) {
     trace_id: org.traceId,
     run_id: org.runId,
     request_id: `request-${org.key}-1`,
-    agent_id: null,
+    agent_id: org.agentId,
     session_id: null,
     checkpoint_id: null,
     status: "ok",
@@ -882,7 +882,205 @@ function fixtureBodies(org) {
   }
 }
 
-function resolveFixtureBody(pathname, org) {
+const TIMESERIES_BUCKET_WIDTHS_MS = {
+  "15m": 15 * 60 * 1000,
+  "1h": 60 * 60 * 1000,
+  "6h": 6 * 60 * 60 * 1000,
+  "1d": 24 * 60 * 60 * 1000,
+}
+const TIMESERIES_BUCKET_ORDER = ["15m", "1h", "6h", "1d"]
+const DAY_MS = 24 * 60 * 60 * 1000
+const TIMESERIES_DEFAULT_RANGE_MS = DAY_MS
+const TIMESERIES_MAX_RANGE_MS = 90 * DAY_MS
+const TIMESERIES_RETENTION_MS = 90 * DAY_MS
+const TIMESERIES_MAX_POINTS = 750
+
+function timeseriesDefaultBucket(spanMs) {
+  if (spanMs <= DAY_MS) return "15m"
+  if (spanMs <= 7 * DAY_MS) return "1h"
+  if (spanMs <= 30 * DAY_MS) return "6h"
+  return "1d"
+}
+
+/** Matches `_retention_floor`: UTC midnight - 90d + 1d, measured from observation. */
+function timeseriesRetentionFloorMs(observedMs) {
+  const dayStart = Math.floor(observedMs / DAY_MS) * DAY_MS
+  return dayStart - TIMESERIES_RETENTION_MS + DAY_MS
+}
+
+function timeseriesFloorMs(ms, widthMs) {
+  return Math.floor(ms / widthMs) * widthMs
+}
+
+function timeseriesGridCount(coversFloorMs, gridEndMs, widthMs) {
+  return Math.ceil((gridEndMs - timeseriesFloorMs(coversFloorMs, widthMs)) / widthMs)
+}
+
+function timeseriesWidenBucket(requested, coversFloorMs, gridEndMs) {
+  for (let index = TIMESERIES_BUCKET_ORDER.indexOf(requested); index < TIMESERIES_BUCKET_ORDER.length; index += 1) {
+    const bucket = TIMESERIES_BUCKET_ORDER[index]
+    const widthMs = TIMESERIES_BUCKET_WIDTHS_MS[bucket]
+    if (timeseriesGridCount(coversFloorMs, gridEndMs, widthMs) <= TIMESERIES_MAX_POINTS) {
+      if (bucket === requested) return { bucket, sampled: false, sampleReason: null }
+      return { bucket, sampled: true, sampleReason: `bucket widened ${requested} to ${bucket}` }
+    }
+  }
+  const widest = TIMESERIES_BUCKET_ORDER[TIMESERIES_BUCKET_ORDER.length - 1]
+  return { bucket: widest, sampled: true, sampleReason: `bucket widened ${requested} to ${widest}` }
+}
+
+/**
+ * The test-only `operator.timeseries.read.v1` fixture for live chart coverage.
+ *
+ * Mirrors the producer policy in `services/api/app/services/operator_timeseries.py`:
+ * observed time is captured independently of the requested window; the default
+ * 24 h window selects 15m buckets; spans over 90 days are rejected; a grid over
+ * 750 points widens the bucket instead of truncating; retention is measured from
+ * the observation time (a pre-retention window has no points and pushes
+ * `covers_from` forward); and every bucket start is grid-aligned with clipped
+ * edges marked `complete: false`.
+ */
+function timeseriesFixture(metric, searchParams) {
+  if (metric !== "runs" && metric !== "latency" && metric !== "sessions") {
+    return {
+      status: 400,
+      payload: errorEnvelope("INVALID_QUERY", "metric must be runs, latency or sessions"),
+    }
+  }
+  const observedMs = Date.now()
+  const toRaw = searchParams.get("to")
+  const fromRaw = searchParams.get("from")
+  const toMs = toRaw ? Date.parse(toRaw) : observedMs
+  const fromMs = fromRaw ? Date.parse(fromRaw) : toMs - TIMESERIES_DEFAULT_RANGE_MS
+  if (!Number.isFinite(toMs) || !Number.isFinite(fromMs) || fromMs >= toMs) {
+    return {
+      status: 400,
+      payload: errorEnvelope("INVALID_QUERY", "from must be before to"),
+    }
+  }
+  if (toMs - fromMs > TIMESERIES_MAX_RANGE_MS) {
+    return {
+      status: 400,
+      payload: errorEnvelope("INVALID_QUERY", "Timeseries time range exceeds maximum of 90 days"),
+    }
+  }
+  const spanMs = toMs - fromMs
+  const requested = searchParams.get("bucket") ?? timeseriesDefaultBucket(spanMs)
+  if (!Object.hasOwn(TIMESERIES_BUCKET_WIDTHS_MS, requested)) {
+    return {
+      status: 400,
+      payload: errorEnvelope("INVALID_QUERY", "bucket must be 15m, 1h, 6h or 1d"),
+    }
+  }
+  const gridEndMs = Math.min(toMs, observedMs)
+  const coversFloorMs = Math.max(fromMs, timeseriesRetentionFloorMs(observedMs))
+  const widened = timeseriesWidenBucket(requested, coversFloorMs, gridEndMs)
+  const bucket = widened.bucket
+  const widthMs = TIMESERIES_BUCKET_WIDTHS_MS[bucket]
+  const coversFromMs = coversFloorMs >= observedMs ? coversFloorMs : timeseriesFloorMs(coversFloorMs, widthMs)
+  const starts = []
+  for (let start = coversFromMs; start < gridEndMs; start += widthMs) starts.push(start)
+  const completeAt = (start) =>
+    start >= coversFloorMs && start + widthMs <= observedMs && start + widthMs <= gridEndMs
+  const coversFrom = new Date(coversFromMs).toISOString()
+  const base = {
+    schema_version: "operator.timeseries.read.v1",
+    metric,
+    bucket,
+    sampled: widened.sampled,
+    sample_reason: widened.sampleReason,
+    from: new Date(fromMs).toISOString(),
+    to: new Date(toMs).toISOString(),
+    observed_at: new Date(observedMs).toISOString(),
+  }
+  const runPoints = starts.map((start, index) => {
+    const total = 8 + ((index * 5) % 17)
+    const errored = index % 4 === 0 ? Math.min(total, 1 + (index % 3)) : 0
+    return { at: new Date(start).toISOString(), total, errored, complete: completeAt(start) }
+  })
+  if (metric === "runs") {
+    return {
+      status: 200,
+      payload: {
+        ...base,
+        series: [
+          {
+            key: "runs",
+            label: "Runs",
+            unit: "runs",
+            bucket,
+            covers_from: coversFrom,
+            points: runPoints.map(({ at, total, complete }) => ({ at, value: total, n: total, complete })),
+          },
+          {
+            key: "errors",
+            label: "Errors",
+            unit: "count",
+            bucket,
+            covers_from: coversFrom,
+            points: runPoints.map(({ at, errored, complete }) => ({ at, value: errored, n: errored, complete })),
+          },
+        ],
+      },
+    }
+  }
+  if (metric === "sessions") {
+    return {
+      status: 200,
+      payload: {
+        ...base,
+        series: [
+          {
+            key: "sessions",
+            label: "Sessions",
+            unit: "count",
+            bucket,
+            covers_from: coversFrom,
+            points: starts.map((start, index) => {
+              const value = 2 + ((index * 3) % 5)
+              return { at: new Date(start).toISOString(), value, n: value, complete: completeAt(start) }
+            }),
+          },
+        ],
+      },
+    }
+  }
+  return {
+    status: 200,
+    payload: {
+      ...base,
+      series: [
+        {
+          key: "latency_p50",
+          label: "Latency p50",
+          unit: "ms",
+          bucket,
+          covers_from: coversFrom,
+          points: starts.map((start, index) => ({
+            at: new Date(start).toISOString(),
+            value: 240 + ((index * 37) % 260),
+            n: 12 + (index % 8),
+            complete: completeAt(start),
+          })),
+        },
+        {
+          key: "latency_p95",
+          label: "Latency p95",
+          unit: "ms",
+          bucket,
+          covers_from: coversFrom,
+          points: starts.map((start, index) => ({
+            at: new Date(start).toISOString(),
+            value: 900 + ((index * 113) % 1200),
+            n: 12 + (index % 8),
+            complete: completeAt(start),
+          })),
+        },
+      ],
+    },
+  }
+}
+function resolveFixtureBody(pathname, org, searchParams) {
   const bodies = fixtureBodies(org)
   if (pathname === "/v1/operator/sessions") return { status: 200, payload: bodies.sessions }
   if (pathname === `/v1/operator/sessions/${org.sessionId}`) {
@@ -908,6 +1106,10 @@ function resolveFixtureBody(pathname, org) {
   if (pathname === "/v1/operator/context") return { status: 200, payload: bodies.context }
   if (pathname === "/v1/operator/overview") return { status: 200, payload: bodies.overview }
   if (pathname === "/v1/operator/platform/health") return { status: 200, payload: bodies.health }
+  if (pathname === "/v1/operator/timeseries") {
+    const metric = searchParams?.get("metric") ?? ""
+    return timeseriesFixture(metric, searchParams ?? new URLSearchParams())
+  }
   if (pathname === "/v1/operator/traces") return { status: 200, payload: bodies.traces }
   if (pathname === `/v1/operator/traces/runs/${org.runId}`) {
     return { status: 200, payload: bodies.traceDetail }
@@ -919,8 +1121,8 @@ function resolveFixtureBody(pathname, org) {
   return { status: 404, payload: errorEnvelope("NOT_FOUND", "Not found") }
 }
 
-function handleAuthenticatedJson(pathname, org, response, entry) {
-  const resolved = resolveFixtureBody(pathname, org)
+function handleAuthenticatedJson(url, org, response, entry) {
+  const resolved = resolveFixtureBody(url.pathname, org, url.searchParams)
   writeJson(response, resolved.status, resolved.payload, {}, entry)
 }
 
@@ -974,7 +1176,7 @@ async function handleApiRequest(request, response) {
     )
     return
   }
-  handleAuthenticatedJson(url.pathname, org, response, entry)
+  handleAuthenticatedJson(url, org, response, entry)
 }
 
 const previousCwd = process.cwd()
