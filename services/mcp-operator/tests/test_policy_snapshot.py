@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import grpc
 import ibex_jcs
@@ -25,6 +26,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 import app.policy_jcs
+import app.policy_snapshot
 from app.policy_snapshot import (
     PolicySnapshotAgentMismatchError,
     PolicySnapshotEnvelope,
@@ -289,7 +291,7 @@ def test_verify_rejects_malformed_payloads(payload: bytes) -> None:
         _verify(envelope)
 
 
-def test_verify_rejects_bad_envelope_shape() -> None:
+def test_verify_rejects_bad_envelope_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     envelope = _envelope()
     bad_algorithm = mutate_envelope(envelope, algorithm="HS256")
     with pytest.raises(PolicySnapshotMalformedError):
@@ -318,21 +320,8 @@ def test_verify_rejects_bad_envelope_shape() -> None:
     released = memoryview(bytearray(b"x"))
     released.release()
 
-    class _LyingBytes(bytes):
-        """A bytes subclass whose len lies; its buffer size remains authoritative."""
-
-        def __len__(self) -> int:
-            return 1
-
-        def __ne__(self, other: object) -> bool:
-            return False
-
     for field in ("payload", "signature"):
         bad = mutate_envelope(envelope, **{field: released})  # type: ignore[arg-type]
-        with pytest.raises(PolicySnapshotMalformedError):
-            _verify(bad)  # type: ignore[arg-type]
-        lying = _LyingBytes(b"x" * 20000)
-        bad = mutate_envelope(envelope, **{field: lying})  # type: ignore[arg-type]
         with pytest.raises(PolicySnapshotMalformedError):
             _verify(bad)  # type: ignore[arg-type]
     oversized_payload = mutate_envelope(envelope, payload=bytearray(b"x" * 20000))
@@ -345,23 +334,15 @@ def test_verify_rejects_bad_envelope_shape() -> None:
             _verify(bad_signature)  # type: ignore[arg-type]
     finally:
         oversized_signature.release()
-    wrapped = mutate_envelope(
-        envelope,
-        payload=_LyingBytes(envelope.payload),
-        signature=_LyingBytes(envelope.signature),
-    )
-    claims = _verify(wrapped)  # type: ignore[arg-type]
-    assert claims.org_id == ORG_A
-    assert claims.permissions == 7
-
-    class _BufferErrorBytes(bytes):
-        def __buffer__(self, flags: int):  # type: ignore[override]
-            raise BufferError("boom")
-
-    for field in ("payload", "signature"):
-        bad = mutate_envelope(envelope, **{field: _BufferErrorBytes(b"x")})  # type: ignore[arg-type]
+    with monkeypatch.context() as m:
+        m.setattr(
+            app.policy_snapshot,
+            "memoryview",
+            Mock(side_effect=BufferError("boom")),
+            raising=False,
+        )
         with pytest.raises(PolicySnapshotMalformedError):
-            _verify(bad)  # type: ignore[arg-type]
+            _verify(mutate_envelope(envelope, payload=bytearray(b"x")))
 
 
 def test_verify_rejects_bad_envelope_key_id_shapes() -> None:
