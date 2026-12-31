@@ -260,7 +260,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
           type="button"
           disabled
           aria-disabled="true"
-          title="Read-only"
+          title="No write contract for this surface"
           class="inline-flex h-8 cursor-not-allowed items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-xs text-fg-3 opacity-60"
         >
           <Flag :size="13" :stroke-width="1.75" aria-hidden="true" />
@@ -422,7 +422,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
           <div class="mt-3">
             <IxNotExposed
               label="Change roles"
-              reason="console is read-only; manage in the control plane"
+              reason="no write contract for this surface; manage in the control plane"
               source="operator.access"
             />
           </div>

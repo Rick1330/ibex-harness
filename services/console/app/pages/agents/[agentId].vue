@@ -40,6 +40,7 @@ useHead(() => ({
     :return-to="read.returnTo"
     :tab="read.tab"
     :loading="read.loading"
+    @updated="(updated) => read.applyAgent(updated)"
   >
     <NuxtPage v-if="read.agent" />
   </AgentDetailShell>

@@ -27,7 +27,7 @@ export const LOGIN_COPY = {
 export const LOGIN_HELP =
   "The token is exchanged once for an HttpOnly session cookie. It is never stored in this browser."
 
-export const LOGIN_FOOTER_LEFT = "IBEX HARNESS · LOCAL · READ-ONLY CONSOLE"
+export const LOGIN_FOOTER_LEFT = "IBEX HARNESS · LOCAL · PROVISIONAL CONSOLE"
 export const LOGIN_FOOTER_RIGHT = "sessions use HttpOnly cookies · no token reaches browser storage"
 
 /* -------------------------------------------------------------------------- */
@@ -427,7 +427,7 @@ export function authVerdictView(input: {
 
 export function roleChipLabel(role: string | null | undefined): string {
   const value = role?.trim() || "session"
-  return `${value} · read-only`
+  return `${value} · agent lifecycle only`
 }
 
 export const SESSION_ENDED_COPY = {

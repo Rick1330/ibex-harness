@@ -19,6 +19,7 @@ const props = withDefaults(
     observed?: string | null
     request?: string | null
     notes?: AboutNote[]
+    access?: string
     crossLink?: { text: string; href: string; label: string } | null
   }>(),
   {
@@ -27,6 +28,7 @@ const props = withDefaults(
     observed: undefined,
     request: undefined,
     notes: () => [],
+    access: undefined,
     crossLink: null,
   },
 )
@@ -68,6 +70,7 @@ defineExpose({ openAbout })
           :observed="observed"
           :request="request"
           :notes="notes"
+          :access="access"
         />
         <slot name="actions" />
       </div>

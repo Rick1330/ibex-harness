@@ -72,10 +72,34 @@ export type StandInRequest = {
   /** Origin the caller sent, exactly as the API's origin rule read it. */
   origin: string | null
   referer: string | null
+  /** Presence only; the header values themselves are never recorded. */
+  hasCsrfHeader?: boolean
+  hasStepUp?: boolean
+  hasIdempotencyKey?: boolean
+  hasAuthorization?: boolean
   /** Stand-in org key the access cookie resolved to, or null when it refused. */
   org: string | null
   /** Status the stand-in answered with. */
   status: number | null
+}
+
+/** Fixture TOTP code the stand-in step-up route accepts (see live-stack.mjs). */
+export const FIXTURE_TOTP_CODE = "123456"
+
+export type StandInAuditEvent = {
+  org: string
+  org_id: string
+  agent_id: string
+  action: string
+  status_after: string
+  idempotency_keyed: boolean
+  recorded_at: string
+}
+
+export async function standInAudit(api: APIRequestContext): Promise<StandInAuditEvent[]> {
+  const response = await api.get(`${apiOrigin}/__test/audit`)
+  expect(response.ok()).toBe(true)
+  return (await response.json()) as StandInAuditEvent[]
 }
 
 export async function resetStandIn(api: APIRequestContext): Promise<void> {

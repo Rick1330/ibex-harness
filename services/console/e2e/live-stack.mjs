@@ -88,6 +88,24 @@ const liveAccess = new Map()
 const liveRefresh = new Map()
 /** family id -> { revoked } */
 const families = new Map()
+/**
+ * Fixture TOTP code accepted by the stand-in step-up route. A wrong code is a
+ * 403 PERMISSION_ELEVATION_DENIED; the valid code is never echoed or recorded.
+ */
+const FIXTURE_TOTP_CODE = "123456"
+const STEP_UP_ACTIONS = new Set([
+  "operator.agent.activate",
+  "operator.agent.pause",
+  "operator.agent.archive",
+])
+/** agent id -> current status, mutated by the lifecycle stand-in routes. */
+const agentStatuses = new Map()
+/** step-up token -> { orgKey, action, session, used } */
+const stepUpTokens = new Map()
+/** org key + idempotency key -> { response, status } */
+const idempotencyReplays = new Map()
+/** Synthetic audit events for applied lifecycle mutations. */
+const auditEvents = []
 let eventStreams = 0
 let closing = false
 let consoleProcess
@@ -382,6 +400,141 @@ function handleSessionRoute(url, request, response, body, entry) {
   return false
 }
 
+const LIFECYCLE_NEXT = {
+  pause: { active: "paused" },
+  activate: { paused: "active", archived: "active", suspended: "active" },
+  archive: { active: "archived", paused: "archived", suspended: "archived" },
+}
+
+function setEntryStatus(entry, status) {
+  if (entry) entry.status = status
+}
+
+function handleStepUp(request, response, body, entry) {
+  if (!originAccepted(request)) {
+    setEntryStatus(entry, 403)
+    return rejectSession(response, entry, 403, "ORIGIN_REJECTED", "Origin rejected")
+  }
+  const cookies = parseCookies(request.headers.cookie)
+  if (!csrfAccepted(request, cookies)) {
+    setEntryStatus(entry, 403)
+    return rejectSession(response, entry, 403, "CSRF_FAILED", "CSRF token rejected")
+  }
+  const org = sessionOrg(request.headers.cookie)
+  if (!org) {
+    setEntryStatus(entry, 401)
+    writeUnauthorized(response, entry)
+    return true
+  }
+  if (entry) entry.org = org.key
+  const action = typeof body?.action === "string" ? body.action : ""
+  if (!STEP_UP_ACTIONS.has(action)) {
+    return rejectSession(response, entry, 400, "INVALID_REQUEST", "unsupported step-up action")
+  }
+  const code = typeof body?.code === "string" ? body.code : ""
+  if (code !== FIXTURE_TOTP_CODE) {
+    // The upstream refusal is the same for any wrong code; never echo it.
+    return rejectSession(
+      response,
+      entry,
+      403,
+      "PERMISSION_ELEVATION_DENIED",
+      "invalid step-up code",
+    )
+  }
+  const access = cookies[SESSION_COOKIE]
+  const token = newToken("stepup")
+  stepUpTokens.set(token, {
+    orgKey: org.key,
+    action,
+    session: access,
+    used: false,
+  })
+  writeJson(
+    response,
+    200,
+    { token, expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString() },
+    {},
+    entry,
+  )
+  return true
+}
+
+function consumeStepUp(request, org, action) {
+  const token = request.headers["x-ibex-step-up"]
+  if (!token) return false
+  const proof = stepUpTokens.get(token)
+  if (!proof) return false
+  if (proof.used) return false
+  if (proof.orgKey !== org.key) return false
+  if (proof.action !== action) return false
+  if (proof.session !== parseCookies(request.headers.cookie)[SESSION_COOKIE]) return false
+  proof.used = true
+  return true
+}
+
+function handleAgentMutation(request, response, agentId, action, entry) {
+  if (!originAccepted(request)) {
+    return rejectSession(response, entry, 403, "ORIGIN_REJECTED", "Origin rejected")
+  }
+  const cookies = parseCookies(request.headers.cookie)
+  if (!csrfAccepted(request, cookies)) {
+    return rejectSession(response, entry, 403, "CSRF_FAILED", "CSRF token rejected")
+  }
+  const org = sessionOrg(request.headers.cookie)
+  if (!org) {
+    writeUnauthorized(response, entry)
+    return true
+  }
+  if (entry) entry.org = org.key
+  const stepUpAction = `operator.agent.${action}`
+  if (!consumeStepUp(request, org, stepUpAction)) {
+    return rejectSession(
+      response,
+      entry,
+      403,
+      "INSUFFICIENT_PERMISSIONS",
+      "Step-up authentication required",
+    )
+  }
+  // Tenant lookup: a foreign agent id is the same 404 as a missing one.
+  if (agentId !== org.agentId) {
+    return rejectSession(response, entry, 404, "NOT_FOUND", "Agent not found")
+  }
+  const idempotencyKey = request.headers["idempotency-key"]
+  const replayKey = idempotencyKey ? `${org.key}:${idempotencyKey}` : null
+  if (replayKey && idempotencyReplays.has(replayKey)) {
+    const replay = idempotencyReplays.get(replayKey)
+    writeJson(response, replay.status, replay.response, { "x-idempotency-replayed": "true" }, entry)
+    return true
+  }
+  const current = agentStatuses.get(agentId) ?? "active"
+  const next = LIFECYCLE_NEXT[action]?.[current]
+  if (!next) {
+    return rejectSession(
+      response,
+      entry,
+      400,
+      "VALIDATION_ERROR",
+      `Cannot ${action} agent in status '${current}'`,
+    )
+  }
+  agentStatuses.set(agentId, next)
+  const updated = fixtureBodies(org).agent
+  auditEvents.push({
+    org: org.key,
+    org_id: org.id,
+    agent_id: agentId,
+    action,
+    status_after: next,
+    idempotency_keyed: Boolean(idempotencyKey),
+    recorded_at: new Date().toISOString(),
+  })
+  if (replayKey) idempotencyReplays.set(replayKey, { status: 200, response: updated })
+  writeJson(response, 200, updated, {}, entry)
+  return true
+}
+
 async function handleTestRoute(url, request, response) {
   if (url.pathname === "/__test/login") {
     response.writeHead(200, {
@@ -403,9 +556,19 @@ async function handleTestRoute(url, request, response) {
     writeJson(response, 200, requests)
     return true
   }
+  if (url.pathname === "/__test/audit") {
+    writeJson(response, 200, auditEvents)
+    return true
+  }
   if (url.pathname === "/__test/reset" && request.method === "POST") {
     requests.length = 0
     faults.clear()
+    agentStatuses.clear()
+    stepUpTokens.clear()
+    idempotencyReplays.clear()
+    auditEvents.length = 0
+    // The first stream after each reset drops once so the client reconnects with Last-Event-ID.
+    eventStreams = 0
     response.writeHead(204, { "cache-control": "no-store" })
     response.end()
     return true
@@ -456,6 +619,11 @@ function recordRequest(request, pathname) {
     // Recorded so a journey can assert which origin the BFF supplied upstream.
     origin: request.headers.origin ?? null,
     referer: request.headers.referer ?? null,
+    // Presence only: never record the proof, code, token, or PAT secret itself.
+    hasCsrfHeader: Boolean(request.headers["x-csrf-token"]),
+    hasStepUp: Boolean(request.headers["x-ibex-step-up"]),
+    hasIdempotencyKey: Boolean(request.headers["idempotency-key"]),
+    hasAuthorization: Boolean(request.headers.authorization),
     org: null,
     status: null,
   }
@@ -558,7 +726,7 @@ function fixtureBodies(org) {
     slug: org.agentSlug,
     name: org.agentName,
     description: org.agentDescription,
-    status: "active",
+    status: agentStatuses.get(org.agentId) ?? "active",
     default_provider: "openai",
     default_model: "gpt-4.1",
     tags: ["prod", "support"],
@@ -767,6 +935,21 @@ async function handleApiRequest(request, response) {
       ? parseJson(await readBody(request))
       : null
     handleSessionRoute(url, request, response, body, entry)
+    return
+  }
+
+  if (url.pathname === "/v1/auth/step-up/session" && request.method === "POST") {
+    const body = parseJson(await readBody(request))
+    handleStepUp(request, response, body, entry)
+    return
+  }
+
+  const mutationMatch =
+    request.method === "POST"
+      ? /^\/v1\/operator\/agents\/([^/]+)\/(activate|pause|archive)$/.exec(url.pathname)
+      : null
+  if (mutationMatch) {
+    handleAgentMutation(request, response, mutationMatch[1], mutationMatch[2], entry)
     return
   }
 

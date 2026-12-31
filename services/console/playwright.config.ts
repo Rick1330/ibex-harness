@@ -14,6 +14,7 @@ export default defineConfig({
     "live-d1.spec.ts",
     "login-journey.spec.ts",
     "tenant-journey.spec.ts",
+    "live-agent-mutation.spec.ts",
     "real-tenant-journey.spec.ts",
     "real-clean-browser-journey.spec.ts",
     "real-auth-session.spec.ts",

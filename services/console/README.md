@@ -58,9 +58,10 @@ IBEX_OPERATOR_SESSION_COOKIE_NAME=ibex_session \
 pnpm --filter @ibex/console dev
 ```
 
-The API origin must be HTTPS whenever an operator session cookie is present. On operator data routes the BFF forwards
+The API origin must be HTTPS whenever an operator session cookie is present. On operator read routes the BFF forwards
 only the configured access cookie; the refresh and CSRF cookies are forwarded only by the three session routes and by
-the server-side rotation a `401` read triggers, and unrelated cookies are never forwarded.
+the server-side rotation a `401` read triggers, and unrelated cookies are never forwarded. The agent lifecycle mutation
+routes forward only the access and CSRF cookies (never the refresh cookie, `Authorization`/PAT, or unrelated headers).
 
 ## Generated operator contracts
 
@@ -174,13 +175,36 @@ Browser code calls same-origin Nuxt server routes only:
 - `GET /api/operator/events/stream`
 - `GET /api/operator/session/bootstrap`
 - `POST /api/operator/session/login`, `/api/operator/session/logout`, `/api/operator/session/refresh`
+- `POST /api/operator/agents/:agentId/activate`, `/api/operator/agents/:agentId/pause`, `/api/operator/agents/:agentId/archive`
 
-The three session routes are the only cookie actions the browser can initiate — login, logout, and refresh; the fourth,
-`bootstrap`, is a same-origin read of non-secret wiring. A data read is not inert on the cookie jar: a `401` from an
-expired access cookie makes the BFF rotate the session upstream and relay the new `Set-Cookie` headers on that response.
-Every operator **data** route above is a read and none writes an operator record. The BFF strips `org_id` before
-returning D1 context and overview payloads. Responses use runtime Zod validation, `Cache-Control: private, no-store`,
-`Vary: Cookie`, and same-origin SSE restrictions.
+The three session routes plus the three agent lifecycle mutation routes are the cookie actions the browser can
+initiate; `bootstrap` is a same-origin read of non-secret wiring. A data read is not inert on the cookie jar: a `401`
+from an expired access cookie makes the BFF rotate the session upstream and relay the new `Set-Cookie` headers on that
+response.
+
+### Agent lifecycle mutation boundary
+
+Only the agent lifecycle actions write: `activate`, `pause`, and `archive`. Every other Console data route above is
+read-only. Each mutation route targets one fixed upstream path (`/v1/operator/agents/{agentId}/{action}`) with no
+caller-supplied URL, origin, or header:
+
+1. The BFF rejects a missing or cross-origin `Origin`, requires the `X-CSRF-Token` header (never falling back to the
+   CSRF cookie), validates the UUID agent id and the strict `{ "code": "123456" }` JSON body under a 1 KiB cap, and
+   validates an optional `Idempotency-Key` (at most 256 characters) before any upstream call.
+2. It calls `POST /v1/auth/step-up/session` with `{ "action": "operator.agent.<action>", "code": ... }`, forwarding
+   only the access and CSRF cookies, CSRF header, and the browser's `Origin`/`Referer`. A step-up refusal ends the
+   request; the mutation is never called.
+3. It calls the fixed mutation route with the single-use `X-IBEX-Step-Up` proof, the same cookies and CSRF header, and
+   the optional `Idempotency-Key`. A `401` on either hop is returned without retry or server-side refresh, and the code
+   or proof is never logged or returned.
+
+Authorization (owner/admin role in `ibex_core.users` plus `ORG_SETTINGS_WRITE`) is enforced by the API, which also
+writes the same-transaction operator agent audit event. All other data routes remain read-only, `CONSOLE_READ_ONLY` is
+not consulted, and Console status stays provisional: the two-organization real-stack mutation journey remains pending
+(P0-05).
+
+The BFF strips `org_id` before returning D1 context and overview payloads. Responses use runtime Zod validation,
+`Cache-Control: private, no-store`, `Vary: Cookie`, and same-origin SSE restrictions.
 
 ## Configuration boundary
 
@@ -192,18 +216,18 @@ returning D1 context and overview payloads. Responses use runtime Zod validation
 | `IBEX_OPERATOR_CSRF_COOKIE_NAME` | CSRF double-submit cookie name; defaults to `ibex_csrf`. |
 | `NUXT_PUBLIC_IBEX_ENV` | Environment label shown in the console chrome. |
 
-Every operator **data** route is a read: the three session BFF routes (login, logout, refresh) are the only cookie
-actions the browser can initiate, a `401` data read can still rotate the session server-side, and no data route writes
-an operator record. Read-only behavior is therefore structural, not flag-gated (ADR-0091): `CONSOLE_READ_ONLY` is
-reserved and is not consulted by the Nuxt implementation. There is no production preview-data mode; the only fixture
-substitution is compile-time `import.meta.dev`. No bearer token is available to browser configuration, and the client
-holds no organization ID authority.
+Only the three agent lifecycle BFF routes write an operator record; every other operator data route is a read, and the
+three session BFF routes (login, logout, refresh) are the only other cookie actions the browser can initiate. A `401`
+data read can still rotate the session server-side. The write boundary is structural rather than flag-gated (ADR-0091):
+`CONSOLE_READ_ONLY` is reserved and is not consulted by the Nuxt implementation. There is no production preview-data
+mode; the only fixture substitution is compile-time `import.meta.dev`. No bearer token is available to browser
+configuration, and the client holds no organization ID authority.
 
 ## Verification
 
-- `pnpm --filter @ibex/console test` covers contracts including required-field omission and strictness, BFF error-envelope fallback, generated-contract drift (`tests/check-generated-contracts.test.ts`), query parsing, return-target safety, and surface status.
+- `pnpm --filter @ibex/console test` covers contracts including required-field omission and strictness, BFF error-envelope fallback, the agent mutation BFF two-hop path (allowed cookies/headers, step-up-before-mutation, no retry on `401`, strict body/CSRF/origin validation), the transition matrix and client error mapping (`tests/agent-mutation*.test.ts`), generated-contract drift (`tests/check-generated-contracts.test.ts`), query parsing, return-target safety, and surface status.
 - `pnpm --filter @ibex/console check:contracts` verifies committed generated contracts match `services/api/openapi.snapshot.json`; CI runs it in `console-quality`.
 - `pnpm --filter @ibex/console test:e2e` verifies fail-closed production behavior, legacy redirects, preview labelling, mobile navigation, and WCAG 2.2 AA checks.
-- `pnpm --filter @ibex/console test:e2e:live` runs a loopback HTTPS fixture API and the real Nuxt server path. It verifies D1/D2 rendering, access-cookie-only forwarding, SSE resume, hostile-event non-retention, and axe coverage, plus the clean-browser session journey (`e2e/login-journey.spec.ts`): login, live read, server-side rotation, logout, rejected token, refresh replay with family revocation, and the origin rule. The two-tenant journey (`e2e/tenant-journey.spec.ts`) runs there too, against the same loopback stand-in.
+- `pnpm --filter @ibex/console test:e2e:live` runs a loopback HTTPS fixture API and the real Nuxt server path. It verifies D1/D2 rendering, access-cookie-only forwarding, SSE resume, hostile-event non-retention, and axe coverage, plus the clean-browser session journey (`e2e/login-journey.spec.ts`): login, live read, server-side rotation, logout, rejected token, refresh replay with family revocation, and the origin rule. The two-tenant journey (`e2e/tenant-journey.spec.ts`) runs there too, against the same loopback stand-in. The agent lifecycle journey (`e2e/live-agent-mutation.spec.ts`) drives activate/pause/archive with a step-up code through the BFF and asserts status updates, archive confirmation, audit events, forwarded cookies/headers, code non-retention, and a cross-tenant `404` against the stand-in. That loopback stand-in is local BFF contract evidence, not a real two-organization stack mutation journey.
 
 Any expansion beyond the current live slice must add an owning API contract, tenant-negative tests, redaction/hostile-content tests, accessibility checks, performance evidence, and a rollback plan before changing this README's status.

@@ -12,7 +12,7 @@ withDefaults(
   { icon: undefined, variant: "secondary", size: "md" },
 )
 
-const READ_ONLY_TOOLTIP = "Read-only console. Requires a privileged write contract."
+const READ_ONLY_TOOLTIP = "No write contract for this surface. Requires a privileged write contract."
 </script>
 
 <template>

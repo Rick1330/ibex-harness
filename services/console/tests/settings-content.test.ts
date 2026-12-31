@@ -39,7 +39,7 @@ describe("settings proposed read", () => {
       "The delivery path behind these settings. Reachability is not evidence certification.",
     )
     expect(groups.get("read-only")?.constraint).toBe(
-      "The enforced write boundary. No mutation path exists in this console.",
+      "The enforced write boundary. Only agent lifecycle actions (activate, pause, archive) write; this surface and all other Console data routes remain read-only.",
     )
   })
 
