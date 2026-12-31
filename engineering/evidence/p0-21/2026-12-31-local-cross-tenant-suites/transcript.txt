@@ -22,7 +22,7 @@ ok  	github.com/Rick1330/ibex-harness/services/proxy	27.427s
 
 # api: services/api .venv/bin/pytest -q tests/integration/test_operator_route_tenancy.py
 ..........                                                               [100%]
-=============================== warnings summary ===============================
+ =============================== warnings summary ===============================
 .venv/lib/python3.12/site-packages/fastapi/testclient.py:1
   /home/rick/.local/share/opencode/worktree/v1-blitz/gap-011-relay-authority/services/api/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
     from starlette.testclient import TestClient as TestClient  # noqa

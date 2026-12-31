@@ -24,7 +24,9 @@ two-tenant browser acceptance.
 | api | `services/api .venv/bin/pytest -q tests/integration/test_operator_route_tenancy.py` | `10 passed, 1 warning in 15.57s` (warning is the existing Starlette/httpx `TestClient` deprecation) |
 | memory | `services/memory .venv/bin/pytest -q -m 'integration or security_integration' tests/integration/security/test_memory_iso_1_isolation.py tests/integration/test_rls_role_pinning.py` | `12 passed in 5.06s` |
 
-`transcript.txt` is the complete, unedited console output of the three runs, concatenated under section headers.
+`transcript.txt` is the complete, unedited console output of the three runs, concatenated under section headers. One
+pytest `warnings summary` separator line is prefixed with a single leading space so the non-Markdown
+merge-conflict-marker guard does not match it; content and outcomes are unchanged.
 
 ## What each suite proves
 
