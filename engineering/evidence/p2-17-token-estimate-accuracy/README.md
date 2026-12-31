@@ -2,9 +2,10 @@
 
 > **Status: partial evidence for P2-17; P2-17 remains `open/partial`.** This study covers only the
 > `services/context` `o200k_base` and `cl100k_base` heuristics against the repository's existing
-> offline exact Go tokenizer. Claude counts are explicitly outside this slice; the proxy
-> budget-admission heuristic is measured (not resolved) below and its width stays an owner
-> decision. No universal error bound is claimed beyond this finite deterministic corpus.
+> offline exact Go tokenizer. Claude counts are explicitly outside this slice; the proxy and
+> worker budget-admission heuristics are measured and pinned (not resolved) below and their
+> width stays an owner decision. No universal error bound is claimed beyond this finite
+> deterministic corpus.
 
 ## Scope and method
 
@@ -99,3 +100,17 @@ prose and code shapes (up to 5.45x for long prose, 3.05x for code/JSON against `
 (~55% low; 0.697x against `o200k_base`). Changing the heuristic changes durable hard-cap holds,
 so the width and any buffer are an owner decision; the test fails if any family gets less
 conservative than the recorded 0.450 undercount bound.
+
+### Worker budget-admission heuristic
+
+The worker estimator (`services/worker/app/budget_pricing.py`) uses the same content
+estimator, `_heuristic_tokens`: `max(code points, utf-8 bytes // 4)`; `estimate_prompt_tokens`
+adds the fixed per-message framing (`TOKENS_PER_MESSAGE` twice) around the system-prompt and
+user-content content estimates. `services/worker/tests/unit/test_budget_pricing_accuracy.py`
+replays the same committed 14-vector corpus (same provenance and canonical digest) through
+`_heuristic_tokens`, keeping the fixed framing out of the per-content ratio. Measured and
+pinned: worst under is 0.451x against `cl100k_base` on emoji (230/510), worst over is 5.45x on
+long prose (102351/18781); the test fails if the ratio drops below 0.450 or exceeds 5.451. This
+is measured only — no admission behaviour changed; durable hard-cap hold implications and the
+Claude ground-truth measured bound remain owner decisions. The proxy test remains separately
+pinned.

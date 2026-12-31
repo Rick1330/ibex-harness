@@ -132,10 +132,13 @@ def test_oversized_turns_content_rejected(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_no_hard_cap_claim_none_still_extracts() -> None:
+    """ADR-0106 §2: no active hard_cap period emits no usage-export event."""
     ledger = FakeBudgetLedger(claim_result=None)
-    job = make_job(JobParts(budget_ledger=ledger))
+    provider = FakeProvider()
+    job = make_job(JobParts(provider=provider, budget_ledger=ledger))
     result = run_batch_extraction(job)
     assert result.skipped is None
+    assert provider.calls == 1
     assert len(ledger.claim_calls) == 1
     assert ledger.finalize_calls == []
     assert ledger.released == []
