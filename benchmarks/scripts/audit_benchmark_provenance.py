@@ -145,40 +145,72 @@ class GitProbe:
                 "repository is shallow; fetch full history before running the audit"
             )
 
+    def _object_exists(self, spec: str) -> bool:
+        """True if ``spec`` names an object; False only on git's missing-object exit 1.
+
+        Exit 128 (or any other failure) is an operational/corruption error, never absence.
+        """
+        result = self._run(["cat-file", "-e", spec], text=True)
+        if result.returncode == 0:
+            return True
+        if result.returncode == 1:
+            return False
+        raise AuditError(
+            f"git cat-file -e failed for {spec} (exit {result.returncode}): "
+            f"{result.stderr.strip() or 'no detail'}"
+        )
+
+    def _commit_presence(self, sha: str) -> tuple[bool, str | None]:
+        if not self._object_exists(sha):
+            return False, None
+        kind = self._run(["cat-file", "-t", sha], text=True)
+        if kind.returncode != 0:
+            raise AuditError(
+                f"git cat-file -t failed for {sha} (exit {kind.returncode}): "
+                f"{kind.stderr.strip() or 'no detail'}"
+            )
+        if kind.stdout.strip() != "commit":
+            return False, None
+        stamp = self._run(["show", "-s", "--format=%ct", sha], text=True)
+        if stamp.returncode != 0 or not stamp.stdout.strip().isdigit():
+            raise AuditError(
+                f"git show failed for commit {sha} (exit {stamp.returncode}): "
+                f"{stamp.stderr.strip() or 'no timestamp'}"
+            )
+        iso = datetime.fromtimestamp(int(stamp.stdout.strip()), tz=UTC).isoformat()
+        return True, iso
+
     def commit_info(self, sha: str) -> tuple[bool, str | None]:
         """Return ``(present, iso_utc_timestamp)`` for ``sha`` as a commit."""
         if not isinstance(sha, str) or not checker.SHA_RE.fullmatch(sha):
             return False, None
         if sha in self._commit_cache:
             return self._commit_cache[sha]
-        # One git call proves commit existence (^{commit} peels only commit objects) and reads
-        # its committer timestamp; a missing or non-commit object fails the command.
-        stamp = self._run(["show", "-s", "--format=%ct", f"{sha}^{{commit}}"], text=True)
-        if stamp.returncode not in (0, 128):
-            raise AuditError(
-                f"git show failed for commit {sha} (exit {stamp.returncode}): "
-                f"{stamp.stderr.strip() or 'no detail'}"
-            )
-        raw = stamp.stdout.strip() if stamp.returncode == 0 else ""
-        if raw.isdigit():
-            iso = datetime.fromtimestamp(int(raw), tz=UTC).isoformat()
-            result = (True, iso)
-        else:
-            result = (False, None)
+        result = self._commit_presence(sha)
         self._commit_cache[sha] = result
         return result
 
+    def _path_at_commit(self, sha: str, relpath: str) -> bool:
+        """True if ``relpath`` exists in commit ``sha``'s tree; tree corruption raises."""
+        result = self._run(["ls-tree", "-z", sha, "--", relpath], text=False)
+        if result.returncode != 0:
+            raise AuditError(
+                f"git ls-tree failed for commit {sha} (exit {result.returncode}): "
+                f"{result.stderr.decode('utf-8', errors='replace').strip() or 'no detail'}"
+            )
+        return bool(result.stdout.strip())
+
     def show_file(self, sha: str, relpath: str) -> tuple[bytes | None, str | None]:
         """Return the exact bytes of ``relpath`` at commit ``sha``, or ``(None, reason)``."""
-        result = self._run(["show", f"{sha}:{relpath}"], text=False)
-        if result.returncode == 0:
-            return result.stdout, None
-        if result.returncode == 128:
+        if not self._path_at_commit(sha, relpath):
             return None, f"{relpath} is not present at commit {sha}"
-        raise AuditError(
-            f"git show failed for {relpath} at commit {sha} (exit {result.returncode}): "
-            f"{result.stderr.decode('utf-8', errors='replace').strip() or 'no detail'}"
-        )
+        result = self._run(["show", f"{sha}:{relpath}"], text=False)
+        if result.returncode != 0:
+            raise AuditError(
+                f"git show failed for {relpath} at commit {sha} (exit {result.returncode}): "
+                f"{result.stderr.decode('utf-8', errors='replace').strip() or 'no detail'}"
+            )
+        return result.stdout, None
 
     def corpus_cache(self, kind: str, sha: str) -> dict[str, Any] | None:
         return self._corpus_cache.get((kind, sha))

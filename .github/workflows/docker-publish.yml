@@ -50,6 +50,7 @@ on:
     branches: [main]
     paths:
       - '.github/actions/source-date-epoch/**'
+      - 'infra/scripts/resolve-source-date-epoch.sh'
       - 'services/**/Dockerfile'
       - 'services/**/app/**'
       - 'services/**/scripts/**'

@@ -299,6 +299,34 @@ class FailureHandlingTests(unittest.TestCase):
             with self.assertRaisesRegex(audit.AuditError, "git executable"):
                 audit.GitProbe(ROOT)
 
+    def test_corrupt_commit_object_raises_instead_of_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_repo(root)
+            (root / "f").write_text("x\n", encoding="utf-8")
+            sha = _commit_all(root, "corrupt commit")
+            obj = root / ".git" / "objects" / sha[:2] / sha[2:]
+            obj.chmod(0o644)
+            obj.write_bytes(b"corrupt")
+            probe = audit.GitProbe(root)
+            with self.assertRaises(audit.AuditError):
+                probe.commit_info(sha)
+            self.assertNotIn(sha, probe._commit_cache)
+
+    def test_corrupt_blob_object_raises_instead_of_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_repo(root)
+            (root / "blob.txt").write_text("payload\n", encoding="utf-8")
+            sha = _commit_all(root, "corrupt blob")
+            blob = _git(root, "rev-parse", f"{sha}:blob.txt")
+            obj = root / ".git" / "objects" / blob[:2] / blob[2:]
+            obj.chmod(0o644)
+            obj.write_bytes(b"corrupt")
+            probe = audit.GitProbe(root)
+            with self.assertRaises(audit.AuditError):
+                probe.show_file(sha, "blob.txt")
+
 
 class DerivationTests(unittest.TestCase):
     def test_existing_and_missing_commit_derivation(self) -> None:
