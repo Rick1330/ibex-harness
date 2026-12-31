@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import { computed, onBeforeUnmount, onMounted } from "vue"
 import {
   ChevronLeft,
   ChevronRight,
@@ -20,9 +20,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import GovernAboutPopover from "@/components/console/govern/primitives/GovernAboutPopover.vue"
+import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import GovernCopyId from "@/components/console/govern/primitives/GovernCopyId.vue"
-import GovernDataSourceChip from "@/components/console/govern/primitives/GovernDataSourceChip.vue"
 import GovernEffectTag from "@/components/console/govern/primitives/GovernEffectTag.vue"
 import GovernLockedAction from "@/components/console/govern/primitives/GovernLockedAction.vue"
 import GovernModeTag from "@/components/console/govern/primitives/GovernModeTag.vue"
@@ -109,8 +108,6 @@ function showRevision(revisionNumber: number): void {
 
 const snapshotHref = computed(() => policySnapshotHref(props.snapshot.id))
 
-const about = ref<InstanceType<typeof GovernAboutPopover> | null>(null)
-
 function copyText(value: string): void {
   if (import.meta.client) void navigator.clipboard.writeText(value)
 }
@@ -147,123 +144,121 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown))
 
 <template>
   <div class="mx-auto flex w-full max-w-[90rem] min-w-0 flex-1 flex-col pb-2">
-    <header class="min-w-0">
-      <div class="flex items-center justify-between gap-3">
-        <NuxtLink
-          :to="returnTo"
-          class="inline-flex items-center gap-1.5 rounded text-xs text-fg-3 transition-colors hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-        >
-          <ChevronLeft :size="13" :stroke-width="1.9" aria-hidden="true" />
-          Back to policies
-        </NuxtLink>
-        <div class="flex items-center gap-0.5">
-          <button
-            type="button"
-            class="inline-flex size-7 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-raised hover:text-fg-1 disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-            :disabled="!prevRule"
-            :aria-label="prevRule ? `Previous rule: ${prevRule.label}` : 'No previous rule'"
-            @click="prevRule && goRule(prevRule.id)"
+    <ConsolePageHeader
+      :title="rule.label"
+      state="illustrative"
+      :verdict="`Rule ${rule.id} is shown as published in ${snapshot.id}.`"
+      contract="operator.policies.snapshots.v1"
+      :scope="rule.scope"
+      :range="`@${rule.revisions.at(-1)!.revision} → @${latestRevision.revision}`"
+      coverage="Preview fixtures · no policy read model connected"
+      phase="D5 · Phase B2"
+      claim="No enforcement, audit, or billing claim."
+      :notes="[
+        { lead: 'Rules belong to snapshots.', body: 'A rule revision is immutable inside the snapshot that published it.' },
+        { lead: 'Advisory rules still record.', body: 'An advisory rule logs its decision as a warning and the run continues.' },
+        { lead: 'Provenance is joined, not assumed.', body: 'Linked runs join the decision log.' },
+      ]"
+    >
+      <template #back>
+        <div class="mb-1 flex items-center justify-between gap-3">
+          <NuxtLink
+            :to="returnTo"
+            class="inline-flex items-center gap-1.5 rounded text-xs text-fg-3 transition-colors hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
           >
-            <ChevronLeft :size="15" :stroke-width="1.9" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            class="inline-flex size-7 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-raised hover:text-fg-1 disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-            :disabled="!nextRule"
-            :aria-label="nextRule ? `Next rule: ${nextRule.label}` : 'No next rule'"
-            @click="nextRule && goRule(nextRule.id)"
-          >
-            <ChevronRight :size="15" :stroke-width="1.9" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <div class="mt-3.5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-        <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-            <h1 class="ix-page-title text-fg-1 text-pretty">{{ rule.label }}</h1>
-            <GovernEffectTag :effect="revision.effect" />
-            <GovernModeTag :mode="revision.mode" />
-            <span
-              v-if="isOldRevision"
-              class="inline-flex h-5.5 items-center gap-1 rounded-full border border-warn/30 bg-warn-tint px-2 text-xs leading-none font-medium text-warn"
+            <ChevronLeft :size="13" :stroke-width="1.9" aria-hidden="true" />
+            Back to policies
+          </NuxtLink>
+          <div class="flex items-center gap-0.5">
+            <button
+              type="button"
+              class="inline-flex size-7 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-raised hover:text-fg-1 disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
+              :disabled="!prevRule"
+              :aria-label="prevRule ? `Previous rule: ${prevRule.label}` : 'No previous rule'"
+              @click="prevRule && goRule(prevRule.id)"
             >
-              <Clock :size="10" :stroke-width="2" aria-hidden="true" />
-              @{{ revision.revision }} · superseded
-            </span>
+              <ChevronLeft :size="15" :stroke-width="1.9" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="inline-flex size-7 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-raised hover:text-fg-1 disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
+              :disabled="!nextRule"
+              :aria-label="nextRule ? `Next rule: ${nextRule.label}` : 'No next rule'"
+              @click="nextRule && goRule(nextRule.id)"
+            >
+              <ChevronRight :size="15" :stroke-width="1.9" aria-hidden="true" />
+            </button>
           </div>
-          <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span class="font-mono text-sm text-fg-2">{{ rule.id }}@{{ revision.revision }}</span>
-            <GovernCopyId :id="`${rule.id}@${revision.revision}`" label="Rule revision" icon-only />
-            <span class="text-fg-off" aria-hidden="true">·</span>
-            <span class="text-xs text-fg-3">{{ rule.area }} · {{ rule.scope }}</span>
-          </div>
-          <p class="mt-1.5 max-w-[76ch] text-sm leading-5 text-fg-2">{{ revision.summary }}</p>
-          <p class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-4 text-fg-3">
-            <span>Revision <span class="font-mono text-fg-2">@{{ revision.revision }}</span> by {{ revision.changedBy }}, effective {{ formatGovernShortDate(revision.effectiveFrom) }}</span>
-            <span aria-hidden="true">·</span>
-            <NuxtLink :to="snapshotHref" class="inline-flex items-center gap-1 text-fg-3 underline decoration-line-strong underline-offset-3 hover:text-fg-1">
-              <Radio :size="11" :stroke-width="1.9" aria-hidden="true" />
-              <span class="font-mono">{{ snapshot.id }}</span>
-            </NuxtLink>
-          </p>
         </div>
+      </template>
 
-        <div class="flex shrink-0 flex-wrap items-center gap-2">
-          <GovernDataSourceChip :live="false" @open="about?.open()" />
-          <GovernAboutPopover
-            ref="about"
-            :verdict="`Rule ${rule.id} is shown as published in ${snapshot.id}.`"
-            contract="operator.policies.snapshots.v1"
-            :scope="rule.scope"
-            :range="`@${rule.revisions.at(-1)!.revision} → @${latestRevision.revision}`"
-            coverage="Preview fixtures · no policy read model connected"
-            phase="D5 · Phase B2"
-            claim="No enforcement, audit, or billing claim."
-            :notes="[
-              { lead: 'Rules belong to snapshots.', body: 'A rule revision is immutable inside the snapshot that published it.' },
-              { lead: 'Advisory rules still record.', body: 'An advisory rule logs its decision as a warning and the run continues.' },
-              { lead: 'Provenance is joined, not assumed.', body: 'Linked runs join the decision log.' },
-            ]"
-          />
-          <GovernLockedAction label="Edit rule" :icon="Pencil" variant="primary" />
-          <DropdownMenu>
-            <DropdownMenuTrigger as-child>
-              <button
-                type="button"
-                class="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface-1 text-fg-2 transition-colors hover:border-line-strong hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-                aria-label="More rule actions"
-              >
-                <Ellipsis :size="15" :stroke-width="1.9" aria-hidden="true" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" class="!w-64">
-              <DropdownMenuLabel class="text-xs text-fg-3">Rule</DropdownMenuLabel>
-              <DropdownMenuItem class="!text-xs" @select="copyText(rule.id)">
-                <Copy :size="13" :stroke-width="1.9" aria-hidden="true" /> Copy ID
-              </DropdownMenuItem>
-              <DropdownMenuItem class="!text-xs" @select="copyText(`${currentOrigin()}${detailHref(rule.id, POLICY_CURRENT_SNAPSHOT)}`)">
-                <ExternalLink :size="13" :stroke-width="1.9" aria-hidden="true" /> Copy link
-              </DropdownMenuItem>
-              <DropdownMenuItem class="!text-xs" @select="selectTab('history')">
-                <GitCompareArrows :size="13" :stroke-width="1.9" aria-hidden="true" /> Compare revisions
-              </DropdownMenuItem>
-              <DropdownMenuItem class="!text-xs" @select="copyText(JSON.stringify(rule, null, 2))">
-                <FileJson :size="13" :stroke-width="1.9" aria-hidden="true" /> Export JSON
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem class="!text-xs" disabled title="No write contract for this surface.">
-                <Pencil :size="13" :stroke-width="1.9" aria-hidden="true" /> Publish revision
-                <span class="ml-auto text-[0.625rem] text-fg-3">new snapshot</span>
-              </DropdownMenuItem>
-              <p class="border-t border-line-subtle px-2 py-2 text-[0.625rem] leading-3.5 text-fg-3">
-                No write contract for this surface.
-              </p>
-            </DropdownMenuContent>
-          </DropdownMenu>
+      <div class="flex min-w-0 flex-col">
+        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          <GovernEffectTag :effect="revision.effect" />
+          <GovernModeTag :mode="revision.mode" />
+          <span
+            v-if="isOldRevision"
+            class="inline-flex h-5.5 items-center gap-1 rounded-full border border-warn/30 bg-warn-tint px-2 text-xs leading-none font-medium text-warn"
+          >
+            <Clock :size="10" :stroke-width="2" aria-hidden="true" />
+            @{{ revision.revision }} · superseded
+          </span>
         </div>
+        <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span class="font-mono text-sm text-fg-2">{{ rule.id }}@{{ revision.revision }}</span>
+          <GovernCopyId :id="`${rule.id}@${revision.revision}`" label="Rule revision" icon-only />
+          <span class="text-fg-off" aria-hidden="true">·</span>
+          <span class="text-xs text-fg-3">{{ rule.area }} · {{ rule.scope }}</span>
+        </div>
+        <p class="mt-1.5 mb-0 max-w-[76ch] text-sm leading-5 text-fg-2">{{ revision.summary }}</p>
+        <p class="mt-2 mb-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-4 text-fg-3">
+          <span>Revision <span class="font-mono text-fg-2">@{{ revision.revision }}</span> by {{ revision.changedBy }}, effective {{ formatGovernShortDate(revision.effectiveFrom) }}</span>
+          <span aria-hidden="true">·</span>
+          <NuxtLink :to="snapshotHref" class="inline-flex items-center gap-1 text-fg-3 underline decoration-line-strong underline-offset-3 hover:text-fg-1">
+            <Radio :size="11" :stroke-width="1.9" aria-hidden="true" />
+            <span class="font-mono">{{ snapshot.id }}</span>
+          </NuxtLink>
+        </p>
       </div>
-    </header>
+
+      <template #actions>
+        <GovernLockedAction label="Edit rule" :icon="Pencil" variant="primary" />
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <button
+              type="button"
+              class="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface-1 text-fg-2 transition-colors hover:border-line-strong hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
+              aria-label="More rule actions"
+            >
+              <Ellipsis :size="15" :stroke-width="1.9" aria-hidden="true" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" class="!w-64">
+            <DropdownMenuLabel class="text-xs text-fg-3">Rule</DropdownMenuLabel>
+            <DropdownMenuItem class="!text-xs" @select="copyText(rule.id)">
+              <Copy :size="13" :stroke-width="1.9" aria-hidden="true" /> Copy ID
+            </DropdownMenuItem>
+            <DropdownMenuItem class="!text-xs" @select="copyText(`${currentOrigin()}${detailHref(rule.id, POLICY_CURRENT_SNAPSHOT)}`)">
+              <ExternalLink :size="13" :stroke-width="1.9" aria-hidden="true" /> Copy link
+            </DropdownMenuItem>
+            <DropdownMenuItem class="!text-xs" @select="selectTab('history')">
+              <GitCompareArrows :size="13" :stroke-width="1.9" aria-hidden="true" /> Compare revisions
+            </DropdownMenuItem>
+            <DropdownMenuItem class="!text-xs" @select="copyText(JSON.stringify(rule, null, 2))">
+              <FileJson :size="13" :stroke-width="1.9" aria-hidden="true" /> Export JSON
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem class="!text-xs" disabled title="No write contract for this surface.">
+              <Pencil :size="13" :stroke-width="1.9" aria-hidden="true" /> Publish revision
+              <span class="ml-auto text-[0.625rem] text-fg-3">new snapshot</span>
+            </DropdownMenuItem>
+            <p class="border-t border-line-subtle px-2 py-2 text-[0.625rem] leading-3.5 text-fg-3">
+              No write contract for this surface.
+            </p>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </template>
+    </ConsolePageHeader>
 
     <div
       v-if="!isCurrentSnapshot"

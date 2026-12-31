@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from "vue"
+import { computed } from "vue"
 import { ArrowLeftRight, ChevronDown, GitCompareArrows } from "@lucide/vue"
-import GovernAboutPopover from "@/components/console/govern/primitives/GovernAboutPopover.vue"
+import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
-import GovernDataSourceChip from "@/components/console/govern/primitives/GovernDataSourceChip.vue"
 import GovernDiffSummaryBar from "@/components/console/govern/primitives/GovernDiffSummaryBar.vue"
 import GovernEffectTag from "@/components/console/govern/primitives/GovernEffectTag.vue"
 import GovernModeTag from "@/components/console/govern/primitives/GovernModeTag.vue"
@@ -34,7 +33,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{ update: [state: PolicyCompareState] }>()
 
-const about = ref<InstanceType<typeof GovernAboutPopover> | null>(null)
 const result = computed(() => policyCompare(props.state.from, props.state.to))
 const sameSnapshot = computed(() => props.state.from === props.state.to)
 
@@ -86,18 +84,9 @@ const { helpOpen } = useGovernShortcuts({
 <template>
   <div class="mx-auto flex w-full max-w-[90rem] flex-col gap-4">
 
-    <header class="flex flex-col gap-3">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div class="min-w-0">
-          <NuxtLink :to="returnTo" class="text-xs text-fg-3 hover:text-fg-1">← Back to policies</NuxtLink>
-          <div class="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-            <h1 class="ix-page-title text-fg-1">Compare snapshots</h1>
-                      </div>
-        </div>
-        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <GovernDataSourceChip @open="about?.open()" />
-    <GovernAboutPopover
-      ref="about"
+    <ConsolePageHeader
+      title="Compare snapshots"
+      state="illustrative"
       verdict="Both sides are illustrative snapshot fixtures."
       contract="operator.policies.snapshots.v1"
       scope="org_demo_42 · workspace ws_42"
@@ -111,20 +100,24 @@ const { helpOpen } = useGovernShortcuts({
         { lead: 'Missing means unpublished, not deleted.', body: 'A rule missing on one side was not published there; it was not deleted at runtime.' },
         { lead: 'Metadata-only snapshots are labelled.', body: 'A snapshot published to correct a release note keeps the same rule bytes and says so before any diff is read.' },
       ]"
-    />
-          <NuxtLink to="/policies?tab=rules" class="ix-button-secondary h-8 gap-1.5 px-2.5 text-xs">
-            <GitCompareArrows :size="13" :stroke-width="1.8" aria-hidden="true" />
-            Rules in force
-          </NuxtLink>
-        </div>
-      </div>
-    </header>
+    >
+      <template #back>
+        <NuxtLink :to="returnTo" class="text-xs text-fg-3 hover:text-fg-1">← Back to policies</NuxtLink>
+      </template>
+
+      <template #actions>
+        <NuxtLink to="/policies?tab=rules" class="ix-button-secondary h-8 gap-1.5 px-2.5 text-xs">
+          <GitCompareArrows :size="13" :stroke-width="1.8" aria-hidden="true" />
+          Rules in force
+        </NuxtLink>
+      </template>
+    </ConsolePageHeader>
 
     <section
       class="grid gap-px overflow-hidden rounded-lg border border-line-subtle bg-line-subtle sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
       aria-label="Snapshot pair"
     >
-      <label class="flex min-w-0 flex-col gap-1 bg-surface-1 px-4 py-3">
+      <label class="flex min-w-0 flex-col gap-1 bg-surface px-4 py-3">
         <span class="text-[0.6875rem] font-medium tracking-wide text-fg-3 uppercase">Compared from</span>
         <select
           :value="state.from"
@@ -140,7 +133,7 @@ const { helpOpen } = useGovernShortcuts({
           Effective {{ formatGovernStamp(result.from.effectiveFrom) }}
         </p>
       </label>
-      <div class="flex items-center justify-center bg-surface-1 px-2 py-3">
+      <div class="flex items-center justify-center bg-surface px-2 py-3">
         <button
           type="button"
           class="inline-flex size-8 items-center justify-center rounded-md border border-line text-fg-2 transition-colors hover:bg-surface-2 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent-memory"
@@ -150,7 +143,7 @@ const { helpOpen } = useGovernShortcuts({
           <ArrowLeftRight :size="14" :stroke-width="1.8" aria-hidden="true" />
         </button>
       </div>
-      <label class="flex min-w-0 flex-col gap-1 bg-surface-1 px-4 py-3">
+      <label class="flex min-w-0 flex-col gap-1 bg-surface px-4 py-3">
         <span class="text-[0.6875rem] font-medium tracking-wide text-fg-3 uppercase">Compared to</span>
         <select
           :value="state.to"
@@ -187,7 +180,7 @@ const { helpOpen } = useGovernShortcuts({
           { label: 'Unchanged', value: result.unchanged, tone: 'text-fg-1' },
         ]"
         :key="tile.label"
-        class="bg-surface-1 px-4 py-3"
+        class="bg-surface px-4 py-3"
       >
         <p class="text-[0.6875rem] text-fg-3">{{ tile.label }}</p>
         <p class="mt-0.5 font-mono text-lg leading-6 tabular-nums" :class="tile.tone">
@@ -204,7 +197,7 @@ const { helpOpen } = useGovernShortcuts({
       <article
         v-for="entry in result.rules.filter((rule) => rule.status !== 'unchanged')"
         :key="entry.rule.id"
-        class="overflow-hidden rounded-lg border border-line-subtle bg-surface-1"
+        class="overflow-hidden rounded-lg border border-line-subtle bg-surface"
       >
         <header class="flex flex-wrap items-start justify-between gap-3 border-b border-line-subtle px-4 py-3">
           <div class="min-w-0">
@@ -297,7 +290,7 @@ const { helpOpen } = useGovernShortcuts({
 
       <details
         v-if="result.unchanged > 0 && !state.hideUnchanged"
-        class="overflow-hidden rounded-lg border border-line-subtle bg-surface-1"
+        class="overflow-hidden rounded-lg border border-line-subtle bg-surface"
       >
         <summary class="flex cursor-pointer items-center justify-between gap-2 px-4 py-3 text-xs text-fg-2">
           <span class="flex items-center gap-1.5">

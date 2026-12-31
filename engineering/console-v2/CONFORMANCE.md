@@ -469,3 +469,59 @@ passed; lint had 0 errors (30 existing warnings); `check:surfaces` passed (16 te
 `--workers=1`). Two earlier full `live-parity.spec.ts` runs hit a Chromium `Page crashed` on the
 login test's seventh navigation (not a failed assertion); isolated and subsequent full runs
 passed. Evidence: `engineering/evidence/console-parity/2026-12-31-shell-demo-palette/`.
+
+## 17. Console-demo parity (PR 8 — detail/demo detail pass)
+
+Operator directive (2026-12-31 20:25): the real Console must match the site demo console
+(`site/app/components/*`, `site/app/assets/console.css`) minus the excluded site-only affordances. This pass is
+surface-scoped; no status, surface registry, data read, fixture, mutation, generated contract, token or breakpoint
+changed.
+
+**Session conversation turn-step strip.** `SessionConversationView.vue` now renders the demo's `.turn-steps` grid
+above the transcript, additively beside the existing Show/Search/Jump/Transcript markup and tabpanel role. Each
+button carries `aria-label="Jump to exchange n"`, `aria-pressed` for the selected turn, `<b>T{n}</b>` and the
+operation label; clicking clears the find filter, selects the turn and scrolls to it, as in the demo. The demo's
+`operation` string is not in the transcript contract, so the label is derived by a new pure helper
+`turnStepLabel()` (`session-detail.ts`) from the turn's first tool call name (split at ` · ` like the demo), falling
+back to `Message` when the turn has no tool. The strip renders nothing when `turns` is empty. Active styling uses the
+PR 7 raised surface with a 3px ink inset edge; the demo's own `.turn-steps` geometry (auto-fit 140px grid, 36px
+buttons, 12px type) is kept.
+
+**Memory detail tab label.** `MEMORY_TABS`' `overview` tab now reads **Summary** (matching the demo memory tabs
+Summary, Retrievals, Lineage, Evidence); its `id`, route and hrefs are unchanged, and the `[memoryId].vue` title
+fallback follows the label. Tests now pin the visible label.
+
+**Policy preview detail headers and cards.** `PolicyRuleDetailView`, `PolicySnapshotView`, `PolicyCompareView` and
+`PolicyResolveView` now use `ConsolePageHeader` with the existing h1 text, back-link text/href, breadcrumb roles,
+actions, `PreviewBanner`, About copy and `?tab=` query behaviour intact; `ConsolePageHeader` gained optional
+`phase`/`claim` passthroughs (so the policy About disclosures keep the exact existing phase and claim) and an
+optional `titleMono` flag for the snapshot-id title. `PolicySnapshotView`'s bespoke lifecycle/changes/facts cards
+became `IxPanel`s (the "What changed" heading is preserved), and the remaining raw `bg-surface-1` section cards/
+table containers in these four views use the consistent `rounded-lg border border-line-subtle bg-surface` recipe.
+All fixture labels, Govern effect/mode tags, GovernTabBar behaviour and pinned tab labels, keyboard shortcuts and URL
+state are unchanged.
+
+**Excluded sample copy.** `auditStatusLine()` in `audit-preview.ts` now reads "Events. The audit stream isn't
+connected, so integrity can't be checked yet." (the removed word was `Sample`, a demo-only label); `govern-v2.test.ts`
+pins the neutral wording.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1185 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (16 tests). `live-parity-detail.spec.ts` passed (6 tests,
+3.9m), `live-parity.spec.ts` passed (22 tests, 3.7m), `live-d1.spec.ts` passed (12 tests, 1.9m) and
+`console-boundaries.spec.ts` passed (37 tests, 4.6m, `--workers=1`). To keep the long live-parity run deterministic
+locally, the login preview test was split into its desktop and 390 tests; `expectNoAxeViolations` in
+`live-parity-helpers.ts` injects axe once per document and settles the 120 ms colour/background transitions
+with a temporary transition/animation-off style for the axe pass (restored in `finally`); `waitForBrandMark`
+verifies the brand asset through the request context and waits two animation frames on the computed
+background URL instead of issuing a new renderer `Image` request on every route. The new turn-step strip is
+axe-clean (4.5:1) in both themes at 1600 and 390. No assertion was weakened. Evidence:
+`engineering/evidence/console-parity/2026-12-31-detail-demo-interactions/`. No existing pinned assertion was changed
+beyond the visible Overview → Summary memory-tab label.
+
+**Intentional/remaining differences.** The Preview pills, `PreviewBanner` and policy preview fixtures stay (honesty
+labels and owner/contract decisions). The policy preview detail routes still use the Govern preview primitives
+inside the warm page chrome; converting their tabs is follow-up work. The turn-step operation label names the first
+tool call where the transcript contract has one, rather than inventing the demo's operation string. Demo-only
+enhancements still open: selectable timeline lanes, selected-span inspector, lineage diagram, "other runs for this
+agent"; hand-rolled detail tables outside `IxDataTable` card reflow and the `Memory record` / `Usefulness` drift
+(`CONFORMANCE.md:97`) remain as recorded above.

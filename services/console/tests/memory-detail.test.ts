@@ -90,6 +90,7 @@ describe("memory tabs", () => {
     expect(memoryTabFromPath(`/memories/${MEMORY}/evidence`)).toBe("evidence")
     expect(memoryTabFromPath(`/memories/${MEMORY}/unknown`)).toBe("overview")
     expect(MEMORY_TABS).toHaveLength(5)
+    expect(MEMORY_TABS.find((tab) => tab.id === "overview")?.label).toBe("Summary")
   })
 
   it("carries the list a memory was opened from into every tab", () => {

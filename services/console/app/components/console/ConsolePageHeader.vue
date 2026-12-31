@@ -18,18 +18,25 @@ const props = withDefaults(
     coverage?: string
     observed?: string | null
     request?: string | null
+    phase?: string
+    claim?: string
     notes?: AboutNote[]
     access?: string
     crossLink?: { text: string; href: string; label: string } | null
+    /** Render the page title in the mono identifier voice (record-id titles). */
+    titleMono?: boolean
   }>(),
   {
     state: "illustrative",
     coverage: "",
     observed: undefined,
     request: undefined,
+    phase: undefined,
+    claim: undefined,
     notes: () => [],
     access: undefined,
     crossLink: null,
+    titleMono: false,
   },
 )
 
@@ -48,7 +55,12 @@ defineExpose({ openAbout })
       <div class="min-w-0 flex-1">
         <slot name="back" />
         <slot name="eyebrow" />
-        <h1 class="ix-page-title max-w-3xl text-balance break-words text-fg-1" tabindex="-1" data-page-title>
+        <h1
+          class="ix-page-title max-w-3xl text-balance break-words text-fg-1"
+          :class="{ 'font-mono': titleMono }"
+          tabindex="-1"
+          data-page-title
+        >
           {{ props.title }}
         </h1>
         <p v-if="crossLink" class="mt-1 text-xs leading-5 text-fg-3">
@@ -69,6 +81,8 @@ defineExpose({ openAbout })
           :coverage="coverage"
           :observed="observed"
           :request="request"
+          :phase="phase"
+          :claim="claim"
           :notes="notes"
           :access="access"
         />
