@@ -100,10 +100,12 @@ def retention_sweep(self: IbexTask, **kwargs: Any) -> dict[str, Any]:
         )
     )
     logger.info(
-        "retention_sweep done scrubbed=%d deleted_tasks=%d deleted_ledger=%d dropped=%s skipped=%s",
+        "retention_sweep done scrubbed=%d deleted_tasks=%d deleted_ledger=%d "
+        "deleted_terminal_ledger=%d dropped=%s skipped=%s",
         report.scrubbed,
         report.deleted_tasks,
         report.deleted_ledger,
+        report.deleted_terminal_ledger,
         ",".join(report.dropped_months) or "-",
         ",".join(skipped) or "-",
     )
