@@ -1,0 +1,227 @@
+import { expect, test } from "@playwright/test"
+import type { Page } from "@playwright/test"
+
+import {
+  THEMES,
+  directiveId,
+  captureParity,
+  expectNoAxeViolations,
+  expectNoHorizontalOverflow,
+  resetFixtureApi,
+  seedOperatorCookies,
+  sessionId,
+  setTheme,
+  waitForBrandMark,
+  waitForHydration,
+} from "./live-parity-helpers"
+
+const memoryId = "44444444-4444-4444-8444-444444444444"
+const agentId = "33333333-3333-4333-8333-333333333333"
+const traceId = "trace-live-1"
+const erasureJobId = "7a31c0d4-6b52-4f18-9d0e-2a4c5b6d7e8f"
+
+/**
+ * Drive one detail route through the parity loop: load it at desktop width,
+ * assert the route rendered, axe both themes, then hold it at 390 with no
+ * horizontal overflow and axe both themes again. The caller supplies the
+ * route-specific assertions so this only owns the shared viewport/theme work.
+ */
+async function checkParityRoute(
+  page: Page,
+  route: { path: string; name: string },
+  verify: () => Promise<void>,
+): Promise<void> {
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto(route.path)
+  await waitForHydration(page)
+  await verify()
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `${route.name}-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await verify()
+  await expectNoHorizontalOverflow(page, `${route.name} 390`)
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `${route.name}-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+}
+
+test("live parity: session detail tabs stay live, axe-clean and hold at 390", async ({ page }) => {
+  test.setTimeout(240_000)
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+
+  const routes = [
+    { path: `/sessions/${sessionId}`, name: "session-conversation", tab: "Conversation" },
+    { path: `/sessions/${sessionId}/timeline`, name: "session-timeline", tab: "Timeline" },
+    { path: `/sessions/${sessionId}/memories`, name: "session-memories", tab: "Memories" },
+    { path: `/sessions/${sessionId}/evidence`, name: "session-evidence", tab: "Evidence" },
+    { path: `/sessions/${sessionId}/raw`, name: "session-raw", tab: "Raw" },
+  ]
+
+  for (const route of routes) {
+    await checkParityRoute(page, route, async () => {
+      await expect(page.getByText("ext-a-1", { exact: true }).first()).toBeVisible()
+      await expect(page.getByRole("tabpanel", { name: route.tab })).toBeVisible()
+      await expect(page.getByRole("tab", { name: new RegExp(`^${route.tab}`) })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      )
+      await expect(page.getByText("Session not found")).toHaveCount(0)
+      await expect(page.getByText("Session record unavailable")).toHaveCount(0)
+    })
+  }
+})
+
+test("live parity: memory detail tabs stay live, axe-clean and hold at 390", async ({ page }) => {
+  test.setTimeout(240_000)
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+
+  const routes = [
+    { path: `/memories/${memoryId}`, name: "memory-overview", heading: "Where this came from" },
+    { path: `/memories/${memoryId}/history`, name: "memory-history", heading: "Lifecycle events" },
+    { path: `/memories/${memoryId}/retrievals`, name: "memory-retrievals", heading: "Retrievals per day" },
+    {
+      path: `/memories/${memoryId}/lineage`,
+      name: "memory-lineage",
+      heading: "Where it came from and where it went",
+    },
+    { path: `/memories/${memoryId}/evidence`, name: "memory-evidence", heading: "Write evidence" },
+  ]
+
+  for (const route of routes) {
+    await checkParityRoute(page, route, async () => {
+      await expect(page.getByText(memoryId, { exact: true }).first()).toBeVisible()
+      await expect(page.getByRole("heading", { name: route.heading, exact: true })).toBeVisible()
+      await expect(page.getByText("Memory not found")).toHaveCount(0)
+      await expect(page.getByText("Memory record unavailable")).toHaveCount(0)
+    })
+  }
+})
+
+test("live parity: agent detail tabs stay live and hold at 390", async ({ page }) => {
+  test.setTimeout(240_000)
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+
+  const routes = [
+    { path: `/agents/${agentId}/sessions`, name: "agent-sessions", heading: "Sessions of this agent" },
+    { path: `/agents/${agentId}/memories`, name: "agent-memories", heading: "Memories of this agent" },
+    { path: `/agents/${agentId}/directive`, name: "agent-directive", heading: "Versions" },
+    { path: `/agents/${agentId}/configuration`, name: "agent-configuration", heading: "Model and provider" },
+  ]
+
+  for (const route of routes) {
+    await checkParityRoute(page, route, async () => {
+      await expect(page.getByRole("heading", { name: "Support Agent", exact: true })).toBeVisible()
+      await expect(page.locator("dd").filter({ hasText: agentId }).first()).toBeVisible()
+      await expect(page.getByRole("heading", { name: route.heading, exact: true })).toBeVisible()
+      await expect(page.getByText("Agent not found")).toHaveCount(0)
+      await expect(page.getByText("Agent record unavailable")).toHaveCount(0)
+    })
+  }
+})
+
+test("live parity: directive detail loads, keeps tab URLs and holds at 390", async ({ page }) => {
+  test.setTimeout(180_000)
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto(`/directives/${directiveId}`)
+  await waitForHydration(page)
+
+  const heading = page.getByRole("heading", { name: "Support Agent · directive", exact: true })
+  await expect(heading).toBeVisible()
+  await expect(page.getByText("Directive not found")).toHaveCount(0)
+  await expect(page.getByText("Directive unavailable")).toHaveCount(0)
+
+  const tablist = page.getByRole("tablist", { name: "Directive views" })
+  await expect(tablist.getByRole("tab")).toHaveCount(5)
+  for (const label of ["Versions", "Usage", "Diff", "Promotion", "Audit"]) {
+    await expect(tablist.getByRole("tab", { name: new RegExp(`^${label}`) })).toBeVisible()
+  }
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `directive-detail-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  await tablist.getByRole("tab", { name: /^Usage/ }).click()
+  await expect(page).toHaveURL(/tab=usage/)
+  await expect(tablist.getByRole("tab", { name: /^Usage/ })).toHaveAttribute("aria-selected", "true")
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(heading).toBeVisible()
+  await expect(tablist.getByRole("tab", { name: /^Usage/ })).toHaveAttribute("aria-selected", "true")
+  await expectNoHorizontalOverflow(page, "directive detail 390")
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `directive-detail-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+})
+
+test("live parity: evidence deliveries and erasure receipt stay live and hold at 390", async ({ page }) => {
+  test.setTimeout(180_000)
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+
+  await checkParityRoute(page, { path: "/evidence/deliveries", name: "evidence-deliveries" }, async () => {
+    await expect(page.getByRole("heading", { name: "Deliveries", exact: true })).toBeVisible()
+    const verdict = page.locator(".ix-verdict")
+    await expect(
+      verdict.getByRole("heading", { name: "14 deliveries did not settle.", exact: true }),
+    ).toBeVisible()
+    await expect(verdict).toContainText("6 pending, 2 in flight, 4 retrying and 2 dead-lettered.")
+    await expect(page.getByText("Delivery counts unavailable")).toHaveCount(0)
+  })
+
+  await checkParityRoute(page, { path: `/evidence/erasure/${erasureJobId}`, name: "evidence-erasure" }, async () => {
+    await expect(page.getByRole("heading", { name: /^Erasure receipt 7a31c0d4/ })).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Erasure failed in a store", exact: true })).toBeVisible()
+    await expect(page.getByText("Deletion record unavailable")).toHaveCount(0)
+    await expect(page.getByText("This erasure is not in the recorded window")).toHaveCount(0)
+  })
+})
+
+test("live parity: explore trace detail and policy preview detail routes hold at 390", async ({ page }) => {
+  test.setTimeout(240_000)
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+
+  await checkParityRoute(page, { path: `/explore/t/${traceId}`, name: "explore-trace" }, async () => {
+    await expect(page.getByRole("heading", { name: `Trace ${traceId}`, exact: true })).toBeVisible()
+    await expect(page.getByRole("table", { name: "Runs in this trace" })).toBeVisible()
+    await expect(page.getByText("Trace runs unavailable")).toHaveCount(0)
+    await expect(page.getByText("No trace record for trace-live-1")).toHaveCount(0)
+    await expect(page.getByRole("note", { name: "Illustrative preview" })).toHaveCount(0)
+  })
+
+  const policyRoutes = [
+    { path: "/policies/rules/tools.approval", name: "policy-rule", heading: "Refund approval threshold" },
+    { path: "/policies/snapshots/pol_2026_10_27_03", name: "policy-snapshot", heading: "pol_2026_10_27_03" },
+    { path: "/policies/compare", name: "policy-compare", heading: "Compare snapshots" },
+    { path: "/policies/resolve?run=run_77b031", name: "policy-resolve", heading: "Resolve a run" },
+  ]
+
+  for (const route of policyRoutes) {
+    await checkParityRoute(page, route, async () => {
+      const banner = page.getByRole("note", { name: "Illustrative preview" })
+      await expect(banner).toBeVisible()
+      await expect(banner).toContainText("Policies is a design preview.")
+      await expect(banner).toContainText("No live operator data is rendered and no contract is claimed.")
+      await expect(page.getByRole("heading", { name: route.heading, exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "About this data: illustrative" }).first()).toBeVisible()
+      await expect(page.getByRole("button", { name: "About this data: live" })).toHaveCount(0)
+    })
+  }
+})

@@ -54,7 +54,12 @@ const notPackedCount = computed(() => candidates.value.filter((candidate) => can
     <!-- Assembly timings -->
     <div class="min-w-0">
       <div v-if="assembly && stages.length" class="min-w-0 overflow-hidden rounded-lg border border-line-subtle bg-surface">
-        <div class="ix-scroll overflow-x-auto" aria-label="Assembly stage timings table">
+        <div
+          class="ix-scroll overflow-x-auto"
+          tabindex="0"
+          role="region"
+          aria-label="Assembly stage timings table, scrollable"
+        >
           <table class="ix-agent-table" style="min-width: 620px">
             <thead>
               <tr>
@@ -136,7 +141,13 @@ const notPackedCount = computed(() => candidates.value.filter((candidate) => can
         </span>
       </p>
 
-      <div v-if="candidates.length" class="min-w-0 ix-scroll overflow-x-auto rounded-lg border border-line-subtle">
+      <div
+        v-if="candidates.length"
+        class="min-w-0 ix-scroll overflow-x-auto rounded-lg border border-line-subtle"
+        tabindex="0"
+        role="region"
+        aria-label="Retrieval candidates table, scrollable"
+      >
         <table class="ix-agent-table" style="min-width: 860px" aria-label="Retrieval candidates">
           <thead>
             <tr>

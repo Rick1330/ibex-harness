@@ -68,7 +68,7 @@ const activity = computed(() =>
 const mismatch = computed(() => (session.value ? proposedMismatch(conversation.data, session.value.id) : null))
 
 const gridStyle = computed(() => ({
-  gridTemplateColumns: `9.375rem repeat(${Math.max(columns.value.length, 1)}, minmax(0, 1fr))`,
+  gridTemplateColumns: `9.375rem repeat(${Math.max(columns.value.length, 1)}, minmax(9rem, 1fr))`,
 }))
 
 const turns = computed<OperatorSessionTurn[]>(() => session.value?.turns ?? [])
@@ -229,11 +229,18 @@ const laneBorder: Record<string, string> = {
         No turn for this session
       </p>
 
-      <div v-else class="flex flex-col">
+      <div
+        v-else
+        class="ix-scroll min-w-0 overflow-x-auto"
+        tabindex="0"
+        role="region"
+        aria-label="Turns as lanes, scrollable"
+      >
+        <div class="flex min-w-max flex-col">
         <div class="grid items-end gap-x-2 border-b border-line-subtle pb-2" :style="gridStyle">
           <div />
           <div v-for="column in columns" :key="column.id" class="flex min-w-0 flex-col gap-1.5 px-2">
-            <div class="flex items-baseline justify-between gap-2">
+            <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
               <span class="font-mono text-[0.9375rem] text-fg-1">Turn {{ column.number }}</span>
               <span class="font-mono text-[0.71875rem] text-fg-3">{{ formatGovernClockSeconds(column.at) }}</span>
             </div>
@@ -268,6 +275,7 @@ const laneBorder: Record<string, string> = {
               <div class="text-xs text-fg-3">{{ cell.secondary ?? (cell.missing ? "not exposed" : "") }}</div>
             </div>
           </div>
+        </div>
         </div>
       </div>
 

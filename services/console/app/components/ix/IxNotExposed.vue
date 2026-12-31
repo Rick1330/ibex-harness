@@ -32,7 +32,9 @@ withDefaults(
 <style scoped>
 .ix-not-exposed {
   display: flex;
+  min-width: 0;
   min-height: 2.125rem;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.625rem;
   border: 1px dashed var(--ix-line-strong);
@@ -57,6 +59,8 @@ withDefaults(
 }
 
 .ix-not-exposed-source {
+  min-width: 0;
+  max-width: 100%;
   margin-left: auto;
   overflow: hidden;
   font-family: var(--font-mono);

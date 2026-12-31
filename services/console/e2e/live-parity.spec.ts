@@ -1,147 +1,20 @@
-import { createRequire } from "node:module"
-import { mkdirSync } from "node:fs"
-import { join } from "node:path"
-
 import { expect, type Page, test } from "@playwright/test"
 
-const shotDir = process.env.IBEX_PARITY_SCREENSHOT_DIR?.trim()
-
-async function captureParity(page: Page, name: string): Promise<void> {
-  if (!shotDir) return
-  mkdirSync(shotDir, { recursive: true })
-  await page.screenshot({ path: join(shotDir, `${name}.png`), fullPage: false })
-}
-
-/**
- * Console-demo parity PR 1 — visual-system smoke.
- *
- * Checks the shipped warm paper/carbon tokens, the monochrome ink accent, the
- * oxide annotation hue, shell geometry and the brand mark against the live
- * stack in both themes, and guards the parity work with an axe pass.
- */
-
-const require = createRequire(import.meta.url)
-const apiOrigin = "https://127.0.0.1:3283"
-const consoleOrigin = "https://127.0.0.1:3282"
-const sessionId = "88888888-8888-4888-8888-888888888888"
-const directiveId = "66666666-6666-4666-8666-666666666666"
-const archivedMemoryId = "45454545-4545-4545-8545-454545454545"
-
-async function resetFixtureApi(page: Page): Promise<void> {
-  await page.request.post(`${apiOrigin}/__test/reset`)
-}
-
-async function seedOperatorCookies(page: Page): Promise<void> {
-  await page.context().addCookies([
-    {
-      name: "ibex_session",
-      value: "fixture-access-secret",
-      url: consoleOrigin,
-      httpOnly: true,
-      secure: true,
-      sameSite: "Lax",
-    },
-  ])
-}
-
-async function waitForHydration(page: Page): Promise<void> {
-  await page.locator('[data-console-hydrated="true"]').waitFor({ state: "attached" })
-}
-
-async function fixtureRequests(page: Page): Promise<Array<{ path: string }>> {
-  const response = await page.request.get(`${apiOrigin}/__test/requests`)
-  expect(response.ok()).toBe(true)
-  return (await response.json()) as Array<{ path: string }>
-}
-
-async function expectNoHorizontalOverflow(page: Page, label: string): Promise<void> {
-  const containers = await page.evaluate(() => {
-    const roots: Array<[string, Element]> = [["document", document.documentElement]]
-    const body = document.body
-    if (body) roots.push(["body", body])
-    const main = document.querySelector("main")
-    if (main) roots.push(["main", main])
-    return roots.map(([name, element]) => ({
-      name,
-      client: element.clientWidth,
-      scroll: element.scrollWidth,
-    }))
-  })
-  for (const dimensions of containers) {
-    expect(
-      dimensions.scroll,
-      `${label} (${dimensions.name}): ${JSON.stringify(dimensions)}`,
-    ).toBeLessThanOrEqual(dimensions.client)
-  }
-}
-
-async function expectNoAxeViolations(page: Page): Promise<void> {
-  await page.addScriptTag({ path: require.resolve("axe-core") })
-  const accessibility = await page.evaluate(async () => {
-    const axe = (window as Window & {
-      axe?: {
-        run: (
-          context: Document,
-          options: object,
-        ) => Promise<{
-          violations: Array<{
-            id: string
-            impact: string | null
-            help: string
-            nodes: Array<{ target: string[] }>
-          }>
-        }>
-      }
-    }).axe
-    if (!axe) throw new Error("axe-core did not load")
-    const result = await axe.run(document, {
-      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] },
-    })
-    return result.violations.map(({ id, impact, help, nodes }) => ({
-      id,
-      impact,
-      help,
-      targets: nodes.flatMap((node) => node.target),
-    }))
-  })
-  expect(accessibility).toEqual([])
-}
-
-/** Toggle the `.dark` class directly so the token blocks swap without navigation. */
-async function setTheme(page: Page, dark: boolean): Promise<void> {
-  await page.evaluate((isDark) => {
-    document.documentElement.classList.toggle("dark", isDark)
-  }, dark)
-}
-
-/**
- * Wait until the theme's brand PNG has decoded and the logo has painted, so a
- * screenshot cannot capture the empty slot while the light asset is still in
- * flight (the app starts dark). The decoded width is the real load assertion;
- * checking the computed `background-image` string alone would pass on a 404.
- */
-async function waitForBrandMark(page: Page, mark: string): Promise<void> {
-  const result = await page.evaluate(async () => {
-    const logo = document.querySelector(".ix-logo")
-    if (!logo) return { found: false, background: "", width: 0 }
-    const background = getComputedStyle(logo).backgroundImage
-    const match = /url\(["']?(.*?)["']?\)/.exec(background)
-    if (!match) return { found: true, background, width: 0 }
-    const image = new Image()
-    image.src = match[1]!
-    try {
-      await image.decode()
-    } catch {
-      return { found: true, background, width: 0 }
-    }
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
-    return { found: true, background, width: image.naturalWidth }
-  })
-  expect(result.found, `${mark}: brand slot rendered`).toBe(true)
-  expect(result.background, `${mark}: brand mark URL`).toContain(mark)
-  expect(result.width, `${mark}: brand image decoded`).toBeGreaterThan(0)
-}
+import {
+  THEMES,
+  captureParity,
+  expectNoAxeViolations,
+  expectNoHorizontalOverflow,
+  fixtureRequests,
+  resetFixtureApi,
+  seedOperatorCookies,
+  sessionId,
+  setTheme,
+  waitForBrandMark,
+  waitForHydration,
+  directiveId,
+  archivedMemoryId,
+} from "./live-parity-helpers"
 
 function hexChannels(hex: string): [number, number, number] {
   const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex)
@@ -187,10 +60,7 @@ async function readPalette(page: Page) {
   })
 }
 
-const THEMES = [
-  { name: "light", dark: false, canvas: "#f8f7f2", fg1: "#181b19", mark: "ibex-mark-light.png" },
-  { name: "dark", dark: true, canvas: "#131615", fg1: "#f0f3f1", mark: "ibex-mark-dark.png" },
-] as const
+
 
 test("live parity: warm tokens, oxide annotation, shell geometry and brand mark", async ({ page }) => {
   await resetFixtureApi(page)
