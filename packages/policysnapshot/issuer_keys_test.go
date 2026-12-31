@@ -15,6 +15,29 @@ import (
 	"time"
 )
 
+// Static throwaway 1024-bit RSA fixtures: they must be rejected by the RSA
+// floor and are never used for signing.
+const weakPublicKeyPEM1024 = `-----BEGIN PUBLIC KEY-----
+MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDeHThqegKMIOokjuOfBlVDd9+U
+7gR4P5hxmFzy/Q53J0wTto4Vt1RrVpKGDeeuWH9mQJ3oFpt2FmpJBxMRK2pzslzI
+J3EJ773R2VFD93lXTIHM48LsD45LFGEaHED1hQS2+2jUVQ/1o60I8yNm+nzAQ/Lt
+Dg+xR7N8AZHJ2vzGmQIDAQAB
+-----END PUBLIC KEY-----
+`
+
+const weakCertPEM1024 = `-----BEGIN CERTIFICATE-----
+MIIBqjCCAROgAwIBAgIBAzANBgkqhkiG9w0BAQsFADAbMRkwFwYDVQQDDBBpYmV4
+LXBvbGljeS13ZWFrMB4XDTI2MDEwMTAwMDAwMFoXDTI3MDEwMTAwMDAwMFowGzEZ
+MBcGA1UEAwwQaWJleC1wb2xpY3ktd2VhazCBnzANBgkqhkiG9w0BAQEFAAOBjQAw
+gYkCgYEA3h04anoCjCDqJI7jnwZVQ3fflO4EeD+YcZhc8v0OdydME7aOFbdUa1aS
+hg3nrlh/ZkCd6BabdhZqSQcTEStqc7JcyCdxCe+90dlRQ/d5V0yBzOPC7A+OSxRh
+GhxA9YUEtvto1FUP9aOtCPMjZvp8wEPy7Q4PsUezfAGRydr8xpkCAwEAATANBgkq
+hkiG9w0BAQsFAAOBgQCLSQK0HRTA6qIaeTH4ahU0ODclcfprBUjXaaO7f7obbKYl
+UsDvBge8E4aruxV8MbEhtKgz9JP1IE5oxL1EFpeDuJLZU8Se3eBimo2DUnwGcEuS
+AoUMBSIMggbHCaPuWQQw4xEdn8YyilDAXvEi/ggWuwe1tmI8MHpzH7nuJZ0nFg==
+-----END CERTIFICATE-----
+`
+
 func TestNewIssuerValidation(t *testing.T) {
 	key := mustRSAPrivate(t)
 	validPEM := mustPrivatePEM(t, key)
@@ -119,25 +142,26 @@ func TestIssueWithDefaultClockUsesWallTime(t *testing.T) {
 	}
 }
 
-func TestParseKeySetJSON(t *testing.T) {
+func TestParseKeySetJSONRejectsInvalid(t *testing.T) {
 	key := mustRSAPrivate(t)
 	pubPEM := mustPublicPEM(t, key)
-	valid := map[string]string{"v1": pubPEM}
-	raw, err := json.Marshal(valid)
+	validRaw, err := json.Marshal(map[string]string{"v1": pubPEM})
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	set, err := ParseKeySetJSON(string(raw))
+	dupTrimmed, err := json.Marshal(map[string]string{"v1": pubPEM, " v1 ": pubPEM})
 	if err != nil {
-		t.Fatalf("valid key set: %v", err)
+		t.Fatal(err)
 	}
-	if _, ok := set.Lookup("v1"); !ok {
-		t.Fatal("v1 not found in key set")
+	pubJSON, err := json.Marshal(pubPEM)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if ids := set.KeyIDs(); len(ids) != 1 || ids[0] != "v1" {
-		t.Fatalf("key ids = %v", ids)
-	}
+	dupRaw := `{"v1":` + string(pubJSON) + `,"v1":` + string(pubJSON) + `}`
+	emptyID := `{"":"` + strings.ReplaceAll(pubPEM, "\n", `\n`) + `"}`
+	truncatedRaw := strings.TrimSuffix(string(validRaw), "}")
+	wrongCloseRaw := strings.TrimSuffix(string(validRaw), "}") + "]"
+	trailingMalformedRaw := string(validRaw) + " x"
 
 	cases := []struct {
 		name string
@@ -147,14 +171,87 @@ func TestParseKeySetJSON(t *testing.T) {
 		{"not json", "{"},
 		{"empty object", "{}"},
 		{"bad pem", `{"v1":"not-a-pem"}`},
-		{"empty id", `{"":"` + strings.ReplaceAll(pubPEM, "\n", `\n`) + `"}`},
+		{"empty id", emptyID},
+		{"array", `[]`},
+		{"string", `"x"`},
+		{"null", `null`},
+		{"trailing object", string(validRaw) + " {}"},
+		{"trailing number", string(validRaw) + " 1"},
+		{"duplicate trimmed ids", string(dupTrimmed)},
+		{"duplicate raw properties", dupRaw},
+		{"leading delimiter", `}`},
+		{"non-string key", `{1:2}`},
+		{"non-string value", `{"v1": 5}`},
+		{"truncated object", truncatedRaw},
+		{"wrong closing delimiter", wrongCloseRaw},
+		{"trailing malformed token", trailingMalformedRaw},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ParseKeySetJSON(tc.raw); err == nil {
+			set, err := ParseKeySetJSON(tc.raw)
+			if err == nil {
 				t.Fatal("ParseKeySetJSON accepted invalid input")
 			}
+			if len(set.KeyIDs()) != 0 {
+				t.Fatalf("ParseKeySetJSON returned keys alongside error: %v", set.KeyIDs())
+			}
 		})
+	}
+}
+
+func TestParseKeySetJSONAcceptsValid(t *testing.T) {
+	v1PEM := mustPublicPEM(t, mustRSAPrivate(t))
+	v2PEM := mustPublicPEM(t, mustRSAPrivate(t))
+	cases := []struct {
+		name string
+		keys map[string]string
+		want []string
+	}{
+		{"single key", map[string]string{"v1": v1PEM}, []string{"v1"}},
+		{"trimmed single id", map[string]string{" v1 ": v1PEM}, []string{"v1"}},
+		{"multiple keys", map[string]string{"v1": v1PEM, "v2": v2PEM}, []string{"v1", "v2"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			set := mustParseKeySetJSON(t, tc.keys)
+			assertKeySetKeyIDs(t, set, tc.want)
+			for _, id := range tc.want {
+				requireKeyLookup(t, set, id)
+			}
+		})
+	}
+}
+
+func mustParseKeySetJSON(t *testing.T, keys map[string]string) KeySet {
+	t.Helper()
+	raw, err := json.Marshal(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := ParseKeySetJSON(string(raw))
+	if err != nil {
+		t.Fatalf("valid key set: %v", err)
+	}
+	return set
+}
+
+func requireKeyLookup(t *testing.T, set KeySet, id string) {
+	t.Helper()
+	if _, ok := set.Lookup(id); !ok {
+		t.Fatalf("Lookup(%q) missing from key set", id)
+	}
+}
+
+func assertKeySetKeyIDs(t *testing.T, set KeySet, want []string) {
+	t.Helper()
+	got := set.KeyIDs()
+	if len(got) != len(want) {
+		t.Fatalf("key ids = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("key ids = %v, want %v", got, want)
+		}
 	}
 }
 
@@ -184,21 +281,115 @@ func TestParseKeySetJSONCertificate(t *testing.T) {
 	}
 }
 
-func TestNewKeySetValidation(t *testing.T) {
+func TestNewKeySetRejectsInvalid(t *testing.T) {
 	key := mustRSAPrivate(t)
-	if _, err := NewKeySet(nil); err == nil {
-		t.Fatal("NewKeySet accepted empty map")
+	cases := []struct {
+		name string
+		keys map[string]*rsa.PublicKey
+	}{
+		{"nil map", nil},
+		{"empty id", map[string]*rsa.PublicKey{"": &key.PublicKey}},
+		{"nil key", map[string]*rsa.PublicKey{"v1": nil}},
+		{"nil modulus", map[string]*rsa.PublicKey{"v1": {}}},
+		{"overlong id", map[string]*rsa.PublicKey{
+			strings.Repeat("k", MaxKeyIDLength+1): &key.PublicKey,
+		}},
+		{"duplicate trimmed ids", map[string]*rsa.PublicKey{
+			"v1":     &key.PublicKey,
+			" v1 ":   &key.PublicKey,
+			"\tv2\n": &key.PublicKey,
+		}},
 	}
-	if _, err := NewKeySet(map[string]*rsa.PublicKey{"": &key.PublicKey}); err == nil {
-		t.Fatal("NewKeySet accepted empty id")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewKeySet(tc.keys); err == nil {
+				t.Fatal("NewKeySet accepted invalid key set")
+			}
+		})
 	}
-	if _, err := NewKeySet(map[string]*rsa.PublicKey{"v1": nil}); err == nil {
-		t.Fatal("NewKeySet accepted nil key")
+}
+
+func TestNewKeySetTrimsKeyID(t *testing.T) {
+	key := mustRSAPrivate(t)
+	set, err := NewKeySet(map[string]*rsa.PublicKey{" v1 ": &key.PublicKey})
+	if err != nil {
+		t.Fatalf("NewKeySet rejected a single trimmed id: %v", err)
 	}
-	if _, err := NewKeySet(map[string]*rsa.PublicKey{
-		strings.Repeat("k", MaxKeyIDLength+1): &key.PublicKey,
-	}); err == nil {
-		t.Fatal("NewKeySet accepted overlong key id")
+	if _, ok := set.Lookup("v1"); !ok {
+		t.Fatal("v1 not found after trimming")
+	}
+}
+
+// decodeWeakPublicKey1024 decodes the static 1024-bit PKIX public key fixture.
+func decodeWeakPublicKey1024(t *testing.T) *rsa.PublicKey {
+	t.Helper()
+	block, _ := pem.Decode([]byte(weakPublicKeyPEM1024))
+	if block == nil {
+		t.Fatal("failed to decode weak public key PEM fixture")
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		t.Fatalf("failed to parse weak public key fixture: %v", err)
+	}
+	key, ok := parsed.(*rsa.PublicKey)
+	if !ok {
+		t.Fatal("weak public key fixture is not an RSA key")
+	}
+	return key
+}
+
+func TestNewKeySetRejectsWeakKey(t *testing.T) {
+	// Static throwaway 1024-bit fixture: asserts the verifier-side RSA floor.
+	weakKey := decodeWeakPublicKey1024(t)
+	if _, err := NewKeySet(map[string]*rsa.PublicKey{"v1": weakKey}); err == nil {
+		t.Fatal("NewKeySet accepted a 1024-bit key")
+	}
+}
+
+func TestParsePublicKeyPEMAcceptsStrongKey(t *testing.T) {
+	if _, err := ParsePublicKeyPEM(mustPublicPEM(t, mustRSAPrivate(t))); err != nil {
+		t.Fatalf("ParsePublicKeyPEM rejected a 2048-bit key: %v", err)
+	}
+}
+
+func TestParsePublicKeyPEMRejectsWeakPKIX(t *testing.T) {
+	key, err := ParsePublicKeyPEM(weakPublicKeyPEM1024)
+	if err == nil {
+		t.Fatal("ParsePublicKeyPEM accepted a 1024-bit PKIX public key")
+	}
+	if key != nil {
+		t.Fatal("ParsePublicKeyPEM returned a non-nil key alongside the weak-key error")
+	}
+}
+
+func TestParsePublicKeyPEMRejectsWeakCertificate(t *testing.T) {
+	certKey, err := ParsePublicKeyPEM(weakCertPEM1024)
+	if err == nil {
+		t.Fatal("ParsePublicKeyPEM accepted a 1024-bit certificate key")
+	}
+	if certKey != nil {
+		t.Fatal("ParsePublicKeyPEM returned a non-nil key alongside the weak certificate error")
+	}
+}
+
+func TestParseKeySetJSONRejectsWeakKey(t *testing.T) {
+	cases := []struct {
+		name string
+		pem  string
+	}{
+		{"pkix", weakPublicKeyPEM1024},
+		{"certificate", weakCertPEM1024},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]string{"v1": tc.pem})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParseKeySetJSON(string(raw)); err == nil {
+				t.Fatal("ParseKeySetJSON accepted a 1024-bit public key")
+			}
+		})
 	}
 }
 

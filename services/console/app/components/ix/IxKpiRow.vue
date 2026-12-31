@@ -24,22 +24,20 @@ withDefaults(
 
 <style scoped>
 .ix-kpi-row {
-  display: flex;
+  display: grid;
   flex: none;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+  gap: 0.75rem;
   margin: 0;
-  border: 1px solid var(--ix-line);
-  border-radius: 10px;
-  background: var(--ix-surface);
-  overflow: hidden;
 }
 
 .ix-kpi-row[data-wrap="true"] {
-  flex-wrap: wrap;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
 }
 
 @media (max-width: 767px) {
   .ix-kpi-row {
-    flex-wrap: wrap;
+    gap: 0.5rem;
   }
 }
 </style>

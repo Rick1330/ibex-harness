@@ -33,7 +33,7 @@ withDefaults(
   align-items: center;
   gap: 0.375rem;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 5px;
   padding: 0 0.5rem;
   font-family: var(--font-sans);
   font-size: 0.75rem;

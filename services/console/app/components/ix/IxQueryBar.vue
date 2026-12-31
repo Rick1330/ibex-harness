@@ -105,8 +105,8 @@ defineExpose({ focus })
   flex: none;
   align-items: center;
   gap: 0.5rem;
-  border: 1px solid var(--ix-line-strong);
-  border-radius: 10px;
+  border: 1px solid var(--ix-line);
+  border-radius: 7px;
   padding: 0 0.75rem;
   background: var(--ix-surface);
 }

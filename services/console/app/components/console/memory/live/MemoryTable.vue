@@ -319,7 +319,8 @@ function statusDot(status: MemoryRow["status"]): string {
 }
 
 .memory-card[data-selected="true"] {
-  background: var(--ix-raised);
+  background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
+  box-shadow: inset 2px 0 0 var(--ix-oxide);
 }
 
 .memory-card:focus-visible {
@@ -420,9 +421,20 @@ function statusDot(status: MemoryRow["status"]): string {
   transition: background-color 120ms ease;
 }
 
-.memory-table tbody tr[data-memory-row]:hover,
-.memory-table tbody tr[data-selected="true"] {
+.memory-table tbody tr[data-memory-row]:hover {
   background: var(--ix-raised);
+}
+
+.memory-table tbody tr[data-selected="true"] {
+  background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
+}
+
+.memory-table tbody tr[data-selected="true"]:hover {
+  background: color-mix(in srgb, var(--ix-oxide) 10%, var(--ix-surface));
+}
+
+.memory-table tbody tr[data-selected="true"] td:first-child {
+  box-shadow: inset 2px 0 0 var(--ix-oxide);
 }
 
 .memory-table tbody tr.memory-group th {
