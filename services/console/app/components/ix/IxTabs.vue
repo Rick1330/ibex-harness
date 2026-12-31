@@ -123,6 +123,7 @@ function onKeydown(event: KeyboardEvent): void {
 .ix-tabs {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: stretch;
   gap: 2px;
   border-bottom: 1px solid var(--ix-line);

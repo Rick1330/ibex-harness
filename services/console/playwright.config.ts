@@ -15,6 +15,7 @@ export default defineConfig({
   testIgnore: [
     "live-d1.spec.ts",
     "live-parity.spec.ts",
+    "live-parity-detail.spec.ts",
     "login-journey.spec.ts",
     "tenant-journey.spec.ts",
     "live-agent-mutation.spec.ts",

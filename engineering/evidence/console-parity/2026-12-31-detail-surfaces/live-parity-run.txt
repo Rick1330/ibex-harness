@@ -1,0 +1,46 @@
+[WebServer] (node:555254) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  (node:555327) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use node --trace-warnings ... to show where the warning was created)
+[WebServer] 
+
+Running 21 tests using 1 worker
+
+(node:557514) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 e2e/live-parity.spec.ts:68:1 › live parity: warm tokens, oxide annotation, shell geometry and brand mark (11.9s)
+  ✓   2 e2e/live-parity.spec.ts:139:1 › live parity: overview chart readouts, bucket selection and chart data use the live timeseries (7.6s)
+  ✓   3 e2e/live-parity.spec.ts:210:1 › live parity: explore renders the live list, served preview duration and both themes (8.3s)
+  ✓   4 e2e/live-parity.spec.ts:252:1 › live parity: explore holds at the mobile width in both themes (6.0s)
+  ✓   5 e2e/live-parity.spec.ts:275:1 › live parity: agents detail stays live and axe-clean in both themes (8.3s)
+  ✓   6 e2e/live-parity.spec.ts:298:1 › live parity: agents list saved views, columns, selection and preview stay live (9.4s)
+  ✓   7 e2e/live-parity.spec.ts:374:1 › live parity: agents list holds at the mobile width in both themes (5.4s)
+  ✓   8 e2e/live-parity.spec.ts:397:1 › live parity: sessions chart inspects buckets without brushing, previews served latency and stays live (9.7s)
+  ✓   9 e2e/live-parity.spec.ts:453:1 › live parity: sessions list holds at the mobile width in both themes (6.2s)
+  ✓  10 e2e/live-parity.spec.ts:476:1 › live parity: warm canvas and shell hold at the mobile width (6.5s)
+  ✓  11 e2e/live-parity.spec.ts:501:1 › live parity: memories explain served status, link the session and rove row selection (10.0s)
+  ✓  12 e2e/live-parity.spec.ts:565:1 › live parity: memories cards hold at the mobile width in both themes (6.2s)
+  ✓  13 e2e/live-parity.spec.ts:594:1 › live parity: directives show rows, column switches and an open-directive route (9.3s)
+  ✓  14 e2e/live-parity.spec.ts:641:1 › live parity: directives hold at the mobile width in both themes (5.6s)
+  ✓  15 e2e/live-parity.spec.ts:663:1 › live parity: evidence renders live summary reads, holds at 390 and stays axe-clean (9.8s)
+  ✓  16 e2e/live-parity.spec.ts:697:1 › live parity: platform renders live verdict, dependencies, tabs and re-read in both themes (10.0s)
+  ✓  17 e2e/live-parity.spec.ts:750:1 › live parity: settings preview keeps state overrides, section navigation and mobile layout (37.1s)
+  ✓  18 e2e/live-parity.spec.ts:820:1 › live parity: policies catalogue is snapshot-aware and preserves snapshot/return links (13.7s)
+  ✓  19 e2e/live-parity.spec.ts:876:1 › live parity: policies catalogue cards hold at the mobile width in both themes (6.1s)
+[WebServer] 
+[WebServer]  WARN  [console.warn] [NUXT_E1005] Error caught during app initialization.
+[WebServer] ╰▶ fix: Check your plugins, app:created, and app:beforeMount hooks for unhandled errors.
+[WebServer] 
+[WebServer] 
+[WebServer]  WARN  [console.warn] [VUE_ROUTER_R0011] Unexpected error when starting the router:
+[WebServer] ╰▶ fix: Inspect the actual cause; a navigation guard or async component likely threw during the initial navigation.
+[WebServer] 
+[WebServer] 
+[WebServer]  WARN  [console.warn] [NUXT_E1005] Error caught during app initialization.
+[WebServer] ╰▶ fix: Check your plugins, app:created, and app:beforeMount hooks for unhandled errors.
+[WebServer] 
+  ✓  20 e2e/live-parity.spec.ts:902:1 › live parity: login preview states stay read-only, axe-clean and hold at 390 (16.1s)
+  ✓  21 e2e/live-parity.spec.ts:985:1 › live parity: coverage reports all contracts, summary counts and mobile layout in both themes (9.0s)
+
+  21 passed (4.2m)

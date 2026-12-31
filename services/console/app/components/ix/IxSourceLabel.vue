@@ -28,6 +28,7 @@ withDefaults(
 .ix-source {
   display: inline-flex;
   min-width: 0;
+  max-width: 100%;
   align-items: baseline;
   gap: 0.3125rem;
   font-family: var(--font-mono);
@@ -43,6 +44,7 @@ withDefaults(
 }
 
 .ix-source-path {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

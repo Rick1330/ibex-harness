@@ -97,7 +97,7 @@ function runHref(runId: string): string {
     </div>
 
     <div v-else class="overflow-hidden rounded-lg border border-line-subtle bg-surface-1">
-      <div class="ix-scroll overflow-x-auto">
+      <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Runs that fired this rule, scrollable">
         <table class="ix-agent-table" aria-label="Runs that fired this rule">
           <thead>
             <tr>

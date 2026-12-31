@@ -90,7 +90,14 @@ function edgeLabel(edge: OperatorMemoryLineageEdge): string {
             }"
           >
             <span class="flex items-center gap-1.5">
-              <span class="text-[0.6875rem] font-medium tracking-wide text-fg-3 uppercase">{{ node.label }}</span>
+              <span
+                class="text-[0.6875rem] font-medium tracking-wide uppercase"
+                :class="{
+                  'text-memory-ink': node.tone === 'memory',
+                  'text-warn-ink': node.tone === 'warn',
+                  'text-fg-3': node.tone === 'neutral',
+                }"
+              >{{ node.label }}</span>
               <IxProposedChip v-if="node.proposed" subject="source" />
             </span>
             <span class="text-xs leading-5 text-fg-1">{{ node.detail }}</span>
