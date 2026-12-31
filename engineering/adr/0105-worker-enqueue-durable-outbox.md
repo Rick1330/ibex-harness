@@ -142,9 +142,20 @@ task soft limit is 120s and the hard limit is 180s. The request path's inline
 dispatch after commit remains best-effort and does not ack the outbox row, so
 the same `task_id` may be published by the request path and again by the beat
 dispatcher before the ack; at-least-once dispatch is the accepted limit. The
-dispatcher batch also prunes poison rows past the 30-day floor. The
-`worker.extraction.enqueue` reconcile hook is still deferred to slice 3, and
-GAP-001 remains open.
+dispatcher batch also prunes poison rows past the 30-day floor.
+
+Phase 1 slice 3 registers the `worker.extraction.enqueue` reconcile hook in
+`services/worker/app/idempotency_reconcile.py` (`DEFAULT_RECONCILE_HOOKS`)
+using the shared release hook, with no custom verifier (least-privilege
+invariant). The invariant is that atomic outbox insert plus finalize means a
+reconciling or expired `worker.extraction.enqueue` ledger row proves no outbox
+row committed; finalized rows are not claim candidates, and the outbox row
+lookup remains the replay identity. Pre-slice-2 legacy
+`worker.extraction.enqueue` rows used dispatch-then-finalize, so an expired
+claimed row may coexist with an already-published task: registering the hook
+accepts at-least-once redelivery for those historical rows, bounded by the
+existing extraction per-turn idempotency (decision §3). `chat.completion` and
+`session.terminate` stay unregistered (ADR-0104 §4). GAP-001 remains open.
 
 ## References
 

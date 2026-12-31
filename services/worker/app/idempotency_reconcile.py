@@ -240,12 +240,15 @@ def _release_hook(candidate: ReconcileCandidate) -> ReconcileDecision:
 
 # Fixed registry keyed by the server-assigned operation_scope. Only operations
 # whose effect is proven absent under an atomic transaction are registered.
-# ``worker.extraction.enqueue`` is deliberately absent until its durable outbox
-# makes finalize atomic (ADR-0105); ``chat.completion`` and ``session.terminate``
-# are uncertain-effect operations and stay out of automatic reconciliation.
+# ``worker.extraction.enqueue`` is registered now that ADR-0105 slice 2 commits
+# the durable outbox insert and ledger finalize in one transaction, so a
+# reconciling/expired claim proves no outbox row committed. ``chat.completion``
+# and ``session.terminate`` remain uncertain-effect operations and stay out of
+# automatic reconciliation (ADR-0104 §4).
 DEFAULT_RECONCILE_HOOKS: dict[str, ReconcileHook] = {
     "memory.create": _release_hook,
     "management.agent.mutation": _release_hook,
+    "worker.extraction.enqueue": _release_hook,
 }
 
 
