@@ -114,10 +114,8 @@ func decodeKeySetEntry(dec *json.Decoder, decoded map[string]string) error {
 	if err != nil {
 		return fmt.Errorf("policysnapshot: key set JSON: %w", err)
 	}
-	id, ok := keyTok.(string)
-	if !ok {
-		return fmt.Errorf("policysnapshot: key set JSON: expected string key")
-	}
+	// JSON object member names are strings; Token enforces this grammar.
+	id := keyTok.(string)
 	if _, exists := decoded[id]; exists {
 		return fmt.Errorf("policysnapshot: duplicate key id %q", id)
 	}
