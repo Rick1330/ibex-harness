@@ -3,12 +3,12 @@
   "benchmark": "ranking_quality",
   "runs": [
     {
-      "sha": "0ed7760bc2145503611904fe3b61ccf970f8fe64",
-      "short_sha": "0ed7760",
-      "timestamp": "2026-12-31T11:54:19.013768+00:00",
+      "sha": "bfad0b14bf46d4d053716d0a2f8a7aa1d87f06be",
+      "short_sha": "bfad0b1",
+      "timestamp": "2026-12-31T17:02:18.298911+00:00",
       "branch": "main",
-      "run_number": 2287,
-      "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/52959684942",
+      "run_number": 2319,
+      "run_url": "https://github.com/Rick1330/ibex-harness/actions/runs/53004270201",
       "gold_set": "v1",
       "query_count": 20,
       "memory_count": 51,
@@ -52,7 +52,7 @@
       "provenance": {
         "status": "recorded",
         "producer": "benchmarks/memory/provenance.py",
-        "runner_cpu_model": "AMD EPYC 9V74 80-Core Processor",
+        "runner_cpu_model": "AMD EPYC 7763 64-Core Processor",
         "runner_cpu_count": 4,
         "runner_ram_mib": 15983,
         "corpus_hash": "5db8becdf6d24ad2e10efa7ca1ead4c1d43d961ed378e228366193d5064d4b92",
