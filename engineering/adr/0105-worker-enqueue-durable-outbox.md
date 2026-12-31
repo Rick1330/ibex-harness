@@ -127,6 +127,25 @@ explicit-abandon path (including whether it should scrub to a retained tombstone
 versus delete) plus any related scrub/abandon API is deferred to a later slice
 change that would need its own migration and decision record.
 
+Phase 1 slice 2 lands the dispatcher side: `services/worker/app/enqueue_dispatch.py`
+and the maintenance task `ibex.worker.extraction.dispatch_worker_enqueue`
+(`services/worker/app/tasks/enqueue_dispatch.py`, registered in task names,
+routes, the beat schedule, and the contract-registry events row). The dispatcher
+claims one row at a time via `claim_pending(limit=1, lease=60s)` for at most 8
+rows per batch, validates the stored payload as the full normalized task kwargs
+encoded as compact UTF-8 JSON no larger than 1 MiB (object with `org_id`,
+`agent_id`, `session_id`, and normalized `turns`, matching the row columns), and
+performs begin/deliver/ack-or-failure transitions in one
+`ibex_enqueue_dispatch` transaction per row. Retry delays use base 30s, cap
+3600s, a jitter fraction of 0.25, and a terminal poison state at 8 attempts; the
+task soft limit is 120s and the hard limit is 180s. The request path's inline
+dispatch after commit remains best-effort and does not ack the outbox row, so
+the same `task_id` may be published by the request path and again by the beat
+dispatcher before the ack; at-least-once dispatch is the accepted limit. The
+dispatcher batch also prunes poison rows past the 30-day floor. The
+`worker.extraction.enqueue` reconcile hook is still deferred to slice 3, and
+GAP-001 remains open.
+
 ## References
 
 - [GAP-001 gap register](../architecture-v2/18-gap-register.md) and [V1 completion matrix](../architecture-v2/39-v1-completion-matrix-2026-12-06.md) (C8e)

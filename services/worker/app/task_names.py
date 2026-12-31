@@ -10,6 +10,7 @@ TASK_BUDGET_SPENT_ROLLUP = "ibex.worker.billing.budget_spent_rollup"
 TASK_BUDGET_RESERVATION_SWEEP = "ibex.worker.billing.budget_reservation_sweep"
 TASK_DELIVER_USAGE_EXPORT = "ibex.worker.billing.deliver_usage_export"
 TASK_APPLY_CAPTURE_REDACTION = "ibex.privacy.apply_capture_redaction"
+TASK_DISPATCH_WORKER_ENQUEUE = "ibex.worker.extraction.dispatch_worker_enqueue"
 
 ALL_TASK_NAMES: tuple[str, ...] = (
     TASK_EXTRACT_SESSION_MEMORIES,
@@ -22,4 +23,5 @@ ALL_TASK_NAMES: tuple[str, ...] = (
     TASK_BUDGET_RESERVATION_SWEEP,
     TASK_DELIVER_USAGE_EXPORT,
     TASK_APPLY_CAPTURE_REDACTION,
+    TASK_DISPATCH_WORKER_ENQUEUE,
 )

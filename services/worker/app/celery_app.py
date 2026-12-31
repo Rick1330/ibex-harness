@@ -13,6 +13,7 @@ from app.task_names import (
     TASK_BUDGET_RESERVATION_SWEEP,
     TASK_BUDGET_SPENT_ROLLUP,
     TASK_DELIVER_USAGE_EXPORT,
+    TASK_DISPATCH_WORKER_ENQUEUE,
     TASK_EXTRACT_SESSION_MEMORIES,
     TASK_LIFECYCLE_ERASE_MEMORY,
     TASK_MAINTENANCE_RETENTION_SWEEP,
@@ -34,6 +35,7 @@ TASK_ROUTES: dict[str, dict[str, str]] = {
     TASK_BUDGET_RESERVATION_SWEEP: {"queue": "maintenance"},
     TASK_DELIVER_USAGE_EXPORT: {"queue": "maintenance"},
     TASK_APPLY_CAPTURE_REDACTION: {"queue": "maintenance"},
+    TASK_DISPATCH_WORKER_ENQUEUE: {"queue": "maintenance"},
 }
 
 DEFAULT_QUEUE_NAME = "celery"
@@ -55,81 +57,71 @@ def _build_task_queues() -> tuple[Queue, ...]:
     return tuple(queues)
 
 
+_BEAT_TASKS: tuple[tuple[str, str], ...] = (
+    ("reconcile-usage-actuals", TASK_RECONCILE_USAGE_ACTUALS),
+    ("budget-spent-rollup", TASK_BUDGET_SPENT_ROLLUP),
+    ("budget-reservation-sweep", TASK_BUDGET_RESERVATION_SWEEP),
+    ("usage-export-delivery", TASK_DELIVER_USAGE_EXPORT),
+    ("worker-enqueue-dispatch", TASK_DISPATCH_WORKER_ENQUEUE),
+    # Same cadence as the reservation reaper: an undelivered erasure is
+    # work that has to converge, and a slower beat only delays the retry
+    # the outbox row already scheduled for itself.
+    # Retention is a window, not a deadline: a slow beat only delays
+    # the scrub, and the sweep is idempotent, so the shared cadence is
+    # enough. It runs on every deployment, including one with no
+    # ClickHouse DSN (the Postgres windows still apply).
+    ("retention-sweep", TASK_MAINTENANCE_RETENTION_SWEEP),
+    ("reconcile-idempotency", TASK_RECONCILE_IDEMPOTENCY),
+    ("lifecycle-erase-memory", TASK_LIFECYCLE_ERASE_MEMORY),
+)
+
+
+def _beat_schedule(seconds: float) -> dict[str, dict[str, object]]:
+    return {
+        name: {
+            "task": task,
+            "schedule": schedule(run_every=seconds),
+            "options": {"queue": "maintenance"},
+        }
+        for name, task in _BEAT_TASKS
+    }
+
+
+def _celery_conf(cfg: Settings) -> dict[str, object]:
+    return {
+        "broker_url": cfg.resolved_broker_url,
+        "result_backend": cfg.resolved_result_backend,
+        "task_serializer": "json",
+        "result_serializer": "json",
+        "accept_content": ["json"],
+        "task_ignore_result": True,
+        "result_expires": cfg.result_expires_seconds,
+        "task_acks_late": True,
+        "task_reject_on_worker_lost": True,
+        "worker_concurrency": cfg.worker_concurrency,
+        "worker_prefetch_multiplier": cfg.worker_prefetch_multiplier,
+        "worker_max_tasks_per_child": cfg.worker_max_tasks_per_child,
+        "worker_hostname": cfg.worker_hostname,
+        "task_queues": _build_task_queues(),
+        "task_routes": TASK_ROUTES,
+        "task_default_queue": "maintenance",
+        "task_create_missing_queues": False,
+        "broker_transport_options": {
+            "priority_steps": list(range(EXTRACTION_MAX_PRIORITY)),
+            "queue_order_strategy": "priority",
+        },
+        "task_queue_max_priority": EXTRACTION_MAX_PRIORITY,
+        "beat_schedule": _beat_schedule(cfg.maintenance_beat_seconds),
+        "imports": ("app.tasks",),
+    }
+
+
 def create_celery_app(settings: Settings | None = None) -> Celery:
     """Build a configured Celery app (broker, queues, routes, beat)."""
     configure_logging()
     cfg = settings or get_settings()
-
     celery = Celery("ibex_worker")
-    celery.conf.update(
-        broker_url=cfg.resolved_broker_url,
-        result_backend=cfg.resolved_result_backend,
-        task_serializer="json",
-        result_serializer="json",
-        accept_content=["json"],
-        task_ignore_result=True,
-        result_expires=cfg.result_expires_seconds,
-        task_acks_late=True,
-        task_reject_on_worker_lost=True,
-        worker_concurrency=cfg.worker_concurrency,
-        worker_prefetch_multiplier=cfg.worker_prefetch_multiplier,
-        worker_max_tasks_per_child=cfg.worker_max_tasks_per_child,
-        worker_hostname=cfg.worker_hostname,
-        task_queues=_build_task_queues(),
-        task_routes=TASK_ROUTES,
-        task_default_queue="maintenance",
-        task_create_missing_queues=False,
-        broker_transport_options={
-            "priority_steps": list(range(EXTRACTION_MAX_PRIORITY)),
-            "queue_order_strategy": "priority",
-        },
-        task_queue_max_priority=EXTRACTION_MAX_PRIORITY,
-        beat_schedule={
-            "reconcile-usage-actuals": {
-                "task": TASK_RECONCILE_USAGE_ACTUALS,
-                "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
-                "options": {"queue": "maintenance"},
-            },
-            "budget-spent-rollup": {
-                "task": TASK_BUDGET_SPENT_ROLLUP,
-                "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
-                "options": {"queue": "maintenance"},
-            },
-            "budget-reservation-sweep": {
-                "task": TASK_BUDGET_RESERVATION_SWEEP,
-                "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
-                "options": {"queue": "maintenance"},
-            },
-            "usage-export-delivery": {
-                "task": TASK_DELIVER_USAGE_EXPORT,
-                "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
-                "options": {"queue": "maintenance"},
-            },
-            # Same cadence as the reservation reaper: an undelivered erasure is
-            # work that has to converge, and a slower beat only delays the retry
-            # the outbox row already scheduled for itself.
-            # Retention is a window, not a deadline: a slow beat only delays
-            # the scrub, and the sweep is idempotent, so the shared cadence is
-            # enough. It runs on every deployment, including one with no
-            # ClickHouse DSN (the Postgres windows still apply).
-            "retention-sweep": {
-                "task": TASK_MAINTENANCE_RETENTION_SWEEP,
-                "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
-                "options": {"queue": "maintenance"},
-            },
-            "reconcile-idempotency": {
-                "task": TASK_RECONCILE_IDEMPOTENCY,
-                "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
-                "options": {"queue": "maintenance"},
-            },
-            "lifecycle-erase-memory": {
-                "task": TASK_LIFECYCLE_ERASE_MEMORY,
-                "schedule": schedule(run_every=cfg.maintenance_beat_seconds),
-                "options": {"queue": "maintenance"},
-            },
-        },
-        imports=("app.tasks",),
-    )
+    celery.conf.update(_celery_conf(cfg))
     celery.set_default()
     return celery
 
