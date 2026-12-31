@@ -15,7 +15,7 @@ import {
 } from "~~/shared/operator/explore-query"
 import { QUERY_PARAMS, queryStateFromSearchParams, queryStateToSearchParams, serialiseClause, type QueryClause, type QueryState } from "@/lib/query"
 import { formatDuration } from "@/lib/format"
-import { formatGovernClock, formatGovernNumber } from "@/lib/govern-format"
+import { formatGovernClock, formatGovernNumber, formatGovernStamp } from "@/lib/govern-format"
 import { refreshReads, type ReadRefresher } from "@/lib/refresh-reads"
 
 export type TraceStatus = OperatorTrace["status"]
@@ -327,6 +327,36 @@ export type ExploreRunRow = {
   publication: TracePublication
   startedAt: string
   atLabel: string
+}
+
+export type ExplorePreviewFact = { label: string; value: string; exposed: boolean }
+
+/**
+ * The preview panel's key/value rows for one selected run.
+ *
+ * Duration is served by `operator.trace-list.v1`, so it renders the helper
+ * format used elsewhere and an honest dash only when the row carried null.
+ * Model, directive and recall stay not exposed: that contract does not carry
+ * them.
+ */
+export function explorePreviewFacts(row: ExploreRunRow | null): ExplorePreviewFact[] {
+  if (!row) return []
+  return [
+    {
+      label: "Agent",
+      value: row.agentName ?? (row.agentId ? row.agentId.slice(0, 8) : "—"),
+      exposed: Boolean(row.agentName || row.agentId),
+    },
+    {
+      label: "Duration",
+      value: row.durationMs === null ? "—" : formatDuration(row.durationMs),
+      exposed: row.durationMs !== null,
+    },
+    { label: "Model", value: "not exposed", exposed: false },
+    { label: "Directive", value: "not exposed", exposed: false },
+    { label: "Recalled", value: "not exposed", exposed: false },
+    { label: "Started", value: formatGovernStamp(row.startedAt), exposed: true },
+  ]
 }
 
 function durationTone(completeness: TraceCompleteness): ExploreRunRow["completenessTone"] {

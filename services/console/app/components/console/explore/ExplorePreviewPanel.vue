@@ -3,21 +3,22 @@ import { computed } from "vue"
 import { ArrowUpRight } from "@lucide/vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
-import { formatGovernStamp } from "@/lib/govern-format"
 import {
   COMPLETENESS_MEANING,
   EXPLORE_TRACE_DETAIL_CONTRACT,
+  explorePreviewFacts,
   type ExploreRunRow,
 } from "@/lib/explore-view"
 
 /**
  * The Explore preview (board 12, right column).
  *
- * The board shows the selected run's identity, a Timeline, five key/value rows
- * and one dashed row for completion. The list contract carries no spans, model,
- * directive or recall fields, so those rows keep the board's position and the
- * not-exposed marker instead of a value. Memory and completion text are outside
- * this contract, so completion is a marker too.
+ * The board shows the selected run's identity, a Timeline, served key/value rows
+ * and one dashed row for completion. Duration is served by the list contract;
+ * the contract carries no spans, model, directive or recall fields, so those
+ * rows keep the board's position and the not-exposed marker instead of a value.
+ * Memory and completion text are outside this contract, so completion is a
+ * marker too.
  */
 const props = defineProps<{ row: ExploreRunRow | null; returnTo: string }>()
 
@@ -27,17 +28,7 @@ const detailHref = computed(() =>
   props.row ? `/explore/r/${encodeURIComponent(props.row.id)}?return=${encodeURIComponent(props.returnTo)}` : null,
 )
 
-const facts = computed(() => {
-  const row = props.row
-  if (!row) return []
-  return [
-    { label: "Agent", value: row.agentName ?? (row.agentId ? row.agentId.slice(0, 8) : "—"), exposed: Boolean(row.agentName || row.agentId) },
-    { label: "Model", value: "not exposed", exposed: false },
-    { label: "Directive", value: "not exposed", exposed: false },
-    { label: "Recalled", value: "not exposed", exposed: false },
-    { label: "Started", value: formatGovernStamp(row.startedAt), exposed: true },
-  ]
-})
+const facts = computed(() => explorePreviewFacts(props.row))
 </script>
 
 <template>
