@@ -188,14 +188,17 @@ saved views and URL state are untouched.
 
 **Test-only fixture.** `e2e/live-stack.mjs` serves contract-valid `operator.timeseries.read.v1` responses at
 `/v1/operator/timeseries` for `metric=runs` (runs/errors series), `metric=latency` (p50/p95 series) and
-`metric=sessions` (sessions series), honouring the requested `bucket` (15m/1h/6h/1d; default 1h) over the
-requested window (default 24 h), and returns a stable 400 envelope for an unknown metric, bucket or range.
-The fixture trace row now carries its org's `agent_id` so the Explore
-agent join is exercised. Live parity coverage asserts chart readouts, keyboard/pointer selection, the Chart
-data tables (24 rows each), that an Explore chart click selects without writing a brush range, and Explore's
-served preview Duration plus screenshots at 1600 and 390 in both themes. These tests use the live trace read;
-the pre-existing development-only illustrative console-demo fallback (ADR-0089 §4, labelled illustrative)
-is unchanged and is not used as a production fallback.
+`metric=sessions` (sessions series). It mirrors the producer policy: observed time captured independently of
+`to`; the default 24 h window selects 15m buckets; spans over 90 days and unknown metric/bucket are rejected
+with 400; a grid over 750 points widens the bucket instead of truncating; retention is measured from the
+observation time (`covers_from` pushed forward, no points for an expired window); and points are
+grid-aligned with clipped edges marked `complete: false`. The fixture trace row now carries its org's
+`agent_id` so the Explore agent join is exercised. Live parity coverage asserts chart readouts,
+keyboard/pointer selection, the Chart data tables (96–97 rows each for the 24 h / 15m default), that an
+Explore chart click selects without writing a brush range, and Explore's served preview Duration plus
+screenshots at 1600 and 390 in both themes. These tests use the live trace read; the pre-existing
+development-only illustrative console-demo fallback (ADR-0089 §4, labelled illustrative) is unchanged and
+is not used as a production fallback.
 
 **Remaining parity work (PR 3–PR 6):** list surfaces (Agents, Sessions, Memories, Evidence, Directives,
 Policies), detail tabs and the run inspector, platform and preview surfaces, broader chart restyling beyond

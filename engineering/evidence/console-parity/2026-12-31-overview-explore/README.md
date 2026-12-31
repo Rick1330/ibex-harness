@@ -9,7 +9,7 @@ breakpoint, page-data, status-claim or mutation changes.
 ## What the screenshots show
 
 Captured by `services/console/e2e/live-parity.spec.ts` over the live loopback stack (`playwright.live.config.ts`
--> `e2e/live-stack.mjs`, which now serves test-only `runs`, `latency` and `sessions` timeseries fixtures), with
+-> `e2e/live-stack.mjs`, which now serves test-only `runs`, `latency` and `sessions` timeseries fixtures matching the producer default-bucket, widening, retention and grid policy), with
 `IBEX_PARITY_SCREENSHOT_DIR` pointing here. They use the live-stack stand-in API fixtures (not production data):
 
 | File | Surface | Viewport | Theme |
@@ -28,17 +28,17 @@ agents detail shots are the existing PR 1 parity capture kept in the same run.
 
 Executed from the worktree root on 2026-12-31:
 
-- `pnpm --filter @ibex/console test` -> 101 files, 1162 tests passed.
+- `pnpm --filter @ibex/console test` -> 102 files, 1166 tests passed.
 - `pnpm --filter @ibex/console typecheck` -> exit 0.
 - `pnpm --filter @ibex/console lint` -> 0 errors, 30 pre-existing warnings.
 - `pnpm --filter @ibex/console check:surfaces` -> 2 files, 16 tests passed.
 - `IBEX_PARITY_SCREENSHOT_DIR="$PWD/engineering/evidence/console-parity/2026-12-31-overview-explore" pnpm --filter @ibex/console exec playwright test -c playwright.live.config.ts live-parity.spec.ts` -> **6 passed (1.2m)**; raw output in `live-parity-run.txt`.
-- `pnpm --filter @ibex/console exec playwright test -c playwright.live.config.ts live-d1.spec.ts` -> **12 passed (2.0m)** (existing live D1/D2 reads remain green after the Overview layout and timeseries fixture changes).
+- `pnpm --filter @ibex/console exec playwright test -c playwright.live.config.ts live-d1.spec.ts` -> **12 passed (1.8m)** (existing live D1/D2 reads remain green after the Overview layout and timeseries fixture changes).
 - `python3 infra/scripts/check-status-vocabulary.py` -> four surfaces consistent.
 - `bash infra/scripts/agent-docs-check.sh fast` -> markdownlint clean, claims/docs checks OK.
 
 The new live-parity assertions cover: Overview keyboard and pointer bucket selection/readout, latency point
-inspection, Chart data `details` tables (24 rows each, `1h buckets`), Explore live run row + preview Duration,
+inspection, Chart data `details` tables (96–97 rows each, `15m` default buckets), Explore live run row + preview Duration,
 Explore chart click selecting a bucket without writing a brush range to the URL, axe on each surface in both
 themes, and mobile width reflow without horizontal page overflow.
 
