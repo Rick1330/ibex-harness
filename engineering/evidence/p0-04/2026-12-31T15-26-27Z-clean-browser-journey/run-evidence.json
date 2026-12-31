@@ -1,0 +1,46 @@
+{
+  "schema": "ibex.p0-04.clean-browser-journey-evidence.v1",
+  "recorded_at": "2026-12-31T15:26:27Z",
+  "code": {
+    "head": "e5746475970b6a7ff0f1b66fe5a4d9611846a7b4",
+    "tree": "31bff4ae509f1c49e0dc33c79eeb1fb818a01d3c"
+  },
+  "profile": "IBEX_REAL_PROFILE=development",
+  "command": "IBEX_REAL_PROFILE=development ../../node_modules/.bin/playwright test -c e2e/playwright.real.config.ts real-clean-browser-journey.spec.ts",
+  "stack": [
+    "postgres-test-compose",
+    "auth-service",
+    "python-api-tls",
+    "console-nuxt-nitro-tls"
+  ],
+  "not_started": [
+    "tei",
+    "memory-service",
+    "workers",
+    "clickhouse"
+  ],
+  "result": {
+    "status": "passed",
+    "tests": 2,
+    "failed": 0,
+    "duration": "1.4m"
+  },
+  "tests": [
+    {
+      "name": "a clean browser signs in, reads a live page, rotates an access cookie, and signs out",
+      "duration_s": 42.1,
+      "result": "passed"
+    },
+    {
+      "name": "development logout clears cookies but does not revoke the access token (known limitation)",
+      "duration_s": 5.7,
+      "result": "passed"
+    }
+  ],
+  "limitations": [
+    "reduced development stack; not hosted/HA or the production supported profile",
+    "development logout clears browser cookies but does not revoke the access token; P0-22 owns production-profile proof",
+    "not wired to CI (default Playwright excludes the real-stack specs; test:e2e:real has no CI caller)"
+  ],
+  "secrets_recorded": false
+}
