@@ -14,6 +14,7 @@ import {
   memoryWriteEvidence,
   useMemoryDetail,
 } from "@/lib/memory-detail"
+import { memorySessionHref } from "@/lib/memory-list"
 
 /**
  * `/memories/:id/evidence` — the Evidence tab (board 24).
@@ -31,6 +32,7 @@ const verdict = computed(() => (memory.value ? memoryEvidenceVerdict(memory.valu
 const write = computed(() => (memory.value ? memoryWriteEvidence(memory.value) : []))
 const retention = computed(() => (memory.value ? memoryRetention(memory.value) : []))
 const audit = computed(() => (memory.value ? memoryAudit(memory.value) : []))
+const sessionHref = computed(() => memorySessionHref(memory.value?.session_id ?? null))
 </script>
 
 <template>
@@ -39,7 +41,18 @@ const audit = computed(() => (memory.value ? memoryAudit(memory.value) : []))
 
     <div class="grid min-w-0 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
       <IxPanel title="Write evidence">
-        <IxKv :items="write" label="Write evidence" />
+        <IxKv :items="write" label="Write evidence">
+          <template #value="{ item }">
+            <NuxtLink
+              v-if="item.label === 'Source session' && sessionHref"
+              :to="sessionHref"
+              class="underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              {{ item.value }}
+            </NuxtLink>
+            <template v-else>{{ item.value ?? "—" }}</template>
+          </template>
+        </IxKv>
         <div class="mt-3 flex flex-col gap-1.5">
           <IxNotExposed
             v-for="item in MEMORY_WRITE_MISSING"

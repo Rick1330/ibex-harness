@@ -2,7 +2,13 @@
 import { computed } from "vue"
 import { useBreakpoint } from "@/composables/useBreakpoint"
 import MemoryContentCell from "@/components/console/memory/list/MemoryContentCell.vue"
-import { MEMORY_STATUS_LABELS, memoryColumnVisible, type MemoryColumnId } from "@/lib/memory-list"
+import {
+  MEMORY_STATUS_LABELS,
+  memoryColumnVisible,
+  memoryRowControlTarget,
+  memoryRowKeyIntent,
+  type MemoryColumnId,
+} from "@/lib/memory-list"
 import { shortId } from "@/lib/session-list"
 import type { MemoryGroup, MemoryRow } from "@/lib/memory-view"
 
@@ -32,7 +38,7 @@ const props = defineProps<{
   selectedId: string | null
 }>()
 
-const emit = defineEmits<{ select: [id: string] }>()
+const emit = defineEmits<{ select: [id: string]; focus: [id: string]; open: [id: string] }>()
 
 const { listShape } = useBreakpoint()
 const isCards = computed(() => listShape.value === "cards")
@@ -51,6 +57,20 @@ function statusDot(status: MemoryRow["status"]): string {
   if (status === "deleted") return "bg-crit"
   return "bg-fg-off"
 }
+
+function onRowClick(id: string, event: MouseEvent): void {
+  if (memoryRowControlTarget(event.target)) return
+  emit("select", id)
+}
+
+function onRowKeydown(id: string, event: KeyboardEvent): void {
+  const intent = memoryRowKeyIntent(event.key, event.target)
+  if (intent === null) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (intent === "open") emit("open", id)
+  else emit("select", id)
+}
 </script>
 
 <template>
@@ -64,9 +84,8 @@ function statusDot(status: MemoryRow["status"]): string {
       :data-memory-row="row.id"
       :data-selected="selectedId === row.id ? 'true' : undefined"
       :aria-current="selectedId === row.id ? 'true' : undefined"
-      @click="emit('select', row.id)"
-      @keydown.enter.prevent="emit('select', row.id)"
-      @keydown.space.prevent="emit('select', row.id)"
+      @click="onRowClick(row.id, $event)"
+      @keydown="onRowKeydown(row.id, $event)"
     >
       <div class="memory-card-title">
         <MemoryContentCell :row="row" :return-to="returnTo" />
@@ -212,7 +231,10 @@ function statusDot(status: MemoryRow["status"]): string {
               :key="row.id"
               :data-memory-row="row.id"
               :data-selected="selectedId === row.id ? 'true' : undefined"
-              @click="emit('select', row.id)"
+              :tabindex="selectedId === row.id ? 0 : -1"
+              @click="onRowClick(row.id, $event)"
+              @focus="emit('focus', row.id)"
+              @keydown="onRowKeydown(row.id, $event)"
             >
               <td class="relative overflow-hidden !pl-2">
                 <span
@@ -423,6 +445,11 @@ function statusDot(status: MemoryRow["status"]): string {
 
 .memory-table tbody tr[data-memory-row]:hover {
   background: var(--ix-raised);
+}
+
+.memory-table tbody tr[data-memory-row]:focus-visible {
+  outline: 2px solid var(--ix-accent);
+  outline-offset: -2px;
 }
 
 .memory-table tbody tr[data-selected="true"] {

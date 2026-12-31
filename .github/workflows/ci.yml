@@ -344,6 +344,17 @@ jobs:
       - name: Reproducibility check on published benchmark artifacts
         run: .cache/ci-jsonschema/bin/python benchmarks/scripts/check_reproducibility.py
 
+      # The provenance audit derives provenance from full git history (this job checks out
+      # with fetch-depth: 0), so --check fails closed on a shallow clone or a stale evidence
+      # file. Both commands are stdlib-only; the tests guard the read-only determinism.
+      - name: Benchmark provenance audit freshness guard
+        run: python3 benchmarks/scripts/audit_benchmark_provenance.py --check
+
+      - name: Benchmark provenance audit unit tests
+        run: |
+          set -euo pipefail
+          PYTHONPATH=benchmarks/scripts python3 -m unittest benchmarks/scripts/test_audit_benchmark_provenance.py
+
       - name: Required CI gate inventory guard
         run: bash .github/scripts/check-required-ci-gates.sh
 

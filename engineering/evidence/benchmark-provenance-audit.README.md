@@ -19,6 +19,10 @@ keys, fixed indentation, no generated timestamp. `--check` fails if the committe
 The script reuses `check_reproducibility.py`'s `ARTIFACT_KINDS` / `SHA_RE` / `PUBLISHED_DIR`
 instead of duplicating the artifact-kind registry.
 
+Both `--check` and the unit tests run in the CI `repo-guards` job (which checks out full git
+history) and in `make repo-guards`; both are stdlib-only. Keep the committed evidence file current
+when a change alters the derived audit, or the guard fails.
+
 Summary at this tree:
 - 5 artifacts, 153 runs, 2 recorded, 151 unrecorded, `newly_recorded` = 0.
 - 152 run commits exist in git; 1 proxy run names a commit absent from the repository.
