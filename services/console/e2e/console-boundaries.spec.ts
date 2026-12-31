@@ -248,9 +248,12 @@ test("settings keeps its category and section in the URL and the keyboard", asyn
 
   await page.goto("/settings?section=read-only")
   await waitForHydration(page)
-  await expect(page.getByRole("heading", { name: "Read-only", exact: true })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Write boundary", exact: true })).toBeVisible()
   await expect(
-    page.getByText("The enforced write boundary. No mutation path exists in this console.", { exact: true }),
+    page.getByText(
+      "The enforced write boundary. Only agent lifecycle actions (activate, pause, archive) write; this surface and all other Console data routes remain read-only.",
+      { exact: true },
+    ),
   ).toBeVisible()
   await expectNoAxeViolations(page)
 })

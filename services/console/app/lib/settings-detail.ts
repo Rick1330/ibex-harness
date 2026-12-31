@@ -24,7 +24,7 @@ export const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
   environments: "Environments",
   "agent-defaults": "Agent defaults",
   "data-mode": "Data mode",
-  "read-only": "Read-only",
+  "read-only": "Write boundary",
   retention: "Retention",
   privacy: "Privacy and redaction",
   "evidence-relay": "Evidence and relay",
@@ -34,7 +34,7 @@ export const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
 }
 
 /** The board's marker beside a control that belongs to the control plane. */
-export const CONTROL_PLANE_MARKER = "read-only here; change in the control plane"
+export const CONTROL_PLANE_MARKER = "this surface is read-only; change in the control plane"
 
 export type SettingsSectionLink = { id: SettingsSection; label: string }
 
@@ -77,6 +77,6 @@ export function settingsDisplayRows(effectiveTheme: "light" | "dark" | "system")
 /** The identity rows the board's About panel carries, reused in the header readout. */
 export const SETTINGS_HEADER_IDENTITY: SettingsValue[] = [
   { label: "Scope", value: "org_demo_42 · organization", mono: true },
-  { label: "Mode", value: "local · read-only", mono: true },
+  { label: "Mode", value: "local · provisional", mono: true },
   { label: "Contract set", value: "2026-11", mono: true },
 ]

@@ -3,9 +3,11 @@ import { computed } from "vue"
 import { roleChipLabel } from "@/lib/login-view"
 
 /**
- * The read-only role chip (board 10, top-bar org chip).
+ * The role chip (board 10, top-bar org chip).
  *
- * The console is read-only by structure, not by a flag, so the suffix is fixed.
+ * The Console exposes only agent lifecycle writes (activate, pause, archive)
+ * for owner/admin sessions with step-up; all other data surfaces are read-only
+ * and the overall status stays provisional. The suffix is fixed by structure.
  * A missing role is labelled `session`, never guessed from the URL or the org
  * name. Shared so the header and any future surface cannot word it differently.
  */

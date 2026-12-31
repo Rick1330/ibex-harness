@@ -373,10 +373,10 @@ describe("in-console auth presentation (board 10)", () => {
     }
   })
 
-  it("words the role chip as read-only and never invents a role", () => {
-    expect(roleChipLabel("owner")).toBe("owner · read-only")
-    expect(roleChipLabel(null)).toBe("session · read-only")
-    expect(roleChipLabel("  ")).toBe("session · read-only")
+  it("qualifies the role chip as agent-lifecycle-only and never invents a role", () => {
+    expect(roleChipLabel("owner")).toBe("owner · agent lifecycle only")
+    expect(roleChipLabel(null)).toBe("session · agent lifecycle only")
+    expect(roleChipLabel("  ")).toBe("session · agent lifecycle only")
   })
 
   it("uses the board's session-ended copy and expiry line", () => {
@@ -387,9 +387,10 @@ describe("in-console auth presentation (board 10)", () => {
 
   it("labels the shell's role chip through the shared component", () => {
     // The header renders the shared chip, so the wording cannot drift into a
-    // second copy of "· read-only".
+    // second copy of the write-boundary suffix.
     expect(HEADER).toContain("<AuthRoleChip")
     expect(HEADER).not.toContain("· read-only")
+    expect(HEADER).not.toContain("· agent lifecycle only")
     expect(HEADER).not.toContain("Session expires in")
   })
 

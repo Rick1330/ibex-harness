@@ -4,7 +4,7 @@ import type { SettingsDisplayRow } from "@/lib/settings-detail"
 /**
  * The Display panel (board 40): one row per preference, the options the board
  * draws as chips with the effective one marked. A chip is a readout, not a
- * control: the console is read-only and the theme toggle lives in the top bar.
+ * control: this surface has no write contract and the theme toggle lives in the top bar.
  */
 defineProps<{ rows: SettingsDisplayRow[] }>()
 </script>

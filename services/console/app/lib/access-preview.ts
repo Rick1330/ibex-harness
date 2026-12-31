@@ -228,7 +228,7 @@ const ACCESS_STATIC_NOTES: readonly AccessNote[] = [
   },
   {
     lead: "Role checks are server-side.",
-    body: "The capability matrix describes the intended boundary. It is not a claim that this read-only console can exercise any of those capabilities.",
+    body: "The capability matrix describes the intended boundary. It is not a claim that this surface can exercise any of those capabilities.",
   },
 ]
 

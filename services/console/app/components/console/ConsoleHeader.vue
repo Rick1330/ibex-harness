@@ -164,7 +164,7 @@ const range = computed({
         </DropdownMenuTrigger>
         <!--
           A `menu` may only own `menuitem`s, separators and groups: the identity
-          and read-only facts are one disabled item rather than loose `div`s, so
+          and provisional session facts are one disabled item rather than loose `div`s, so
           the menu is valid ARIA and the facts are still announced in order.
         -->
         <DropdownMenuContent align="end" class="w-72 p-1.5">
@@ -195,7 +195,7 @@ const range = computed({
             </span>
             <span class="mt-1.5 flex items-center gap-2 text-xs font-normal text-fg-3">
               <Lock :size="15" :stroke-width="1.75" aria-hidden="true" />
-              Read-only session · {{ config.public.ibexEnv }}
+              Provisional session · {{ config.public.ibexEnv }}
             </span>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
