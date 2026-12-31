@@ -39,8 +39,8 @@ _LINEAGE_EDGE_LIMIT = 20
 # reported as truncated rather than silently dropped.
 _LIFECYCLE_EVENT_LIMIT = 50
 
-_MEMORY_LIFECYCLE = table(
-    "memory_lifecycle_outbox",
+_MEMORY_REVISION_LEDGER = table(
+    "memory_revision_ledger",
     column("org_id"),
     column("memory_id"),
     column("revision"),
@@ -305,21 +305,21 @@ async def _memory_lifecycle(
 ) -> OperatorMemoryLifecycle:
     """The recorded transitions of this memory, newest page returned oldest-first.
 
-    ``memory_lifecycle_outbox`` is written by the memory service on every transition and was
-    previously unread by the operator plane; the history tab had nothing to show. Ordering is
-    descending and then reversed so truncation drops the oldest events rather than the newest.
+    ``memory_revision_ledger`` is the append-only history written with each outbox event by the
+    memory service or the org-purge statement. Ordering is descending and then reversed so
+    truncation drops the oldest events rather than the newest.
     """
     statement = (
         select(
-            _MEMORY_LIFECYCLE.c.revision,
-            _MEMORY_LIFECYCLE.c.event_type,
-            _MEMORY_LIFECYCLE.c.occurred_at,
+            _MEMORY_REVISION_LEDGER.c.revision,
+            _MEMORY_REVISION_LEDGER.c.event_type,
+            _MEMORY_REVISION_LEDGER.c.occurred_at,
         )
         .where(
-            _MEMORY_LIFECYCLE.c.org_id == bindparam("org_id"),
-            _MEMORY_LIFECYCLE.c.memory_id == bindparam("memory_id"),
+            _MEMORY_REVISION_LEDGER.c.org_id == bindparam("org_id"),
+            _MEMORY_REVISION_LEDGER.c.memory_id == bindparam("memory_id"),
         )
-        .order_by(_MEMORY_LIFECYCLE.c.revision.desc())
+        .order_by(_MEMORY_REVISION_LEDGER.c.revision.desc())
         .limit(_LIFECYCLE_EVENT_LIMIT + 1)
     )
     result = await session.execute(statement, {"org_id": org_id, "memory_id": memory_id})

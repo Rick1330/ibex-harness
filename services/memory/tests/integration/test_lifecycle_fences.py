@@ -65,14 +65,22 @@ async def _read_lifecycle(
     return int(row.lifecycle_revision), bool(row.tombstoned), str(row.status), row.embedding
 
 
-async def _read_outbox(
-    factory: async_sessionmaker[AsyncSession], *, org_id, memory_id
+_LIFECYCLE_TABLES = {
+    "outbox": "ibex_core.memory_lifecycle_outbox",
+    "ledger": "ibex_core.memory_revision_ledger",
+}
+
+
+async def _read_lifecycle_rows(
+    factory: async_sessionmaker[AsyncSession], *, table: str, org_id, memory_id
 ) -> list[tuple[int, str]]:
+    # Static allowlisted table names only; values are bound parameters.
+    statement = f"""SELECT revision, event_type FROM {_LIFECYCLE_TABLES[table]}
+           WHERE org_id=:org AND memory_id=:id"""
     rows = await _rows(
         factory,
         org_id,
-        """SELECT revision, event_type FROM ibex_core.memory_lifecycle_outbox
-           WHERE org_id=:org AND memory_id=:id""",
+        statement,  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
         {"org": str(org_id), "id": str(memory_id)},
     )
     return [(int(row.revision), row.event_type) for row in rows]
@@ -182,8 +190,11 @@ async def test_forget_http_scope_revision_and_tombstone_vector_fence(
             query=query,
         )
     )
-    assert await _read_outbox(
-        session_factory, org_id=org_id, memory_id=memory_id
+    assert await _read_lifecycle_rows(
+        session_factory, table="outbox", org_id=org_id, memory_id=memory_id
+    ) == [(2, "forgotten")]
+    assert await _read_lifecycle_rows(
+        session_factory, table="ledger", org_id=org_id, memory_id=memory_id
     ) == [(2, "forgotten")]
 
 
@@ -217,6 +228,12 @@ async def test_forget_outbox_failure_rolls_back_tombstone(
         session_factory, org_id=org_id, memory_id=memory_id
     )
     assert (revision, tombstoned, status) == (1, False, "active")
+    assert (
+        await _read_lifecycle_rows(
+            session_factory, table="ledger", org_id=org_id, memory_id=memory_id
+        )
+        == []
+    )
 
 
 async def test_stale_forget_mutation_emits_no_outbox_event(
@@ -240,7 +257,18 @@ async def test_stale_forget_mutation_emits_no_outbox_event(
         session_factory, org_id=org_id, memory_id=memory_id
     )
     assert (revision, tombstoned, status) == (1, False, "active")
-    assert await _read_outbox(session_factory, org_id=org_id, memory_id=memory_id) == []
+    assert (
+        await _read_lifecycle_rows(
+            session_factory, table="outbox", org_id=org_id, memory_id=memory_id
+        )
+        == []
+    )
+    assert (
+        await _read_lifecycle_rows(
+            session_factory, table="ledger", org_id=org_id, memory_id=memory_id
+        )
+        == []
+    )
 
 
 async def test_stale_extraction_session_revision_fails_before_memory_insert(
@@ -341,6 +369,67 @@ async def _after_barrier(barrier: asyncio.Barrier, factory, action):
         return await action(session)
 
 
+async def _race_supersede_vs_forget(factory, ids) -> list:
+    org_id, agent_id, target_id, new_memory_id = ids
+    barrier = asyncio.Barrier(3)
+    forget_task = asyncio.create_task(
+        _after_barrier(
+            barrier,
+            factory,
+            lambda session: forget_memory_session(
+                session,
+                ForgetMemory(
+                    org_id=org_id,
+                    agent_id=agent_id,
+                    memory_id=target_id,
+                    expected_revision=1,
+                ),
+            ),
+        )
+    )
+    supersede_task = asyncio.create_task(
+        _after_barrier(
+            barrier,
+            factory,
+            lambda session: apply_supersession_session(
+                session,
+                SupersedeApply(
+                    org_id=org_id,
+                    agent_id=agent_id,
+                    new_memory_id=new_memory_id,
+                    target_memory_id=target_id,
+                    expected_revision=1,
+                ),
+            ),
+        )
+    )
+    await barrier.wait()
+    return await asyncio.gather(forget_task, supersede_task, return_exceptions=True)
+
+
+async def _assert_one_typed_loser(factory, ids, results) -> None:
+    org_id, _agent_id, target_id, _new_memory_id = ids
+    successes = [result for result in results if not isinstance(result, BaseException)]
+    failures = [result for result in results if isinstance(result, BaseException)]
+    assert len(successes) == 1
+    assert len(failures) == 1
+    assert isinstance(failures[0], StaleLifecycleError)
+    revision, tombstoned, status, _ = await _read_lifecycle(
+        factory, org_id=org_id, memory_id=target_id
+    )
+    assert revision == 2
+    assert (tombstoned and status == "deleted") or (not tombstoned and status == "superseded")
+    expected_event = [(2, "forgotten" if tombstoned else "superseded")]
+    assert (
+        await _read_lifecycle_rows(factory, table="outbox", org_id=org_id, memory_id=target_id)
+        == expected_event
+    )
+    assert (
+        await _read_lifecycle_rows(factory, table="ledger", org_id=org_id, memory_id=target_id)
+        == expected_event
+    )
+
+
 async def test_concurrent_supersede_vs_forget_has_one_typed_loser(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -362,54 +451,9 @@ async def test_concurrent_supersede_vs_forget_has_one_typed_loser(
             "hash": f"race-{new_memory_id}",
         },
     )
-
-    barrier = asyncio.Barrier(3)
-    forget_task = asyncio.create_task(
-        _after_barrier(
-            barrier,
-            session_factory,
-            lambda session: forget_memory_session(
-                session,
-                ForgetMemory(
-                    org_id=org_id,
-                    agent_id=agent_id,
-                    memory_id=target_id,
-                    expected_revision=1,
-                ),
-            ),
-        )
-    )
-    supersede_task = asyncio.create_task(
-        _after_barrier(
-            barrier,
-            session_factory,
-            lambda session: apply_supersession_session(
-                session,
-                SupersedeApply(
-                    org_id=org_id,
-                    agent_id=agent_id,
-                    new_memory_id=new_memory_id,
-                    target_memory_id=target_id,
-                    expected_revision=1,
-                ),
-            ),
-        )
-    )
-    await barrier.wait()
-    results = await asyncio.gather(forget_task, supersede_task, return_exceptions=True)
-    successes = [result for result in results if not isinstance(result, BaseException)]
-    failures = [result for result in results if isinstance(result, BaseException)]
-    assert len(successes) == 1
-    assert len(failures) == 1
-    assert isinstance(failures[0], StaleLifecycleError)
-    revision, tombstoned, status, _ = await _read_lifecycle(
-        session_factory, org_id=org_id, memory_id=target_id
-    )
-    assert revision == 2
-    assert (tombstoned and status == "deleted") or (not tombstoned and status == "superseded")
-    assert await _read_outbox(session_factory, org_id=org_id, memory_id=target_id) == [
-        (2, "forgotten" if tombstoned else "superseded")
-    ]
+    ids = (org_id, agent_id, target_id, new_memory_id)
+    results = await _race_supersede_vs_forget(session_factory, ids)
+    await _assert_one_typed_loser(session_factory, ids, results)
 
 
 @pytest.mark.asyncio
@@ -450,8 +494,11 @@ async def test_forget_erases_content_and_child_labels(
     )
 
     await lifecycle_erasure_support.assert_erased(session_factory, fixture)
-    assert await _read_outbox(
-        session_factory, org_id=org_id, memory_id=memory_id
+    assert await _read_lifecycle_rows(
+        session_factory, table="outbox", org_id=org_id, memory_id=memory_id
+    ) == [(revision + 1, "forgotten")]
+    assert await _read_lifecycle_rows(
+        session_factory, table="ledger", org_id=org_id, memory_id=memory_id
     ) == [(revision + 1, "forgotten")]
 
 
