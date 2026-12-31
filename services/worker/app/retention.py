@@ -11,6 +11,8 @@ Three windows, one sweep, because they share a schedule and a failure mode:
 * ``idempotency_ledger`` — a replay record only needs to outlive the retry
   window it protects. Only ``finalized`` rows are removed; a live claim is
   in-flight work, and deleting it would let the caller's retry run twice.
+  ``failed_terminal`` rows are removed on a longer hold-aware window (ADR-0104);
+  ``claimed`` and ``reconciling`` rows are never removed.
 * ``usage_facts`` and ``usage_fact_events`` (ClickHouse) — financial usage facts,
   kept by month. The sweep drops whole partitions rather than deleting rows: a
   partition is the physical unit, a row-level delete rewrites parts, and a
@@ -46,7 +48,12 @@ import httpx
 from sqlalchemy import text
 
 from app.config import Settings, get_settings
-from app.db import create_engine, create_session_factory, session_unpinned
+from app.db import (
+    create_engine,
+    create_session_factory,
+    session_as_idempotency_reconcile,
+    session_unpinned,
+)
 from app.extraction.clickhouse_traces import _http_endpoint, shared_clickhouse_client
 
 logger = logging.getLogger(__name__)
@@ -61,6 +68,7 @@ _CLICKHOUSE_TIMEOUT_SECONDS = 30.0
 _SCRUB_SQL = "SELECT ibex_core.retention_scrub_failed_tasks(:before)"
 _DELETE_TASKS_SQL = "SELECT ibex_core.retention_delete_failed_tasks(:before)"
 _DELETE_LEDGER_SQL = "SELECT ibex_core.retention_delete_finalized_idempotency(:before)"
+_DELETE_TERMINAL_LEDGER_SQL = "SELECT ibex_core.retention_delete_terminal_idempotency(:before)"
 
 _USAGE_FACT_TABLES = ("usage_facts", "usage_fact_events")
 _LIST_PARTITIONS_SQL = (
@@ -76,13 +84,15 @@ _MONTH_TABLES_SQL = (
 
 
 class RetentionStore(Protocol):
-    """The three Postgres windows, each taking its own cutoff."""
+    """The four Postgres windows, each taking its own cutoff."""
 
     async def scrub_failed_tasks(self, before: datetime) -> int: ...
 
     async def delete_failed_tasks(self, before: datetime) -> int: ...
 
     async def delete_finalized_ledger(self, before: datetime) -> int: ...
+
+    async def delete_terminal_ledger(self, before: datetime) -> int: ...
 
 
 # Prospector D203 conflicts with D211; repo class docstrings have no leading blank line.
@@ -96,11 +106,12 @@ class UsageFactsPartitions(Protocol):  # noqa: D203, RUF100
 
 @dataclass(frozen=True, slots=True)
 class RetentionPolicy:
-    """The four windows, as durations so the sweep takes one clock reading."""
+    """The five windows, as durations so the sweep takes one clock reading."""
 
     scrub_after: timedelta
     delete_after: timedelta
     ledger_after: timedelta
+    terminal_ledger_after: timedelta
     keep_months: int
 
     @classmethod
@@ -109,6 +120,9 @@ class RetentionPolicy:
             scrub_after=timedelta(days=settings.failed_tasks_scrub_days),
             delete_after=timedelta(days=settings.failed_tasks_retention_days),
             ledger_after=timedelta(hours=settings.idempotency_ledger_retention_hours),
+            terminal_ledger_after=timedelta(
+                hours=settings.idempotency_terminal_retention_hours
+            ),
             keep_months=settings.usage_facts_retention_months,
         )
 
@@ -118,6 +132,7 @@ class RetentionReport:
     scrubbed: int
     deleted_tasks: int
     deleted_ledger: int
+    deleted_terminal_ledger: int
     dropped_months: tuple[str, ...]
 
     def as_dict(self) -> dict[str, Any]:
@@ -125,6 +140,7 @@ class RetentionReport:
             "scrubbed": self.scrubbed,
             "deleted_tasks": self.deleted_tasks,
             "deleted_ledger": self.deleted_ledger,
+            "deleted_terminal_ledger": self.deleted_terminal_ledger,
             "dropped_months": list(self.dropped_months),
         }
 
@@ -140,7 +156,7 @@ class NoopUsageFactsPartitions:
 
 
 class SqlAlchemyRetentionStore:
-    """Runs the three windows through their SECURITY DEFINER functions."""
+    """Runs the four Postgres windows through their SECURITY DEFINER functions."""
 
     def __init__(self, database_url: str) -> None:
         settings = SimpleNamespace(database_url=database_url) if database_url else get_settings()
@@ -155,6 +171,13 @@ class SqlAlchemyRetentionStore:
 
     async def delete_finalized_ledger(self, before: datetime) -> int:
         return await self._count(_DELETE_LEDGER_SQL, before)
+
+    async def delete_terminal_ledger(self, before: datetime) -> int:
+        # 000099 grants this function only to the reconciliation capability
+        # role, which ibex_worker may assume inside the transaction.
+        async with session_as_idempotency_reconcile(self._factory) as session:
+            result = await session.execute(text(_DELETE_TERMINAL_LEDGER_SQL), {"before": before})
+            return int(result.scalar_one())
 
     async def _count(self, statement: str, before: datetime) -> int:
         # Unpinned on purpose: the cross-tenant reach is the function owner's,
@@ -257,13 +280,14 @@ def partitions_to_drop(months: Iterable[str], cutoff: str) -> list[str]:
 
 async def _postgres_windows(
     store: RetentionStore, at: datetime, policy: RetentionPolicy
-) -> tuple[int, int, int]:
+) -> tuple[int, int, int, int]:
     # Scrub first: a row past both windows is deleted anyway, but content must
     # be gone even if the delete fails.
     scrubbed = await store.scrub_failed_tasks(at - policy.scrub_after)
     deleted_tasks = await store.delete_failed_tasks(at - policy.delete_after)
     deleted_ledger = await store.delete_finalized_ledger(at - policy.ledger_after)
-    return scrubbed, deleted_tasks, deleted_ledger
+    deleted_terminal = await store.delete_terminal_ledger(at - policy.terminal_ledger_after)
+    return scrubbed, deleted_tasks, deleted_ledger, deleted_terminal
 
 
 async def run_retention_sweep(
@@ -282,9 +306,11 @@ async def run_retention_sweep(
     """
     at = now or datetime.now(UTC)
     if store is None:
-        scrubbed = deleted_tasks = deleted_ledger = 0
+        scrubbed = deleted_tasks = deleted_ledger = deleted_terminal = 0
     else:
-        scrubbed, deleted_tasks, deleted_ledger = await _postgres_windows(store, at, policy)
+        scrubbed, deleted_tasks, deleted_ledger, deleted_terminal = await _postgres_windows(
+            store, at, policy
+        )
     dropped = tuple(
         partitions_to_drop(partitions.list_months(), month_cutoff(at, policy.keep_months))
     )
@@ -294,5 +320,6 @@ async def run_retention_sweep(
         scrubbed=scrubbed,
         deleted_tasks=deleted_tasks,
         deleted_ledger=deleted_ledger,
+        deleted_terminal_ledger=deleted_terminal,
         dropped_months=dropped,
     )

@@ -42,7 +42,9 @@ _COLUMN_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "REFERENCES")
 _APP_ROLE = "ibex_app"
 _WORKER_ROLE = "ibex_worker"
 _SERVICE_ROLE = "ibex_service"
-_WORKER_REACHABLE_ROLES = frozenset({"ibex_purge", "ibex_usage_export", "ibex_erasure"})
+_WORKER_REACHABLE_ROLES = frozenset(
+    {"ibex_purge", "ibex_usage_export", "ibex_erasure", "ibex_idempotency_reconcile"}
+)
 _DEFINER_FUNCTIONS = (
     "ibex_core.retention_scrub_failed_tasks(timestamptz)",
     "ibex_core.retention_delete_failed_tasks(timestamptz)",

@@ -28,6 +28,7 @@ _POLICY = RetentionPolicy(
     scrub_after=timedelta(days=7),
     delete_after=timedelta(days=30),
     ledger_after=timedelta(hours=24),
+    terminal_ledger_after=timedelta(days=30),
     keep_months=13,
 )
 

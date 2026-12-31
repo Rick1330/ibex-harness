@@ -83,17 +83,18 @@ type roleFlags struct {
 // formatted from a variable and a name outside the allowlist cannot reach the
 // server.
 var roleStatements = map[string]string{
-	"ibex":                "SET LOCAL ROLE ibex",
-	"ibex_app":            "SET LOCAL ROLE ibex_app",
-	"ibex_service":        "SET LOCAL ROLE ibex_service",
-	"ibex_purge":          "SET LOCAL ROLE ibex_purge",
-	"ibex_erasure":        "SET LOCAL ROLE ibex_erasure",
-	"ibex_usage_export":   "SET LOCAL ROLE ibex_usage_export",
-	"ibex_runtime":        "SET LOCAL ROLE ibex_runtime",
-	"ibex_worker":         "SET LOCAL ROLE ibex_worker",
-	"ibex_bootstrap":      "SET LOCAL ROLE ibex_bootstrap",
-	"ibex_auth":           "SET LOCAL ROLE ibex_auth",
-	"ibex_evidence_relay": "SET LOCAL ROLE ibex_evidence_relay",
+	"ibex":                       "SET LOCAL ROLE ibex",
+	"ibex_app":                   "SET LOCAL ROLE ibex_app",
+	"ibex_service":               "SET LOCAL ROLE ibex_service",
+	"ibex_purge":                 "SET LOCAL ROLE ibex_purge",
+	"ibex_erasure":               "SET LOCAL ROLE ibex_erasure",
+	"ibex_usage_export":          "SET LOCAL ROLE ibex_usage_export",
+	"ibex_idempotency_reconcile": "SET LOCAL ROLE ibex_idempotency_reconcile",
+	"ibex_runtime":               "SET LOCAL ROLE ibex_runtime",
+	"ibex_worker":                "SET LOCAL ROLE ibex_worker",
+	"ibex_bootstrap":             "SET LOCAL ROLE ibex_bootstrap",
+	"ibex_auth":                  "SET LOCAL ROLE ibex_auth",
+	"ibex_evidence_relay":        "SET LOCAL ROLE ibex_evidence_relay",
 }
 
 // roleStatement looks up an allowlisted role statement.
