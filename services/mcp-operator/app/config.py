@@ -205,7 +205,7 @@ class Settings(BaseSettings):
     @classmethod
     def _reject_bool_policy_min_epoch(cls, value: object) -> object:
         if isinstance(value, bool):
-            raise ValueError("IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH must be an integer >= 0")
+            raise TypeError("IBEX_MCP_OPERATOR_POLICY_MIN_EPOCH must be an integer >= 0")
         return value
 
     @field_validator("policy_min_epoch")
