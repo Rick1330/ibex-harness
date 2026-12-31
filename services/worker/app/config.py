@@ -8,15 +8,66 @@ from functools import lru_cache
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
+from ibex_async_db import parse_async_database_url
+from ibex_credentials import parse_credential_key, validate_key_id
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.credentials.memory_credentials import (
+    MemoryCredentialLookup,
     parse_memory_credentials,
     resolve_served_scope,
 )
 
 DEFAULT_REDIS_URL = "redis://127.0.0.1:6379/0"
+
+ALLOWED_MEMORY_CREDENTIAL_SOURCES = frozenset({"env", "db"})
+MEMORY_CREDENTIAL_SOURCE_ERROR = (
+    "IBEX_WORKER_MEMORY_CREDENTIAL_SOURCE must be one of env, db"
+)
+_MEMORY_DB_REQUIRES_DATABASE_URL = (
+    "IBEX_WORKER_MEMORY_CREDENTIAL_SOURCE=db requires a non-empty "
+    "POSTGRES_DSN or IBEX_WORKER_DATABASE_URL"
+)
+_MEMORY_DB_INVALID_DSN = (
+    "POSTGRES_DSN or IBEX_WORKER_DATABASE_URL must be a postgres://, "
+    "postgresql://, or postgresql+asyncpg:// URL"
+)
+_ACCEPTED_DSN_SCHEMES = frozenset({"postgres", "postgresql", "postgresql+asyncpg"})
+_MEMORY_DB_REFUSES_CREDENTIALS = (
+    "IBEX_WORKER_MEMORY_CREDENTIAL_SOURCE=db refuses "
+    "IBEX_WORKER_MEMORY_CREDENTIALS"
+)
+_MEMORY_DB_REFUSES_LEGACY_ENV = (
+    "IBEX_WORKER_MEMORY_CREDENTIAL_SOURCE=db refuses IBEX_WORKER_MEMORY_API_TOKEN"
+)
+
+
+def validate_memory_credential_source(value: object) -> str:
+    """Accept only the explicit memory credential source modes (fail closed)."""
+    if not isinstance(value, str) or value not in ALLOWED_MEMORY_CREDENTIAL_SOURCES:
+        raise ValueError(MEMORY_CREDENTIAL_SOURCE_ERROR)
+    return value
+
+
+def _validate_database_dsn(raw: str) -> None:
+    """Validate the worker DB credential-source DSN without echoing it."""
+    text = raw.strip()
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        raise ValueError(_MEMORY_DB_INVALID_DSN) from None
+    if parsed.scheme not in _ACCEPTED_DSN_SCHEMES or not parsed.hostname:
+        raise ValueError(_MEMORY_DB_INVALID_DSN)
+    try:
+        parse_async_database_url(text)
+    except (ValueError, OSError):
+        raise ValueError(_MEMORY_DB_INVALID_DSN) from None
+
+
+def _secret_text(value: SecretStr | None) -> str:
+    return value.get_secret_value() if value is not None else ""
+
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +137,11 @@ class Settings(BaseSettings):
         ValueError from here names only the entry index and field.
         """
         super().__init__(**data)
+        self._validate_retention_windows()
+        source = validate_memory_credential_source(self.memory_credential_source)
+        if source == "db":
+            self._validate_db_credential_source()
+            return
         raw = self.memory_credentials.get_secret_value() if self.memory_credentials else ""
         credentials = parse_memory_credentials(raw)
         resolve_served_scope(self.served_scopes or "", credentials)
@@ -99,6 +155,33 @@ class Settings(BaseSettings):
                 "IBEX_WORKER_MEMORY_CREDENTIALS is non-empty; per-org map is "
                 "exact-key-only and legacy IBEX_WORKER_MEMORY_API_TOKEN is ignored"
             )
+
+    def _validate_db_credential_source(self) -> None:
+        """Validate the db credential source startup contract (ADR-0108).
+
+        Error messages name only environment variables; the map, legacy token,
+        DSN, key, and key id are never echoed. An unset served scope means
+        unrestricted over active DB rows (the lookup function returns at most
+        one active row per exact pair).
+        """
+        self._validate_db_source_refuses_env_credentials()
+        self._validate_db_source_connection()
+
+    def _validate_db_source_refuses_env_credentials(self) -> None:
+        if _secret_text(self.memory_credentials).strip():
+            raise ValueError(_MEMORY_DB_REFUSES_CREDENTIALS)
+        if _secret_text(self.memory_api_token).strip():
+            raise ValueError(_MEMORY_DB_REFUSES_LEGACY_ENV)
+
+    def _validate_db_source_connection(self) -> None:
+        if not self.database_url or not self.database_url.strip():
+            raise ValueError(_MEMORY_DB_REQUIRES_DATABASE_URL)
+        _validate_database_dsn(self.database_url)
+        parse_credential_key(_secret_text(self.memory_credential_key))
+        validate_key_id(self.memory_credential_key_id)
+        resolve_served_scope(
+            self.served_scopes or "", MemoryCredentialLookup.empty()
+        )
 
     env: str = Field(
         default="development",
@@ -230,11 +313,13 @@ class Settings(BaseSettings):
     )
     database_url: str | None = Field(
         default=None,
+        repr=False,
         validation_alias=AliasChoices(
             "POSTGRES_DSN",
             "IBEX_WORKER_DATABASE_URL",
         ),
-        description="Postgres DSN for dead-letter persistence (asyncpg SQLAlchemy URL)",
+        description="Postgres DSN for dead-letter persistence (asyncpg SQLAlchemy URL); "
+        "secret, excluded from repr and errors",
     )
     metrics_port: int = Field(
         default=8006,
@@ -346,16 +431,50 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("IBEX_WORKER_MEMORY_CREDENTIALS"),
         description="Optional JSON list of per-org/per-agent memory tokens; "
         "a non-empty map is exact-key-only and a lookup miss never falls back "
-        "to the legacy token (ADR-0103 / #1148).",
+        "to the legacy token (ADR-0103 / #1148). Refused in db credential "
+        "source mode (ADR-0108).",
     )
     served_scopes: str | None = Field(
         default=None,
         validation_alias=AliasChoices("IBEX_WORKER_SERVED_SCOPES"),
         description="Optional JSON list of per-org/per-agent served scopes "
-        '[{"org_id":"<uuid>","agent_id":"<uuid>"}]. Unset defaults to the '
-        "exact keys of IBEX_WORKER_MEMORY_CREDENTIALS when that map is "
-        "configured, or legacy single-token mode when it is empty. An "
+        '[{"org_id":"<uuid>","agent_id":"<uuid>"}]. In env mode, unset '
+        "defaults to the exact keys of IBEX_WORKER_MEMORY_CREDENTIALS when "
+        "that map is configured, or legacy single-token mode when it is "
+        "empty. In db mode, unset means unrestricted over active DB rows. An "
         "explicit list restricts selection; an explicit empty list is refused.",
+    )
+    memory_credential_source: str = Field(
+        default="env",
+        validation_alias=AliasChoices("IBEX_WORKER_MEMORY_CREDENTIAL_SOURCE"),
+        description="Memory credential source: 'env' (configured map or "
+        "legacy token) or 'db' (sealed rows resolved through "
+        "ibex_core.lookup_agent_memory_credential with the ibex_worker "
+        "capability login). Any other value fails startup (ADR-0108).",
+    )
+    memory_credential_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("IBEX_MEMORY_CREDENTIAL_KEY"),
+        description="Base64-encoded 32-byte master key that unwraps sealed "
+        "per-agent memory credentials. Required in db credential source mode; "
+        "secret, never logged.",
+    )
+    memory_credential_key_id: str = Field(
+        default="v1",
+        validation_alias=AliasChoices("IBEX_MEMORY_CREDENTIAL_KEY_ID"),
+        description="Key identifier matched against the sealed credential "
+        "row's key_id (no key ring; a row with a different key_id fails "
+        "resolution).",
+    )
+    memory_credential_lookup_timeout_ms: float = Field(
+        default=250.0,
+        gt=0,
+        allow_inf_nan=False,
+        validation_alias=AliasChoices(
+            "IBEX_WORKER_MEMORY_CREDENTIAL_LOOKUP_TIMEOUT_MS"
+        ),
+        description="Per-lookup wall clock for the DB credential resolver "
+        "(pool checkout + query + decrypt). Default 250 ms.",
     )
     clickhouse_dsn: str | None = Field(
         default=None,
@@ -441,6 +560,25 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @field_validator("memory_credential_source", mode="before")
+    @classmethod
+    def _validate_memory_credential_source(cls, value: object) -> str:
+        return validate_memory_credential_source(value)
+
+    @field_validator("memory_credential_lookup_timeout_ms", mode="before")
+    @classmethod
+    def _parse_lookup_timeout_ms(cls, value: object) -> object:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return value
+        text = str(value).strip().lower()
+        if text.endswith("ms"):
+            return float(text[:-2])
+        if text.endswith("s"):
+            return float(text[:-1]) * 1000.0
+        return float(text)
+
     @field_validator("redis_url", mode="before")
     @classmethod
     def _empty_redis_to_default(cls, value: object) -> object:
@@ -476,15 +614,18 @@ class Settings(BaseSettings):
             return self.result_backend
         return redis_url_with_db(self.redis_url, self.redis_db_results)
 
-    @model_validator(mode="after")
-    def _retention_windows_are_ordered(self) -> Settings:
+    def _validate_retention_windows(self) -> None:
+        """Refuse a scrub window that is not strictly shorter than retention.
+
+        Raised as a plain ValueError after field validation so the message
+        names only the two fields and never serialises unrelated secrets.
+        """
         if self.failed_tasks_scrub_days >= self.failed_tasks_retention_days:
             msg = (
                 "failed_tasks_scrub_days must be less than failed_tasks_retention_days; "
                 "otherwise a row is deleted before its payload is scrubbed"
             )
             raise ValueError(msg)
-        return self
 
     @model_validator(mode="after")
     def _enqueue_metrics_ports_differ(self) -> Settings:

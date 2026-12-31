@@ -351,6 +351,7 @@ class DiagnosticsSurvive(unittest.TestCase):
         self.assertTrue(redact.is_secret_key("access_token"))
         self.assertTrue(redact.is_secret_key("IBEX_RUNTIME_DB_PASSWORD"))
         self.assertTrue(redact.is_secret_key("api_key"))
+        self.assertTrue(redact.is_secret_key("IBEX_MEMORY_CREDENTIAL_KEY"))
 
 
 class CommandLine(unittest.TestCase):

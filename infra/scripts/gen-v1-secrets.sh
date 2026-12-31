@@ -25,10 +25,11 @@
 #
 # Idempotent: existing non-empty secret values and valid keypairs are kept.
 # --force rewrites .env from infra/compose/v1-single-node/.env.example and regenerates the
-# secrets and keypairs, except the two values whose replacement destroys data
-# (the repository passphrase and the credentials master key, below). It does NOT
-# rotate the TLS CA; gen-v1-tls.sh reuses a valid CA and only reissues missing or
-# invalid leaves. Use gen-v1-tls.sh --force when a CA rotation is intended.
+# secrets and keypairs, except the values whose replacement destroys data: the
+# repository passphrase, the credentials master key, and the dedicated
+# per-agent memory credential key (below). It does NOT rotate the TLS CA;
+# gen-v1-tls.sh reuses a valid CA and only reissues missing or invalid leaves.
+# Use gen-v1-tls.sh --force when a CA rotation is intended.
 #
 # --force also preserves PGBACKREST_REPO1_CIPHER_PASS when the previous .env had
 # one: that passphrase is the only key to every object in the backup repository,
@@ -41,6 +42,14 @@
 # one makes those credentials undecryptable -- a data-loss event, not a
 # convenience. Rotation is requested explicitly with --rotate-master-key, which
 # warns that every affected org must re-submit its provider key.
+#
+# --force also preserves IBEX_MEMORY_CREDENTIAL_KEY and
+# IBEX_MEMORY_CREDENTIAL_KEY_ID: the key seals per-agent memory credentials
+# (ADR-0108), so a regenerated one makes every sealed row undecryptable and the
+# context/worker DB lookup fails closed; the key id must move with it or rows
+# sealed under a custom key id stop opening. There is no rotate flag here:
+# rotation is a destructive re-seal via bootstrap under a new key
+# (engineering/runbooks/RUNBOOK-credential-rotation.md).
 #
 # --force also carries IBEX_V1_BOOTSTRAP_DIR across when the previous .env set
 # it. That value is a second consumer's isolation: the private directory already
@@ -98,9 +107,12 @@ Usage: gen-v1-secrets.sh [--force] [--rotate-pgbackrest-cipher] [--rotate-master
 
 Creates the v1-single-node .env and file secrets.
   --force   rewrite .env from infra/compose/v1-single-node/.env.example and regenerate the
-            secrets and keypairs (the TLS CA is not rotated). PGBACKREST_REPO1_CIPHER_PASS
-            and IBEX_CREDENTIALS_MASTER_KEY are preserved when they exist: rotating either
-            would make existing data unreadable.
+            secrets and keypairs (the TLS CA is not rotated). PGBACKREST_REPO1_CIPHER_PASS,
+            IBEX_CREDENTIALS_MASTER_KEY, and IBEX_MEMORY_CREDENTIAL_KEY are preserved when
+            they exist: rotating any of them would make existing data unreadable.
+            IBEX_MEMORY_CREDENTIAL_KEY seals per-agent memory credentials (ADR-0108); losing
+            it makes stored rows undecryptable, and rotation is a destructive re-seal via
+            bootstrap (see engineering/runbooks/RUNBOOK-credential-rotation.md).
   --rotate-pgbackrest-cipher
             generate a new PGBACKREST_REPO1_CIPHER_PASS. Refused when a value already
             exists, because that passphrase encrypts the existing repository. Set
@@ -111,6 +123,10 @@ Creates the v1-single-node .env and file secrets.
             credentials sealed with the previous key cannot be decrypted with the new
             one, so every affected org must re-submit its provider API key. --force
             alone never rotates it; the existing value is preserved.
+  IBEX_MEMORY_CREDENTIAL_KEY (no rotation flag)
+            seals per-agent memory credentials (ADR-0108). --force preserves it; losing
+            it makes the sealed rows undecryptable. Rotate only by re-sealing through
+            bootstrap under the new key (RUNBOOK-credential-rotation.md).
 EOF
 }
 
@@ -329,6 +345,25 @@ ensure_env_file() {
       exit 1
     fi
   fi
+  # The per-agent memory credential key opens the sealed rows in
+  # ibex_core.agent_memory_credentials (ADR-0108). Losing it makes those rows
+  # undecryptable, so stage it into the replacement before the rename.
+  if [[ -n "$PREVIOUS_MEMORY_CREDENTIAL_KEY" ]]; then
+    if ! env_set_file "$tmp" IBEX_MEMORY_CREDENTIAL_KEY "$PREVIOUS_MEMORY_CREDENTIAL_KEY"; then
+      rm -f "$tmp"
+      echo "gen-v1-secrets.sh: could not carry IBEX_MEMORY_CREDENTIAL_KEY into the staged .env; $ENV_FILE is unchanged" >&2
+      exit 1
+    fi
+  fi
+  # The key id is matched against every sealed row; carrying it with the key
+  # keeps custom-id rows open after a --force rewrite.
+  if [[ -n "$PREVIOUS_MEMORY_CREDENTIAL_KEY_ID" ]]; then
+    if ! env_set_file "$tmp" IBEX_MEMORY_CREDENTIAL_KEY_ID "$PREVIOUS_MEMORY_CREDENTIAL_KEY_ID"; then
+      rm -f "$tmp"
+      echo "gen-v1-secrets.sh: could not carry IBEX_MEMORY_CREDENTIAL_KEY_ID into the staged .env; $ENV_FILE is unchanged" >&2
+      exit 1
+    fi
+  fi
   # The bootstrap directory is the isolation a second consumer relies on. It was
   # already resolved and prepared above, so dropping it from .env would send the
   # next start and PAT read back to the profile default while the private
@@ -349,6 +384,12 @@ ensure_env_file() {
     fi
     if [[ -n "$PREVIOUS_MASTER_KEY" ]]; then
       preserved="${preserved:+$preserved, }credentials master key"
+    fi
+    if [[ -n "$PREVIOUS_MEMORY_CREDENTIAL_KEY" ]]; then
+      preserved="${preserved:+$preserved, }memory credential key"
+    fi
+    if [[ -n "$PREVIOUS_MEMORY_CREDENTIAL_KEY_ID" ]]; then
+      preserved="${preserved:+$preserved, }memory credential key id"
     fi
     if [[ -n "$PREVIOUS_BOOTSTRAP_DIR" ]]; then
       preserved="${preserved:+$preserved, }private bootstrap directory"
@@ -699,6 +740,8 @@ echo
 # unreadable file therefore aborts here, before ensure_env_file can replace it.
 PREVIOUS_CIPHER_PASS=""
 PREVIOUS_MASTER_KEY=""
+PREVIOUS_MEMORY_CREDENTIAL_KEY=""
+PREVIOUS_MEMORY_CREDENTIAL_KEY_ID=""
 PREVIOUS_BOOTSTRAP_DIR=""
 if [[ -e "$ENV_FILE" || -L "$ENV_FILE" ]]; then
   if [[ ! -f "$ENV_FILE" ]]; then
@@ -726,6 +769,31 @@ IBEX_CREDENTIALS_MASTER_KEY may be set there, and it decrypts every sealed
 provider credential. Refusing to continue: a new key would leave those
 credentials unreadable, and rewriting .env would discard the old one. Fix the
 ownership/permissions on the file and rerun.
+EOF
+    exit 1
+  fi
+  # A failed read is not an absent value here either: --force must not discard
+  # the key that opens the sealed per-agent memory credential rows (ADR-0108).
+  if ! PREVIOUS_MEMORY_CREDENTIAL_KEY="$(env_value IBEX_MEMORY_CREDENTIAL_KEY)"; then
+    cat >&2 <<EOF
+gen-v1-secrets.sh: cannot read $ENV_FILE.
+IBEX_MEMORY_CREDENTIAL_KEY may be set there, and it opens the sealed per-agent
+memory credentials. Refusing to continue: a new key would leave those rows
+undecryptable, and rewriting .env would discard the old one. Fix the
+ownership/permissions on the file and rerun.
+EOF
+    exit 1
+  fi
+  # The key id must be carried with the memory credential key: a custom id
+  # matches every sealed row, and dropping it back to the template default v1
+  # would stop those rows opening.
+  if ! PREVIOUS_MEMORY_CREDENTIAL_KEY_ID="$(env_value IBEX_MEMORY_CREDENTIAL_KEY_ID)"; then
+    cat >&2 <<EOF
+gen-v1-secrets.sh: cannot read $ENV_FILE.
+IBEX_MEMORY_CREDENTIAL_KEY_ID may be set there, and it names the key that opens
+the sealed per-agent memory credentials. Refusing to continue: --force would
+rewrite it to the template default and the lookup would reject every sealed row.
+Fix the ownership/permissions on the file and rerun.
 EOF
     exit 1
   fi
@@ -791,6 +859,7 @@ set_secret IBEX_RUNTIME_DB_PASSWORD "$(gen_hex)"
 set_secret IBEX_AUTH_DB_PASSWORD "$(gen_hex)"
 set_secret IBEX_WORKER_DB_PASSWORD "$(gen_hex)"
 set_secret IBEX_BOOTSTRAP_DB_PASSWORD "$(gen_hex)"
+set_secret IBEX_CONTEXT_DB_PASSWORD "$(gen_hex)"
 set_secret REDIS_PASSWORD "$(gen_hex)"
 # The credentials master key seals org provider API keys (ADR-0074) and is the
 # only key that opens them (engineering/runbooks/RUNBOOK-master-key.md). --force
@@ -813,6 +882,21 @@ elif [[ -n "$PREVIOUS_MASTER_KEY" ]]; then
   log_item IBEX_CREDENTIALS_MASTER_KEY "kept"
 else
   set_secret IBEX_CREDENTIALS_MASTER_KEY "$(openssl rand -base64 32 | tr -d '\n')"
+fi
+# The dedicated per-agent memory credential key (ADR-0108) is separate from
+# the provider-credential master key: it seals ibex_core.agent_memory_credentials
+# and is held only by bootstrap, context and worker. --force preserves it; there
+# is no silent rotation because a new key orphans every sealed row. Rotation is
+# an explicit, destructive re-seal via bootstrap (RUNBOOK-credential-rotation.md).
+if [[ -n "$PREVIOUS_MEMORY_CREDENTIAL_KEY" ]]; then
+  env_set IBEX_MEMORY_CREDENTIAL_KEY "$PREVIOUS_MEMORY_CREDENTIAL_KEY"
+  log_item IBEX_MEMORY_CREDENTIAL_KEY "kept"
+else
+  set_secret IBEX_MEMORY_CREDENTIAL_KEY "$(openssl rand -base64 32 | tr -d '\n')"
+fi
+if [[ -n "$PREVIOUS_MEMORY_CREDENTIAL_KEY_ID" ]]; then
+  env_set IBEX_MEMORY_CREDENTIAL_KEY_ID "$PREVIOUS_MEMORY_CREDENTIAL_KEY_ID"
+  log_item IBEX_MEMORY_CREDENTIAL_KEY_ID "kept"
 fi
 # The API-to-AuthService credential is split by authority (finding S04). The
 # lifecycle token validates, revokes, and consumes step-up proofs and must name

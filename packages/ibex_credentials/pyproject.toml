@@ -9,10 +9,26 @@ license = "Apache-2.0"
 description = "Shared strict parsers for IBEX per-org/per-agent service credentials"
 readme = "README.md"
 requires-python = ">=3.12"
+dependencies = [
+  # AES-256-GCM for sealed per-agent memory credentials (ADR-0108). The Python
+  # stdlib has no AEAD; cryptography>=50.0.0 matches the memory/worker/context
+  # security floor (CVE-2026-69247/69249) and is already in the services venvs.
+  "cryptography>=50.0.0",
+  # Async PostgreSQL driver for the sealed credential resolver
+  # (credential_store.py). Stdlib has no async PostgreSQL client; only the
+  # context and worker services depend on this package, and both already pin
+  # asyncpg>=0.29.0, so this adds no new transitive dependency for them.
+  "asyncpg>=0.29.0",
+  # Shared DSN normalization + TLS connect args so the credential store has the
+  # same sslmode/sslcrl validation and verified-TLS behavior as the other
+  # Python services. Zero-dependency sibling package; already used by worker.
+  "ibex-async-db",
+]
 
 [project.optional-dependencies]
 dev = [
   "pytest>=8.0.0",
+  "pytest-asyncio>=0.24.0",
   "ruff>=0.6.0",
 ]
 
@@ -27,3 +43,6 @@ target-version = "py312"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.uv.sources]
+ibex-async-db = { path = "../ibex_async_db" }

@@ -78,6 +78,7 @@ func resetSchemaConn(ctx context.Context, db *sql.DB) error {
 		{"ibex_idempotency_reconcile", "DROP ROLE IF EXISTS ibex_idempotency_reconcile"},
 		{"ibex_bootstrap", "DROP ROLE IF EXISTS ibex_bootstrap"},
 		{"ibex_auth", "DROP ROLE IF EXISTS ibex_auth"},
+		{"ibex_context", "DROP ROLE IF EXISTS ibex_context"},
 		{"ibex_app", "DROP ROLE IF EXISTS ibex_app"},
 	} {
 		if _, err := db.ExecContext(ctx, drop.statement); err != nil {

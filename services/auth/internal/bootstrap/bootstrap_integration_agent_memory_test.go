@@ -70,6 +70,8 @@ func newAgentMemoryBootstrapConfig(t *testing.T, dsn string) bootstrapConfig {
 	)
 	cfg.OrgName = "Agent Memory Credentials"
 	cfg.MemoryToken = generatePAT(t)
+	cfg.MemoryCredentialKey = testMemoryCredentialKeyBase64
+	cfg.MemoryCredentialKeyID = "v1"
 	cfg.AllowSecondOrg = true
 	return cfg
 }
@@ -433,14 +435,29 @@ func assertLegacyBinding(t *testing.T, row agentTokenRow, result bootstrapResult
 	}
 }
 
-func TestBootstrapIntegrationAgentMemoryTokensRefusesArchivedAgent(t *testing.T) {
+func TestBootstrapIntegrationAgentMemoryTokensSkipsArchivedAgent(t *testing.T) {
 	f := newAgentMemoryFixture(t)
+	firstToken := generatePAT(t)
+	f.runWithMap(mapEntry{f.first.OrgID, f.secondAgent, firstToken})
+	before := f.agentRows(f.secondAgent)[0]
+	assertCredentialOpens(t, f, f.secondAgent, firstToken)
+
 	archiveSecondAgent(t, f)
-	bearer := generatePAT(t)
-	err := f.runWithMapError(mapEntry{f.first.OrgID, f.secondAgent, bearer})
-	assertAgentMemoryError(t, err, "entry 0", "not an active agent", f.secondAgent.String())
-	assertNoSecretEcho(t, err, bearer)
-	assertNoAgentRows(t, f, f.secondAgent)
+	retryToken := generatePAT(t)
+	result := f.runWithMap(mapEntry{f.first.OrgID, f.secondAgent, retryToken})
+	// The default agent has no map entry, so the configured key auto-mints its
+	// token; the archived second agent's entry is the one skipped.
+	if result.AgentMemoryTokensSkipped != 1 || result.AgentMemoryTokensManaged != 1 {
+		t.Fatalf("managed=%d skipped=%d, want 1/1",
+			result.AgentMemoryTokensManaged, result.AgentMemoryTokensSkipped)
+	}
+	after := f.row(before.id)
+	if !after.revoked {
+		t.Fatal("archived agent's managed token row was not revoked")
+	}
+	assertRowHashPrefixUnchanged(t, before, after)
+	assertStoredHashRejects(t, retryToken, after.hash)
+	assertNoCredentialForAgent(t, f, f.secondAgent)
 }
 
 func archiveSecondAgent(t *testing.T, f *agentMemoryFixture) {
@@ -580,16 +597,16 @@ func TestBootstrapIntegrationAgentMemoryTokensRollbackOnSQLError(t *testing.T) {
 
 func assertInsertRollbackOnSQLError(t *testing.T) {
 	f := newAgentMemoryFixture(t)
-	archiveSecondAgent(t, f)
+	invalidAgent := uuid.New()
 	firstInsert := generatePAT(t)
 	secondInsert := generatePAT(t)
 	err := f.runWithMapError(
-		mapEntry{f.first.OrgID, f.first.AgentID, firstInsert},
-		mapEntry{f.first.OrgID, f.secondAgent, secondInsert},
+		mapEntry{f.first.OrgID, f.secondAgent, firstInsert},
+		mapEntry{f.first.OrgID, invalidAgent, secondInsert},
 	)
-	assertAgentMemoryError(t, err, "entry 1", "not an active agent", f.secondAgent.String())
+	assertAgentMemoryError(t, err, "entry 1", "not an active agent", invalidAgent.String())
 	assertNoSecretEcho(t, err, firstInsert, secondInsert)
-	assertNoAgentRows(t, f, f.first.AgentID)
+	assertNoAgentRows(t, f, f.secondAgent)
 }
 
 func assertUpdateRollbackOnSQLError(t *testing.T) {
@@ -601,14 +618,14 @@ func assertUpdateRollbackOnSQLError(t *testing.T) {
 		mapEntry{f.first.OrgID, f.secondAgent, secondToken},
 	)
 	before := f.agentRows(f.first.AgentID)[0]
-	archiveSecondAgent(t, f)
+	invalidAgent := uuid.New()
 	firstUpdate := generatePAT(t)
 	secondUpdate := generatePAT(t)
 	err := f.runWithMapError(
 		mapEntry{f.first.OrgID, f.first.AgentID, firstUpdate},
-		mapEntry{f.first.OrgID, f.secondAgent, secondUpdate},
+		mapEntry{f.first.OrgID, invalidAgent, secondUpdate},
 	)
-	assertAgentMemoryError(t, err, "entry 1", "not an active agent", f.secondAgent.String())
+	assertAgentMemoryError(t, err, "entry 1", "not an active agent", invalidAgent.String())
 	assertNoSecretEcho(t, err, firstUpdate, secondUpdate)
 	assertRolledBackUpdate(t, f, before, firstToken)
 }
@@ -654,6 +671,8 @@ func newFirstRunMapConfig(t *testing.T, dsn string) (bootstrapConfig, string) {
 	)
 	cfg.OrgName = "First Run Map"
 	cfg.MemoryToken = generatePAT(t)
+	cfg.MemoryCredentialKey = testMemoryCredentialKeyBase64
+	cfg.MemoryCredentialKeyID = "v1"
 	cfg.AllowSecondOrg = true
 	bearer := generatePAT(t)
 	cfg.MemoryCredentials = mapJSON(mapEntry{uuid.New(), uuid.New(), bearer})
@@ -674,9 +693,11 @@ func TestBootstrapIntegrationAgentMemoryTokenSQLError(t *testing.T) {
 	cancel()
 	entry := preparedAgentMemoryCredential{
 		index: 0, orgID: f.first.OrgID, agentID: f.first.AgentID,
-		hash: "hash-sql-error", prefix: "prefix-sql-error",
+		token: generatePAT(t), hash: "hash-sql-error", prefix: "prefix-sql-error",
 	}
-	err := reconcileAgentMemoryCredential(cancelled, tx, entry, f.first.OrgID)
+	_, err := reconcileAgentMemoryCredential(
+		testReconciler(cancelled, tx, f.first.OrgID, testMemoryCredentialKey(t)), entry,
+	)
 	if err == nil {
 		t.Fatal("cancelled context did not fail the reconcile query")
 	}

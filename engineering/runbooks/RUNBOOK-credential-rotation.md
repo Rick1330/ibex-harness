@@ -8,7 +8,10 @@ supported v1 profile:
 - `IBEX_CONTEXT_GRPC_SERVICE_TOKEN`
 - `IBEX_WORKER_ENQUEUE_API_TOKEN` and `IBEX_WORKER_ENQUEUE_CLAIM_KEY`
 - `IBEX_MEMORY_API_TOKEN`, scoped `IBEX_CONTEXT_MEMORY_CREDENTIALS` and
-  `IBEX_WORKER_MEMORY_CREDENTIALS` entries
+  `IBEX_WORKER_MEMORY_CREDENTIALS` entries (legacy env mode), bootstrap-managed
+  per-agent sealed rows in `ibex_core.agent_memory_credentials`, and the
+  dedicated `IBEX_MEMORY_CREDENTIAL_KEY` / `IBEX_MEMORY_CREDENTIAL_KEY_ID`
+  (ADR-0108)
 - JWT signing keys (`JWT_PRIVATE_KEY_PEM` / `JWT_PRIVATE_KEY_FILE` on Auth;
   `DASHBOARD_JWT_PUBLIC_KEYS_PEM` / `DASHBOARD_JWT_PUBLIC_KEYS_FILE` and
   `JWT_KEY_ID` on the API)
@@ -41,8 +44,9 @@ files, then run `make v1-up` to create fresh containers. `make v1-secrets`
 alone preserves an existing valid matching pair and does not rotate it.
 `infra/scripts/gen-v1-secrets.sh --force` regenerates both RSA keypairs (JWT
 and policy-signing) and the other generated secrets, except the explicitly
-preserved `IBEX_CREDENTIALS_MASTER_KEY`, `PGBACKREST_REPO1_CIPHER_PASS`, and
-`IBEX_V1_BOOTSTRAP_DIR` private bootstrap directory; it still does not rotate
+preserved `IBEX_CREDENTIALS_MASTER_KEY`, `IBEX_MEMORY_CREDENTIAL_KEY`,
+`PGBACKREST_REPO1_CIPHER_PASS`, and `IBEX_V1_BOOTSTRAP_DIR` private bootstrap
+directory; it still does not rotate
 the TLS CA or valid leaves (`infra/scripts/gen-v1-secrets.sh`:302-358,905). Do
 not use it as a JWT-only rotation. Other deployments must explicitly
 force-recreate Auth and API through their deployment tooling after replacing
@@ -93,8 +97,9 @@ hosted/HA remains out of scope.
    single-credential rotation. It rewrites the profile `.env` and regenerates
    all generated secrets and both RSA keypairs (JWT and policy-signing), while
    preserving only the values it explicitly protects (the credentials master
-   key, the repository passphrase, and `IBEX_V1_BOOTSTRAP_DIR` / the private
-   bootstrap directory; `infra/scripts/gen-v1-secrets.sh`:330-353). It does not
+   key, the memory credential sealing key, the repository passphrase, and
+   `IBEX_V1_BOOTSTRAP_DIR` / the private bootstrap directory;
+   `infra/scripts/gen-v1-secrets.sh`:330-353). It does not
    rotate the TLS CA or leaves. Rotate only the value you intend to change.
 
 ## 1. Per-org AuthService credentials
@@ -258,14 +263,19 @@ row replaces the hash and prefix, so the previous value is invalid immediately
 `infra/migrations/postgres/000069_bootstrap_definers.up.sql`:458-600). Memory
 validates the bearer through AuthService `ValidateToken`
 (`services/memory/app/deps.py`:70-89). Holders: the Auth bootstrap one-shot
-(`/usr/local/bin/ibex-bootstrap`, Compose service `bootstrap`), context
-(`IBEX_CONTEXT_MEMORY_API_TOKEN`), and worker (`IBEX_WORKER_MEMORY_API_TOKEN`);
-the v1-single-node profile wires context and worker from the same
-`IBEX_MEMORY_API_TOKEN` value (`infra/compose/v1-single-node/compose.yml`:309,609,649).
+(`/usr/local/bin/ibex-bootstrap`, Compose service `bootstrap`), and — only in
+legacy `env` credential mode — context (`IBEX_CONTEXT_MEMORY_API_TOKEN`) and
+worker (`IBEX_WORKER_MEMORY_API_TOKEN`). In the v1-single-node profile context
+and worker use `db` credential mode (ADR-0108) and no longer receive
+`IBEX_MEMORY_API_TOKEN`; bootstrap still reconciles the legacy `memory-service`
+row.
 
-Scoped per-org/per-agent credentials are optional in context
-(`IBEX_CONTEXT_MEMORY_CREDENTIALS`, strict JSON list of `(org_id, agent_id,
-token)`; ADR-0103). They are selected by exact `(org, agent)`. A non-empty map
+Scoped per-org/per-agent credentials are the v1 default in `db` mode (sealed
+rows in `ibex_core.agent_memory_credentials`, resolved by
+`lookup_agent_memory_credential`; see §4b). In legacy `env` mode they are
+optional in context (`IBEX_CONTEXT_MEMORY_CREDENTIALS`, strict JSON list of
+`(org_id, agent_id, token)`; ADR-0103) and worker
+(`IBEX_WORKER_MEMORY_CREDENTIALS`). They are selected by exact `(org, agent)`. A non-empty map
 is exact-key-only: an unmapped pair never falls back to the legacy token, even
 when the legacy token is configured, and fails locally with branch detail
 `memory_credential_unavailable` before any HTTP call. The legacy token is used
@@ -286,10 +296,11 @@ Procedure:
 1. Generate a new PAT-shaped value. It must not share a prefix with another
    organization's token.
 2. Update `IBEX_MEMORY_API_TOKEN` in the deployment secret/env and update every
-   consumer that receives a copy. In the v1-single-node profile, stop the
-   profile before changing the value, then run `make v1-up`: the bootstrap
-   one-shot reconciles the hashed row and recreates context and worker with the
-   new value. For other deployments, re-run the bootstrap one-shot with the new
+   consumer that receives a copy. In the v1-single-node profile, context and
+   worker run in `db` credential mode and do not receive this legacy token; stop
+   the profile before changing the value, then run `make v1-up` so the bootstrap
+   one-shot reconciles the hashed row (any legacy env-mode consumer must be
+   recreated with the new value). For other deployments, re-run the bootstrap one-shot with the new
    value and recreate the context and worker containers together with the
    updated configuration through deployment tooling; plain `docker compose
    restart` does not apply env changes.
@@ -339,8 +350,9 @@ recovery process before retrying bootstrap with a fresh PAT-shaped value. If
 the rotation was triggered by suspected compromise, never restore the previous
 value; issue a fresh PAT-shaped value and complete the coordinated update.
 
-Scoped credential rotation (per-org/per-agent, `IBEX_CONTEXT_MEMORY_CREDENTIALS`
-and `IBEX_WORKER_MEMORY_CREDENTIALS`):
+Legacy env-mode scoped credential rotation (per-org/per-agent,
+`IBEX_CONTEXT_MEMORY_CREDENTIALS` and `IBEX_WORKER_MEMORY_CREDENTIALS`; not the
+v1 default — see §4b for the DB-distributed flow):
 
 1. Mint a fresh PAT-shaped, agent-bound token for the target `(org_id, agent_id)`.
    For a token issued directly through the management API, use `POST /v1/tokens`
@@ -401,37 +413,54 @@ cd services/context && .venv/bin/pytest tests/test_memory_credentials_http.py -q
 
 `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` is a strict JSON list
 `[{"org_id","agent_id","token"}]` reconciled by bootstrap on every rerun
-(`bootstrap_upsert_agent_service_token`, migration `000088`). Each entry writes
-one `type = 'service_token'` / `name = 'memory-agent-service'` row bound to that
-`agent_id` in the bootstrapped organization, `user_id` NULL, permissions 3
-(`MemoryRead|MemoryWrite`). Entries are only for the bootstrapped organization;
-a first run with a non-empty map is refused because the organization id does
-not exist yet. A row whose agent is archived/deleted or not in that organization
-is refused (`agent_invalid`), and a revoked `memory-agent-service` row is
-refused (`revoked_refused`) until an operator explicitly deletes it. These are
-the definer outcome names; the CLI maps them to operator-facing errors that name
-the entry index or agent (never the token).
+(`bootstrap_upsert_agent_memory_token`, migration `000103`; originally
+`bootstrap_upsert_agent_service_token` in migration `000088`; ADR-0108). Each
+entry writes one `type = 'service_token'` / `name = 'memory-agent-service'` row
+bound to that `agent_id` in the bootstrapped organization, `user_id` NULL,
+permissions 3 (`MemoryRead|MemoryWrite`), and seals the token into
+`ibex_core.agent_memory_credentials` under `IBEX_MEMORY_CREDENTIAL_KEY`. Entries
+are only for the bootstrapped organization; a first run with a non-empty map is
+refused because the organization id does not exist yet. A row for an archived or
+soft-deleted agent is non-fatally skipped (`agent_inactive`, and the definer
+revokes/deletes its managed rows). A paused or suspended agent is also skipped
+non-fatally (`agent_inactive`) without revoking or deleting: it keeps its
+managed token and sealed row, and lookup still returns zero rows until
+reactivation. An agent that is not in that organization is refused
+(`agent_invalid`), and a revoked `memory-agent-service` row is refused
+(`revoked_refused`) until an operator explicitly deletes it, except the
+auto-minted default agent, which is skipped instead (see "Auto-minted default
+agent"). These are the definer outcome names; the CLI maps them to
+operator-facing errors that name the entry index or agent (never the token).
 
 Issue: run `infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID` once per
 agent. Its stdout is the secret JSON entry; write it directly into
-`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` and copy the same token values into
-`IBEX_CONTEXT_MEMORY_CREDENTIALS` and `IBEX_WORKER_MEMORY_CREDENTIALS`, then
-rerun `make v1-up` so bootstrap reconciles the rows and recreates context and
-worker. Rotation: generate a fresh entry for the same `(org_id, agent_id)`,
-replace the token in all three maps, and rerun; the definer updates the same row
-with the new hash/prefix, so the old token stops validating immediately. The
-legacy `memory-service` row is unchanged.
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`, then rerun `make v1-up` so bootstrap
+reconciles the row and seals the credential. In the v1 profile's `db` mode
+context and worker resolve the sealed row and need no token maps; the legacy env
+mode copies the same values into `IBEX_CONTEXT_MEMORY_CREDENTIALS` and
+`IBEX_WORKER_MEMORY_CREDENTIALS` and recreates those containers. Rotation:
+generate a fresh entry for the same `(org_id, agent_id)`, replace it in
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` (and the env-mode consumer maps if used),
+and rerun; the definer updates the same row with the new hash/prefix and
+bootstrap re-seals, so the old token stops validating immediately. The legacy
+`memory-service` row is unchanged.
 
 **Removal is not revocation.** Deleting an entry from
 `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` stops future reconciliation and does **not**
-revoke the database row; removing it from a consumer map only stops that caller
-selecting it. To disable a managed token, revoke the token/row explicitly
+revoke the database row (and does not delete its sealed row while the agent
+remains active); removing it from a consumer map only stops that caller
+selecting it. Default-agent exception: removing the default agent's entry makes
+the next bootstrap auto-mint a fresh token and replace the active managed row's
+hash/prefix, which invalidates the previous bearer (including any legacy
+env-mode consumers still holding it). To disable a managed token, revoke the
+token/row explicitly
 through the API or archive/delete the agent (which revokes all agent-bound tokens
-in the same transaction). When revoking a bootstrap-managed token, remove the
-affected `{org_id, agent_id, token}` entry from
-`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` (and update the consumer maps) before the
-next `make v1-up`: leaving the old entry makes the next bootstrap run return
-`revoked_refused` and blocks profile start.
+in the same transaction; the next bootstrap sweep deletes the sealed row). When
+revoking a bootstrap-managed token, remove the affected
+`{org_id, agent_id, token}` entry from `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`
+(and update any env-mode consumer maps) before the next `make v1-up`: leaving
+the old entry makes the next bootstrap run return `revoked_refused` and blocks
+profile start.
 
 Recovery for a revoked `memory-agent-service` row: take a verified backup, then
 inspect ALL managed rows for that `(org_id, agent_id)`:
@@ -449,11 +478,153 @@ one revoked row can leave another revoked duplicate that bootstrap selects and
 refuses. Remove the old `{org_id, agent_id, token}` entry from
 `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` and retry bootstrap with a fresh token entry
 (generate it with `gen-v1-memory-credential.sh`; do not create it through the
-API). Before recreating context and worker, add that same fresh entry to both
-`IBEX_CONTEXT_MEMORY_CREDENTIALS` and `IBEX_WORKER_MEMORY_CREDENTIALS`; otherwise
-the consumers keep selecting the revoked token from their maps. Never clear
-`is_revoked`. Deleting every revoked row recovers the insertion path for that
-`(org, agent)`.
+API). In `db` mode context and worker resolve the newly sealed row directly; in
+legacy env mode, also add that same fresh entry to both
+`IBEX_CONTEXT_MEMORY_CREDENTIALS` and `IBEX_WORKER_MEMORY_CREDENTIALS` before
+recreating those containers, otherwise the consumers keep selecting the revoked
+token from their maps. Never clear `is_revoked`. Deleting every revoked row
+recovers the insertion path for that `(org, agent)`.
+
+## 4b. DB-distributed per-agent credentials and sealing key (ADR-0108)
+
+**Model.** In the v1 profile context and worker run with
+`IBEX_CONTEXT_MEMORY_CREDENTIAL_SOURCE=db` and
+`IBEX_WORKER_MEMORY_CREDENTIAL_SOURCE=db`. Bootstrap seals each
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` entry (and, when the sealing key is
+configured, auto-mints and seals the default agent if the map has no entry for
+it) into `ibex_core.agent_memory_credentials` under
+`IBEX_MEMORY_CREDENTIAL_KEY` / `IBEX_MEMORY_CREDENTIAL_KEY_ID` (migration
+`000103`). Context resolves the exact `(org, agent)` row as the `ibex_context`
+login; worker resolves it as `ibex_worker`; both unwrap and open the sealed PAT
+with the same key and fail closed with a generic unavailable outcome on a miss,
+key-id mismatch, tamper, or ambiguity. There is no env/legacy fallback in `db`
+mode, and a non-empty env credential map or legacy token is refused at startup.
+The key is separate from `IBEX_CREDENTIALS_MASTER_KEY` (provider keys,
+Auth-only) and is held only by bootstrap, context, and worker.
+
+### Per-agent token rotation (re-seal)
+
+1. Generate a fresh PAT-shaped entry for the target `(org_id, agent_id)` with
+   `infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID`. Do **not** use
+   `POST /v1/tokens` for a bootstrap-managed pair: its PAT row would collide
+   with the managed prefix and bootstrap would refuse it (`prefix_conflict`).
+   Never paste the token into tickets, logs, or terminal history.
+2. Replace that agent's `{org_id, agent_id, token}` entry in
+   `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` in `.env` (the map is the only place the
+   plaintext is stored). Do not add it to `IBEX_CONTEXT_MEMORY_CREDENTIALS` or
+   `IBEX_WORKER_MEMORY_CREDENTIALS`: those are legacy `env`-mode only and are
+   refused in `db` mode.
+3. Rerun bootstrap (`make v1-up`, or rerun the bootstrap one-shot). Bootstrap
+   updates the managed `memory-agent-service` row's hash/prefix in place and
+   re-seals the credential, so the old token stops validating immediately and
+   the sealed row now opens only the new token. Do not revoke the managed row
+   after this step: revoking it would revoke the new token and make the next
+   bootstrap fail with `revoked_refused`.
+4. Verify the new token resolves for the target org/agent and the old bearer is
+   refused (401); a token for another agent/org stays refused
+   (`AGENT_NOT_AUTHORIZED` / `ORG_MISMATCH`).
+
+Rollback for a planned rotation of an uncompromised value: restore the previous
+entry in `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` and rerun bootstrap, which re-seals
+the previous token. After a revocation the old token stays revoked; mint a
+fresh token instead. Never restore a value on suspected compromise.
+
+### Auto-minted default agent
+
+When `IBEX_MEMORY_CREDENTIAL_KEY` is configured, a bootstrap run with no map
+entry for the default agent mints a fresh PAT-shaped token in-process, seals it,
+and writes the managed row. The plaintext is never displayed: the sealed row is
+the only copy and context/worker open it directly. If the operator later adds an
+explicit entry for the default agent, the map entry replaces the auto-minted one
+on the next run. Removing the default agent's entry is not neutral: the next
+bootstrap auto-mints again and replaces the active managed row's hash/prefix,
+invalidating the previous bearer including env-mode consumers.
+
+Revoked-row exception: if the default agent's managed `memory-agent-service`
+row is revoked, auto-mint receives `revoked_refused` and skips the entry.
+Bootstrap still succeeds and the summary counts it as skipped; the default
+agent gets no usable sealed credential until the revoked row is recovered. See
+"Recovery for a revoked `memory-agent-service` row" above for the backup,
+delete-every-revoked-duplicate, and fresh-entry steps.
+
+### Archive/delete revocation and sweep
+
+Archiving or deleting an agent revokes every token bound to that
+`(org_id, agent_id)` in the existing lifecycle transaction. The next bootstrap
+run runs `bootstrap_reconcile_agent_memory_credentials`, which revokes any
+remaining active managed token for a missing, foreign, soft-deleted, or
+archived agent and deletes sealed rows not backed by an active managed token for
+an active, paused, or suspended agent in an active organization. Paused and
+suspended agents keep their managed token and sealed row, and lookups return
+zero rows until reactivation. Bootstrap also refuses to write a sealed row for
+an inactive agent (`agent_inactive`, non-fatal for a map entry). Removing an entry
+for an active agent from `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` does **not** revoke
+its row (revoke explicitly or archive/delete the agent; the default agent is the
+auto-mint exception above). Recovery of a revoked
+managed `memory-agent-service` row still requires deleting every revoked
+duplicate for that `(org, agent)` (verified backup first), then rerunning
+bootstrap with a fresh entry.
+
+### Sealing key backup, restore, and loss
+
+- **Backup.** Back up `IBEX_MEMORY_CREDENTIAL_KEY` (and record its
+  `IBEX_MEMORY_CREDENTIAL_KEY_ID`) separately from the database, in the same
+  secret store as the database backup, and restrict access. `bash
+  infra/scripts/gen-v1-secrets.sh --force` preserves the key; there is no
+  in-repo recovery step. A database backup without the key cannot open its
+  sealed rows.
+- **Restore.** Restore the database and the key together. `bash
+  infra/scripts/gen-v1-secrets.sh --force` must not have discarded the key (it preserves it); if the key was
+  rotated after the snapshot, a restore that expects the old key needs the old
+  key value present in `.env` and in bootstrap/context/worker, or rerun bootstrap
+  under the current key to re-seal.
+- **Loss.** A lost key makes every sealed row undecryptable and DB lookup fails
+  closed (generic `memory_credential_unavailable` / `MemoryCredentialUnavailable`,
+  no fallback). Recovery is a re-seal event: generate a new key/key-id
+  (`make v1-secrets` fills an empty key; set `IBEX_MEMORY_CREDENTIAL_KEY_ID` to
+  a new id if you use one), keep every desired token entry in
+  `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`, rerun bootstrap so every row is re-sealed
+  under the new key, then recreate context and worker with the new key. Compare
+  the active rows in `ibex_core.agent_memory_credentials` with the map first
+  (same query as "Rotate the key") and add a fresh entry for every active agent
+  missing one; any agent not represented in the map or auto-minted default will
+  have no usable sealed row until re-added.
+- **Rotate the key.** Before rotating, compare the active sealed rows with the
+  map so no agent is missed:
+
+  ```sql
+  SELECT org_id, agent_id, key_id
+  FROM ibex_core.agent_memory_credentials
+  ORDER BY org_id, agent_id;
+  ```
+
+  For every active agent row not named in `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`
+  (the default agent is auto-minted and needs no entry), generate a fresh map
+  entry with `infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID` and add
+  it before rotating. Otherwise non-default active agents keep sealed rows under
+  the old key and fail closed after the key change. Then put the new key (and a
+  new key id, if used) into the operator env, rerun bootstrap to re-seal all
+  managed entries and the auto-minted default agent, then recreate context and
+  worker together with the new key. This is destructive: rows sealed under the
+  old key are not readable with the new one until re-sealed. Suspected key
+  compromise means rotate the key, re-seal, and rotate the per-agent tokens too
+  (the old key + DB could have decrypted them).
+
+**Honest boundary.** The sealed plaintext is recoverable by any holder of
+`IBEX_MEMORY_CREDENTIAL_KEY`; anyone with the key plus database access, or a
+compromised bootstrap/context/worker process, can decrypt every active agent
+credential. Served scopes in `db` mode are app-level selection policy, not a
+confidentiality boundary. Env mode remains available for narrower
+compartmentalisation.
+
+Verification for the DB path (proof branch):
+
+```sh
+(cd packages/ibex_credentials && .venv/bin/pytest tests/test_sealed.py tests/test_credential_store.py -q)
+(cd services/context && .venv/bin/pytest tests/test_memory_credentials_db_config.py tests/test_memory_credentials_db_runtime.py tests/test_memory_credentials_db_http.py -q)
+(cd services/worker && .venv/bin/pytest tests/unit/test_memory_credentials_db.py -q)
+go test -count=1 ./packages/crypto/...
+```
 
 ## 5. Session JWT signing key
 

@@ -3,7 +3,8 @@
 #
 # The v1 profile connects the application services on capability logins
 # (`ibex_runtime` for memory/proxy/api, `ibex_worker` for the worker,
-# `ibex_auth` for AuthService) and each binary asserts its connection login at
+# `ibex_auth` for AuthService, `ibex_context` for context assembly) and each
+# binary asserts its connection login at
 # startup. A wrong *password* fails loudly when the pool connects; a wrong
 # *login* starts silently and re-enables the RLS bypass the tenancy guarantee
 # rests on, because the migration owner `ibex` is a superuser and
@@ -33,6 +34,7 @@ IBEX_RUNTIME_LOGIN='ibex_runtime'
 IBEX_WORKER_LOGIN='ibex_worker'
 IBEX_AUTH_LOGIN='ibex_auth'
 IBEX_BOOTSTRAP_LOGIN='ibex_bootstrap'
+IBEX_CONTEXT_LOGIN='ibex_context'
 
 # capability_password prints the fixed verifier for a capability login.
 capability_password() {
@@ -42,6 +44,7 @@ capability_password() {
     "$IBEX_WORKER_LOGIN") printf '%s' 'capability-test-only-worker' ;;
     "$IBEX_AUTH_LOGIN") printf '%s' 'capability-test-only-auth' ;;
     "$IBEX_BOOTSTRAP_LOGIN") printf '%s' 'capability-test-only-bootstrap' ;;
+    "$IBEX_CONTEXT_LOGIN") printf '%s' 'capability-test-only-context' ;;
     *)
       printf 'capability_password: unknown capability login %s\n' "$login" >&2
       return 1
@@ -123,8 +126,8 @@ provision_capability_logins() {
     return 1
   fi
   target="$(libpq_dsn "$owner_dsn")"
-  printf 'provisioning capability logins (%s, %s, %s, %s)...\n' \
-    "$IBEX_AUTH_LOGIN" "$IBEX_RUNTIME_LOGIN" "$IBEX_WORKER_LOGIN" "$IBEX_BOOTSTRAP_LOGIN" >&2
+  printf 'provisioning capability logins (%s, %s, %s, %s, %s)...\n' \
+    "$IBEX_AUTH_LOGIN" "$IBEX_RUNTIME_LOGIN" "$IBEX_WORKER_LOGIN" "$IBEX_BOOTSTRAP_LOGIN" "$IBEX_CONTEXT_LOGIN" >&2
   (
     cd "$IBEX_PGCAPABILITY_ROOT" || return 1
     POSTGRES_DSN="$target" \
@@ -133,6 +136,7 @@ provision_capability_logins() {
       IBEX_WORKER_DB_PASSWORD="$(capability_password "$IBEX_WORKER_LOGIN")" \
       IBEX_AUTH_DB_PASSWORD="$(capability_password "$IBEX_AUTH_LOGIN")" \
       IBEX_BOOTSTRAP_DB_PASSWORD="$(capability_password "$IBEX_BOOTSTRAP_LOGIN")" \
+      IBEX_CONTEXT_DB_PASSWORD="$(capability_password "$IBEX_CONTEXT_LOGIN")" \
       go run ./infra/migrations/postgres/cmd/migrate -command provision
   )
 }

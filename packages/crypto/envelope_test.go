@@ -40,6 +40,27 @@ func TestEnvelope_RoundTrip(t *testing.T) {
 	}
 }
 
+func TestEnvelope_RoundTripLongProviderPlaintext(t *testing.T) {
+	mk := testMaster(t)
+	// Provider credentials exceed the per-agent credential table's 512-byte
+	// ciphertext bound; generic Seal/Open must keep accepting them.
+	plain := bytes.Repeat([]byte("provider-secret-"), 300)
+	if len(plain) <= 484 {
+		t.Fatalf("test plaintext is %d bytes, want >484", len(plain))
+	}
+	sealed, err := Seal(mk, "v1", plain)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	got, err := Open(mk, sealed)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if !bytes.Equal(got, plain) {
+		t.Fatal("plaintext mismatch")
+	}
+}
+
 func TestEnvelope_DistinctNonces(t *testing.T) {
 	mk := testMaster(t)
 	plain := []byte("same-plaintext")
@@ -180,7 +201,7 @@ func assertOpenRejects(t *testing.T, mk MasterKey, blob SealedBlob) {
 func assertBadDEKLength(t *testing.T, mk MasterKey, sealed SealedBlob) {
 	t.Helper()
 	shortDEK := []byte("not-32-bytes----------------") // 28 bytes
-	wrappedShort, err := gcmSeal(mk[:], shortDEK)
+	wrappedShort, err := gcmSeal(gcmSealInput{key: mk[:], plaintext: shortDEK})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,10 +214,10 @@ func assertBadDEKLength(t *testing.T, mk MasterKey, sealed SealedBlob) {
 
 func assertGCMHelpers(t *testing.T, mk MasterKey) {
 	t.Helper()
-	if _, err := gcmOpen(mk[:], []byte("tiny")); !errors.Is(err, ErrInvalidSealedBlob) {
+	if _, err := gcmOpen(gcmOpenInput{key: mk[:], blob: []byte("tiny")}); !errors.Is(err, ErrInvalidSealedBlob) {
 		t.Fatalf("gcmOpen short: %v", err)
 	}
-	if _, err := gcmSeal([]byte("bad-key-len"), []byte("x")); err == nil {
+	if _, err := gcmSeal(gcmSealInput{key: []byte("bad-key-len"), plaintext: []byte("x")}); err == nil {
 		t.Fatal("expected gcmSeal key length error")
 	}
 }

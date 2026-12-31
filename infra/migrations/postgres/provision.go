@@ -31,6 +31,10 @@ type provisionTarget struct {
 	envName        string
 	forbiddenRoles []string
 	requiredRoles  []string
+	// noMemberships rejects any membership edge (pg_auth_members) for the
+	// role, not only the roles on forbiddenRoles, so a newly added or
+	// unlisted role grant still fails provisioning.
+	noMemberships bool
 }
 
 // provisionTargets is the complete capability-login model. ibex_worker is
@@ -38,9 +42,10 @@ type provisionTarget struct {
 // ADR-0101 delivery capability), and ibex_idempotency_reconcile (the NOLOGIN
 // ADR-0104 reconciliation capability); ibex_bootstrap is allowed no membership at
 // all; ibex_auth is allowed ibex_app but must never reach a service, purge,
-// bootstrap, runtime, evidence-relay or usage-export identity. Every target
-// forbids every other privileged role, so a stray GRANT is caught at provision
-// time instead of widening a login silently.
+// bootstrap, runtime, evidence-relay, context or usage-export identity.
+// ibex_context is allowed no membership at all and holds only the lookup
+// definer; every target forbids every other privileged role, so a stray GRANT
+// is caught at provision time instead of widening a login silently.
 //
 // ibex_runtime is on ibex_auth's forbidden list even though both hold ibex_app
 // today. They are separate login identities: a membership would let the auth
@@ -50,26 +55,37 @@ var provisionTargets = []provisionTarget{
 	{
 		role:           "ibex_runtime",
 		envName:        "IBEX_RUNTIME_DB_PASSWORD",
-		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_auth", "ibex_usage_export", "ibex_idempotency_reconcile"},
+		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_auth", "ibex_context", "ibex_usage_export", "ibex_idempotency_reconcile"},
 		requiredRoles:  []string{"ibex_app"},
 	},
 	{
 		role:           "ibex_worker",
 		envName:        "IBEX_WORKER_DB_PASSWORD",
-		forbiddenRoles: []string{"ibex_service", "ibex_bootstrap", "ibex_auth"},
+		forbiddenRoles: []string{"ibex_service", "ibex_bootstrap", "ibex_auth", "ibex_context"},
 		requiredRoles:  []string{"ibex_app", "ibex_purge", "ibex_usage_export", "ibex_idempotency_reconcile"},
 	},
 	{
 		role:           "ibex_bootstrap",
 		envName:        "IBEX_BOOTSTRAP_DB_PASSWORD",
-		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_app", "ibex_auth", "ibex_usage_export", "ibex_idempotency_reconcile"},
+		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_app", "ibex_auth", "ibex_context", "ibex_usage_export", "ibex_idempotency_reconcile"},
 		requiredRoles:  nil,
 	},
 	{
 		role:           "ibex_auth",
 		envName:        "IBEX_AUTH_DB_PASSWORD",
-		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_runtime", "ibex_evidence_relay", "ibex_usage_export", "ibex_idempotency_reconcile"},
+		forbiddenRoles: []string{"ibex_service", "ibex_purge", "ibex_bootstrap", "ibex_runtime", "ibex_context", "ibex_evidence_relay", "ibex_usage_export", "ibex_idempotency_reconcile"},
 		requiredRoles:  []string{"ibex_app"},
+	},
+	{
+		role:    "ibex_context",
+		envName: "IBEX_CONTEXT_DB_PASSWORD",
+		forbiddenRoles: []string{
+			"ibex_service", "ibex_purge", "ibex_app", "ibex_runtime", "ibex_worker",
+			"ibex_bootstrap", "ibex_auth", "ibex_evidence_relay", "ibex_erasure",
+			"ibex_usage_export", "ibex_idempotency_reconcile",
+		},
+		requiredRoles: nil,
+		noMemberships: true,
 	},
 }
 
@@ -117,7 +133,7 @@ type redaction struct {
 	secret  string
 }
 
-// Provision sets the four capability-login passwords in one transaction and
+// Provision sets the five capability-login passwords in one transaction and
 // refuses to commit unless every role is safe, cannot reach a privileged
 // identity, and can assume the roles it requires. Each statement carries a
 // pre-computed SCRAM-SHA-256 verifier, never the plaintext.
@@ -192,6 +208,11 @@ func provisionOne(tx *sql.Tx, credential provisionCredential) error {
 	}
 	if err := assertNoForbiddenRole(tx, credential.target); err != nil {
 		return err
+	}
+	if credential.target.noMemberships {
+		if err := assertNoMemberships(tx, credential.target); err != nil {
+			return err
+		}
 	}
 	return assertRequiredRoles(tx, credential.target)
 }
@@ -436,6 +457,27 @@ func assertNoForbiddenRole(tx *sql.Tx, target provisionTarget) error {
 		if reachable {
 			return fmt.Errorf("provision %s: must not reach %s by any path", target.role, forbidden)
 		}
+	}
+	return nil
+}
+
+// assertNoMemberships rejects any membership edge for a target that must hold
+// no role at all. The drift is reported without naming a role list so an
+// unlisted role is caught exactly like a denylisted one.
+func assertNoMemberships(tx *sql.Tx, target provisionTarget) error {
+	var hasMembership bool
+	err := tx.QueryRow(
+		`SELECT EXISTS (
+			SELECT 1 FROM pg_auth_members am
+			JOIN pg_roles member ON member.oid = am.member
+			WHERE member.rolname = $1
+		)`, target.role,
+	).Scan(&hasMembership)
+	if err != nil {
+		return fmt.Errorf("provision %s: membership check failed: %w", target.role, err)
+	}
+	if hasMembership {
+		return fmt.Errorf("provision %s: must not hold any role membership", target.role)
 	}
 	return nil
 }

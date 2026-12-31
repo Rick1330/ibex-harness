@@ -21,6 +21,8 @@ Python context-assembly library and gRPC service for Phase 3.5. The current impl
 
 **Memory credential selection.** Context selects the exact `(org_id, agent_id)` token from `IBEX_CONTEXT_MEMORY_CREDENTIALS`. A non-empty map is exact-key-only: a miss never falls back to the legacy `IBEX_CONTEXT_MEMORY_API_TOKEN`, which is used only when the map is empty or absent. `IBEX_CONTEXT_SERVED_SCOPES` declares the exact `(org_id, agent_id)` pairs this process serves: unset defaults to the configured map keys (or legacy compatibility for every pair when the map is empty), while an explicit non-empty scope requires every map key to be inside it (startup rejects a map key outside the scope) and restricts a legacy token to its listed pairs; an explicit `[]` is refused at startup. A pair outside the served scope fails before credential lookup or HTTP with the same `MemoryCredentialUnavailable`/`memory_credential_unavailable` outcome as a missing credential, so it is not an existence oracle. Memory remains the authority: it derives the tenant from the validated bearer, refuses an `X-Ibex-Org-Id` mismatch with 403, and refuses an agent-bound token used for a different agent. A compromised context process still holds the credentials configured for it; per-credential selection and served scopes limit each token and process to its declared pairs but are not workload isolation.
 
+**DB credential source (ADR-0108).** With `IBEX_CONTEXT_MEMORY_CREDENTIAL_SOURCE=db`, context resolves each `(org_id, agent_id)` token from the sealed `ibex_core.agent_memory_credentials` row via `ibex_core.lookup_agent_memory_credential` as the `ibex_context` capability login, unwraps the DEK, and opens the PAT with `IBEX_MEMORY_CREDENTIAL_KEY`. The pool is started at process startup (the login is asserted to be `ibex_context`, not owner, not superuser; a failure fails startup before serving) and closed on shutdown. Each hot/cold branch resolves once, bounded by its branch deadline; no cross-request token cache is kept. A miss, capability failure, key-id mismatch, or decrypt error maps to the same `MemoryCredentialUnavailable`/`memory_credential_unavailable` outcome with no env/legacy fallback, and errors never carry the key, DSN, ciphertext, or token.
+
 ## Current components
 
 - `app/budget.py` — model-capability catalog, token budget and character/rune estimate (not exact tokenizer counts).
@@ -44,16 +46,23 @@ Python context-assembly library and gRPC service for Phase 3.5. The current impl
 | `IBEX_CONTEXT_POLICY_MIN_EPOCH` | Minimum accepted policy-snapshot epoch; default 0; staging/production require an explicit floor >= 1 |
 | `IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS` | Comma-separated revoked policy-signing key ids rejected before key lookup; requires keys configured; read at startup only |
 | `IBEX_CONTEXT_MEMORY_BASE_URL` / `IBEX_CONTEXT_MEMORY_API_TOKEN` | Memory service origin and server-side token (aliases `MEMORY_BASE_URL` / `MEMORY_API_TOKEN`) |
+| `IBEX_CONTEXT_MEMORY_CREDENTIAL_SOURCE` | Memory credential source: `env` (default; env map or legacy token below) or `db` (sealed rows from `ibex_core.lookup_agent_memory_credential` as the `ibex_context` capability login). Any other value fails startup. In `db` mode non-empty `IBEX_CONTEXT_MEMORY_CREDENTIALS` and `IBEX_CONTEXT_MEMORY_API_TOKEN` are refused, startup requires `IBEX_CONTEXT_DATABASE_URL` and a valid `IBEX_MEMORY_CREDENTIAL_KEY`/`IBEX_MEMORY_CREDENTIAL_KEY_ID`, and an unset `IBEX_CONTEXT_SERVED_SCOPES` is unrestricted over active DB rows |
+| `IBEX_CONTEXT_DATABASE_URL` | PostgreSQL URL for the `ibex_context` capability login used only when the credential source is `db`; secret, never logged |
+| `IBEX_MEMORY_CREDENTIAL_KEY` / `IBEX_MEMORY_CREDENTIAL_KEY_ID` | Base64 32-byte master key that opens sealed per-agent memory credentials and the key id matched against the row (default `v1`, no key ring); key is secret and never logged |
+| `IBEX_CONTEXT_MEMORY_CREDENTIAL_LOOKUP_TIMEOUT_MS` | Per-lookup wall clock for the DB resolver (pool checkout + query + decrypt); default 250 ms |
 | `IBEX_CONTEXT_MEMORY_CREDENTIALS` | Optional strict JSON list of exact per-org/per-agent memory tokens (`[{"org_id","agent_id","token"}]`). A non-empty map is exact-key-only: a missing pair never falls back to the legacy token and fails locally with branch detail `memory_credential_unavailable`; the legacy token is used only when the map is empty (ADR-0103 / #1148) |
-| `IBEX_CONTEXT_SERVED_SCOPES` | Optional strict JSON list of served pairs (`[{"org_id","agent_id"}]`, canonical UUIDs, max 256, no duplicates, explicit `[]` refused). Unset defaults to the configured credential-map keys, or unrestricted legacy mode when the map is empty. An explicit list requires every configured map key to be inside it (a map key outside the scope fails startup) and restricts a legacy token to its listed pairs. Out-of-scope requests fail before HTTP with the same `memory_credential_unavailable` outcome as a missing credential (P2) |
+| `IBEX_CONTEXT_SERVED_SCOPES` | Optional strict JSON list of served pairs (`[{"org_id","agent_id"}]`, canonical UUIDs, max 256, no duplicates, explicit `[]` refused). Unset defaults to the configured credential-map keys, or unrestricted legacy mode when the map is empty (and unrestricted over active DB rows in `db` mode). An explicit list requires every configured map key to be inside it (a map key outside the scope fails startup) and restricts a legacy token to its listed pairs. Out-of-scope requests fail before HTTP with the same `memory_credential_unavailable` outcome as a missing credential; the scope gate runs before any DB lookup (P2) |
 | Redis directive settings | Directive lookup and hot-cache branch |
 
 `retrieval_wall_ms = min(timeout_ms, deadline_ms)`. Branches degrade independently; a timeout must not silently cross tenant boundaries or invent memory content.
 
-Per-agent memory tokens can be issued by the bootstrap-managed flow (`infra/scripts/gen-v1-memory-credential.sh` plus
-`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`), which stores a `memory-agent-service` service token per `(org_id, agent_id)`.
-Place the same token values in `IBEX_CONTEXT_MEMORY_CREDENTIALS`; context only resolves that map and does not require
-the rows to have been written by bootstrap.
+Per-agent memory tokens are issued by the bootstrap-managed flow (`infra/scripts/gen-v1-memory-credential.sh` plus
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`), which stores a `memory-agent-service` service token per `(org_id, agent_id)`
+and — when `IBEX_MEMORY_CREDENTIAL_KEY` is configured — seals it into `ibex_core.agent_memory_credentials` (ADR-0108).
+The v1 profile runs context with `IBEX_CONTEXT_MEMORY_CREDENTIAL_SOURCE=db`, so context resolves the exact sealed
+`(org_id, agent_id)` row from the database and needs no token map. The `IBEX_CONTEXT_MEMORY_CREDENTIALS` map is
+legacy `env` mode only (refused in `db` mode); in `env` mode it still resolves exactly that map without requiring the
+rows to have been written by bootstrap.
 
 ## Local run
 
@@ -70,6 +79,14 @@ export IBEX_CONTEXT_MEMORY_BASE_URL=http://127.0.0.1:8005
 export IBEX_CONTEXT_MEMORY_API_TOKEN="<memory-service-token>"
 # Optional multi-org/multi-agent lookup (ADR-0103):
 # export IBEX_CONTEXT_MEMORY_CREDENTIALS='[{"org_id":"...","agent_id":"...","token":"ibex_pat_..."}]'
+# Or DB-backed sealed credential lookup (ADR-0108) instead of env tokens. In db
+# mode a legacy token or credential map is refused at startup, so unset them
+# before exporting the db variables:
+# unset IBEX_CONTEXT_MEMORY_API_TOKEN MEMORY_API_TOKEN IBEX_CONTEXT_MEMORY_CREDENTIALS
+# export IBEX_CONTEXT_MEMORY_CREDENTIAL_SOURCE=db
+# export IBEX_CONTEXT_DATABASE_URL='postgresql://ibex_context:<password>@127.0.0.1:5432/ibex'
+# export IBEX_MEMORY_CREDENTIAL_KEY='<base64 32-byte key>'
+# export IBEX_MEMORY_CREDENTIAL_KEY_ID=v1
 
 PYTHONPATH=packages/proto/gen/python \
 IBEX_ENV=development \

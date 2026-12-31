@@ -32,6 +32,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 RUNTIME_LOGIN = "ibex_runtime"
 WORKER_LOGIN = "ibex_worker"
+CONTEXT_LOGIN = "ibex_context"
 
 # Capability-login secrets shared with infra/testing/testcreds/creds.go.
 CAPABILITY_PASSWORDS: Mapping[str, str] = {
@@ -39,6 +40,7 @@ CAPABILITY_PASSWORDS: Mapping[str, str] = {
     WORKER_LOGIN: "capability-test-only-worker",
     "ibex_bootstrap": "capability-test-only-bootstrap",
     "ibex_auth": "capability-test-only-auth",
+    CONTEXT_LOGIN: "capability-test-only-context",
 }
 
 _ENV_BY_LOGIN: Mapping[str, str] = {
@@ -46,6 +48,7 @@ _ENV_BY_LOGIN: Mapping[str, str] = {
     WORKER_LOGIN: "IBEX_WORKER_DB_PASSWORD",
     "ibex_bootstrap": "IBEX_BOOTSTRAP_DB_PASSWORD",
     "ibex_auth": "IBEX_AUTH_DB_PASSWORD",
+    CONTEXT_LOGIN: "IBEX_CONTEXT_DB_PASSWORD",
 }
 
 _PROVISION_TIMEOUT_SECONDS = 300
@@ -162,6 +165,7 @@ def provision_capability_logins(
 
 __all__ = [
     "CAPABILITY_PASSWORDS",
+    "CONTEXT_LOGIN",
     "RUNTIME_LOGIN",
     "WORKER_LOGIN",
     "capability_dsn",

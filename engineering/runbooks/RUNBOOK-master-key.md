@@ -7,6 +7,15 @@
 shipped to the API or proxy. `IBEX_CREDENTIALS_MASTER_KEY_ID` is rotation
 metadata stored with each sealed blob.
 
+**Not the memory credential key.** `IBEX_MEMORY_CREDENTIAL_KEY` (with
+`IBEX_MEMORY_CREDENTIAL_KEY_ID`) is a **separate** AES-256-GCM key that seals
+per-agent memory credentials in `ibex_core.agent_memory_credentials`
+(ADR-0108). It is held only by bootstrap, context, and worker — never Auth —
+and is not `IBEX_CREDENTIALS_MASTER_KEY`. Rotating or losing one does not
+rotate the other. Its rotation, backup, restore, and loss procedure is in
+`RUNBOOK-credential-rotation.md` §4b; this runbook covers only
+`IBEX_CREDENTIALS_MASTER_KEY` and org provider credentials.
+
 **The hard fact.** This key has **no backup or recovery step in this
 repository**. The release plan records that gap as open
 (`engineering/architecture-v2/31-v1-release-plan-2026-11-09.md`:97,205), and

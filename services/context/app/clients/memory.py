@@ -17,6 +17,8 @@ visible. Serving more than one org needs per-org credentials and is deferred
 
 from __future__ import annotations
 
+import asyncio
+import hmac
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -30,6 +32,10 @@ from app.clients.memory_credentials import MemoryCredentialLookup, ServedScope
 # Header carrying the org the assembly is scoped to; memory compares it to the
 # token's org and answers 403 on a mismatch (never a silent re-scope).
 ORG_HEADER = "X-Ibex-Org-Id"
+
+CREDENTIAL_SOURCE_ENV = "env"
+CREDENTIAL_SOURCE_DB = "db"
+_CREDENTIAL_SOURCE_ERROR = "memory_credential_source must be one of env, db"
 
 
 class MemoryHttpError(Exception):
@@ -70,6 +76,53 @@ def _credential_unavailable() -> MemoryCredentialUnavailable:
     )
 
 
+def _validate_db_credential_config(config: MemoryHttpConfig) -> None:
+    if config.credential_store is None:
+        raise ValueError("memory credential_store is required for db source")
+    if config.token.strip() or config.credentials:
+        raise ValueError(
+            "memory_api_token and memory_credentials are refused for db credential source"
+        )
+
+
+def _validate_env_credential_config(config: MemoryHttpConfig) -> None:
+    if not config.token.strip() and not config.credentials:
+        raise ValueError(
+            "memory_api_token or memory_credentials is required for retrieval"
+        )
+
+
+def _validate_credential_config(config: MemoryHttpConfig) -> None:
+    if config.credential_source == CREDENTIAL_SOURCE_DB:
+        _validate_db_credential_config(config)
+        return
+    if config.credential_source != CREDENTIAL_SOURCE_ENV:
+        raise ValueError(_CREDENTIAL_SOURCE_ERROR)
+    _validate_env_credential_config(config)
+
+
+def _resolution_budget_s(timeout_seconds: float) -> float:
+    """Bound DB resolution below the branch deadline to leave error-mapping room."""
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        return 0.0
+    margin = min(0.005, timeout_seconds * 0.1)
+    return timeout_seconds - margin
+
+
+def _forbidden_token(token: str, forbidden: tuple[str, ...]) -> bool:
+    """Whether a resolved token matches a forbidden caller credential."""
+    if not forbidden:
+        return False
+    try:
+        encoded = token.encode("utf-8")
+    except UnicodeEncodeError:
+        return True  # unrepresentable token cannot be validated; fail closed
+    return any(
+        candidate and hmac.compare_digest(encoded, candidate.encode("utf-8"))
+        for candidate in forbidden
+    )
+
+
 def _effective_scope(config: MemoryHttpConfig) -> ServedScope | None:
     """Resolve the client's served scope, defaulting to the map keys."""
     if config.scope is not None:
@@ -87,13 +140,26 @@ def _scope_allows(scope: ServedScope | None, call: _MemoryCall) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class MemoryHttpConfig:
+    """HTTP client config; secrets are excluded from repr.
+
+    ``credential_source`` selects the exact pair token lookup: ``"env"`` uses
+    the configured credential map or legacy token, while ``"db"`` uses the
+    injected async ``credential_store`` (an ``AgentMemoryCredentialStore``)
+    and refuses env token/credential values. ``forbidden_tokens`` carries
+    credentials that must never be used as a resolved memory token (the
+    context caller service token in db mode).
+    """
+
     base_url: str
-    token: str = field(repr=False)
+    token: str = field(default="", repr=False)
     credentials: MemoryCredentialLookup = field(
         default_factory=MemoryCredentialLookup.empty,
         repr=False,
     )
     scope: ServedScope | None = field(default=None, repr=False)
+    credential_source: str = CREDENTIAL_SOURCE_ENV
+    credential_store: Any | None = field(default=None, repr=False)
+    forbidden_tokens: tuple[str, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,10 +249,7 @@ class MemoryHttpClient:
     ) -> None:
         if not config.base_url.strip():
             raise ValueError("memory_base_url is required for retrieval")
-        if not config.token.strip() and not config.credentials:
-            raise ValueError(
-                "memory_api_token or memory_credentials is required for retrieval"
-            )
+        _validate_credential_config(config)
         self._config = config
         self._scope = _effective_scope(config)
         self._client = client or httpx.AsyncClient()
@@ -207,27 +270,55 @@ class MemoryHttpClient:
         )
 
     async def _execute(self, call: _MemoryCall, timeout_seconds: float) -> list[MemoryHitPayload]:
-        token = self._resolve_token(call)
+        token = await self._resolve_token(call, timeout_seconds)
         url = f"{self._config.base_url.rstrip('/')}{call.path}"
         response = await self._send(call, url, timeout_seconds, token)
         return _hits_from_search_response(response)
 
-    def _resolve_token(self, call: _MemoryCall) -> str:
-        """Select the exact scoped token; use legacy only when the map is empty.
+    async def _resolve_token(self, call: _MemoryCall, timeout_seconds: float) -> str:
+        """Select the exact scoped token for ``call``.
 
-        A non-empty credential map is exact-key-only: a miss never falls back
-        to the legacy single token. The legacy token is used only when the map
-        is empty or absent, preserving single-org installations. A pair outside
-        the process's served scope fails with the same generic unavailable
-        error before any credential lookup or HTTP request.
+        The served-scope gate runs before any credential lookup, so an
+        out-of-scope pair fails with the same generic unavailable error without
+        touching the env map or the DB store.
+
+        ``env`` source: a non-empty credential map is exact-key-only (a miss
+        never falls back to the legacy token); the legacy token is used only
+        when the map is empty or absent.
+
+        ``db`` source: the configured async store resolves and decrypts the
+        sealed credential row. Any store failure or timeout maps to the same
+        generic unavailable error; there is no env/legacy fallback. Each
+        hot/cold branch resolves once and the lookup is bounded by the branch
+        deadline; no cross-request token cache is kept.
         """
         if not _scope_allows(self._scope, call):
             raise _credential_unavailable()
+        if self._config.credential_source == CREDENTIAL_SOURCE_DB:
+            return await self._resolve_db_token(call, timeout_seconds)
+        return self._resolve_env_token(call)
+
+    def _resolve_env_token(self, call: _MemoryCall) -> str:
         credentials = self._config.credentials
         token = credentials.resolve(call.org_id, call.agent_id)
         if token is None and not credentials:
             token = self._config.token if self._config.token.strip() else None
         if not token:
+            raise _credential_unavailable()
+        return token
+
+    async def _resolve_db_token(self, call: _MemoryCall, timeout_seconds: float) -> str:
+        store = self._config.credential_store
+        try:
+            token = await asyncio.wait_for(
+                store.resolve(call.org_id, call.agent_id),
+                timeout=_resolution_budget_s(timeout_seconds),
+            )
+        except Exception:  # noqa: BLE001 - never chain secret-bearing store errors
+            raise _credential_unavailable() from None
+        if not isinstance(token, str) or not token.strip():
+            raise _credential_unavailable()
+        if _forbidden_token(token, self._config.forbidden_tokens):
             raise _credential_unavailable()
         return token
 

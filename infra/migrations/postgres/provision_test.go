@@ -204,6 +204,7 @@ func TestResolveProvisionSecrets(t *testing.T) {
 		"IBEX_WORKER_DB_PASSWORD":    "worker",
 		"IBEX_BOOTSTRAP_DB_PASSWORD": "bootstrap",
 		"IBEX_AUTH_DB_PASSWORD":      "auth",
+		"IBEX_CONTEXT_DB_PASSWORD":   "context",
 	}
 	tests := []struct {
 		name    string
@@ -393,6 +394,59 @@ func TestProvisionTargetsModelUsageExportCapability(t *testing.T) {
 		}
 		if containsRole(target.requiredRoles, "ibex_usage_export") {
 			t.Fatalf("%s requiredRoles = %v must not contain ibex_usage_export", login, target.requiredRoles)
+		}
+	}
+}
+
+// TestProvisionTargetsModelContextCapability locks the ADR-0108 context login
+// into provisioning: ibex_context must reach no other capability or privileged
+// role, and must require no membership at all.
+var contextForbiddenRoles = []string{
+	"ibex_service", "ibex_purge", "ibex_app", "ibex_runtime", "ibex_worker",
+	"ibex_bootstrap", "ibex_auth", "ibex_evidence_relay", "ibex_erasure",
+	"ibex_usage_export", "ibex_idempotency_reconcile",
+}
+
+func TestProvisionTargetsModelContextCapability(t *testing.T) {
+	context := provisionTargetFor(t, "ibex_context")
+	assertContextTargetShape(t, context)
+	assertContextForbiddenRoles(t, context)
+	assertNoOtherTargetMembershipsContext(t)
+}
+
+func assertContextTargetShape(t *testing.T, context provisionTarget) {
+	t.Helper()
+	if context.envName != "IBEX_CONTEXT_DB_PASSWORD" {
+		t.Fatalf("ibex_context envName = %q", context.envName)
+	}
+	if len(context.requiredRoles) != 0 {
+		t.Fatalf("ibex_context requiredRoles = %v, want none", context.requiredRoles)
+	}
+	if !context.noMemberships {
+		t.Fatal("ibex_context must reject any role membership, not only denylisted roles")
+	}
+}
+
+func assertContextForbiddenRoles(t *testing.T, context provisionTarget) {
+	t.Helper()
+	for _, forbidden := range contextForbiddenRoles {
+		if !containsRole(context.forbiddenRoles, forbidden) {
+			t.Fatalf("ibex_context forbiddenRoles = %v, want %s present", context.forbiddenRoles, forbidden)
+		}
+	}
+}
+
+func assertNoOtherTargetMembershipsContext(t *testing.T) {
+	t.Helper()
+	for _, target := range provisionTargets {
+		if target.role == "ibex_context" {
+			continue
+		}
+		if target.noMemberships {
+			t.Fatalf("%s noMemberships = true, want only ibex_context", target.role)
+		}
+		if !containsRole(target.forbiddenRoles, "ibex_context") {
+			t.Fatalf("%s forbiddenRoles = %v, want ibex_context present", target.role, target.forbiddenRoles)
 		}
 	}
 }

@@ -42,15 +42,16 @@ func TestLoadBootstrapConfigDefaults(t *testing.T) {
 	}
 
 	want := bootstrapConfig{
-		PostgresDSN: "postgres://ibex:ibex@localhost:5432/ibex?sslmode=disable",
-		OrgName:     "IBEX Harness",
-		OrgSlug:     "ibex",
-		UserEmail:   "owner@ibex.local",
-		UserName:    "Owner",
-		AgentName:   "Default Agent",
-		AgentSlug:   "default",
-		PATName:     "Bootstrap PAT",
-		PATFile:     env["IBEX_BOOTSTRAP_PAT_FILE"],
+		PostgresDSN:           "postgres://ibex:ibex@localhost:5432/ibex?sslmode=disable",
+		OrgName:               "IBEX Harness",
+		OrgSlug:               "ibex",
+		UserEmail:             "owner@ibex.local",
+		UserName:              "Owner",
+		AgentName:             "Default Agent",
+		AgentSlug:             "default",
+		PATName:               "Bootstrap PAT",
+		PATFile:               env["IBEX_BOOTSTRAP_PAT_FILE"],
+		MemoryCredentialKeyID: defaultMemoryCredentialKeyID,
 	}
 	if cfg != want {
 		t.Fatalf("defaults = %+v, want %+v", cfg, want)
@@ -73,15 +74,16 @@ func TestLoadBootstrapConfigOverrides(t *testing.T) {
 		t.Fatalf("loadBootstrapConfig: %v", err)
 	}
 	want := bootstrapConfig{
-		PostgresDSN: "postgres://example",
-		OrgName:     "Acme",
-		OrgSlug:     "acme-1",
-		UserEmail:   "ops@acme.example",
-		UserName:    "Ops",
-		AgentName:   "Acme Agent",
-		AgentSlug:   "acme-agent",
-		PATName:     "Acme PAT",
-		PATFile:     env["IBEX_BOOTSTRAP_PAT_FILE"],
+		PostgresDSN:           "postgres://example",
+		OrgName:               "Acme",
+		OrgSlug:               "acme-1",
+		UserEmail:             "ops@acme.example",
+		UserName:              "Ops",
+		AgentName:             "Acme Agent",
+		AgentSlug:             "acme-agent",
+		PATName:               "Acme PAT",
+		PATFile:               env["IBEX_BOOTSTRAP_PAT_FILE"],
+		MemoryCredentialKeyID: defaultMemoryCredentialKeyID,
 	}
 	if cfg != want {
 		t.Fatalf("overrides = %+v, want %+v", cfg, want)
