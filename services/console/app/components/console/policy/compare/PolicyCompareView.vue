@@ -94,7 +94,7 @@ const { helpOpen } = useGovernShortcuts({
             <h1 class="ix-page-title text-fg-1">Compare snapshots</h1>
                       </div>
         </div>
-        <div class="flex shrink-0 flex-wrap items-center gap-2">
+        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <GovernDataSourceChip @open="about?.open()" />
     <GovernAboutPopover
       ref="about"

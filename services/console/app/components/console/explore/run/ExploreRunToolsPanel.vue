@@ -44,7 +44,12 @@ function toolDuration(tool: PublicOperatorTraceDetail["tools"][number]): string 
           <span v-if="failedCount"> · {{ formatGovernNumber(failedCount) }} reported an error</span>
         </span>
       </p>
-      <div class="min-w-0 ix-scroll overflow-x-auto rounded-lg border border-line-subtle">
+      <div
+        class="min-w-0 ix-scroll overflow-x-auto rounded-lg border border-line-subtle"
+        tabindex="0"
+        role="region"
+        aria-label="Tool calls table, scrollable"
+      >
         <table class="ix-agent-table" style="min-width: 780px" aria-label="Tool calls table">
           <thead>
             <tr>

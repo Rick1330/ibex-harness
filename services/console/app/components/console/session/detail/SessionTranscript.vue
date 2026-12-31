@@ -58,7 +58,7 @@ function metaLine(turn: TranscriptTurn): string {
       :data-turn="turn.id"
       :aria-label="`Turn ${turn.number}`"
     >
-      <div class="flex items-center gap-3">
+      <div class="flex flex-wrap items-center gap-3">
         <button
           type="button"
           class="rounded-md border border-line bg-raised px-2 py-0.5 font-mono text-xs text-fg-2 hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
@@ -70,7 +70,7 @@ function metaLine(turn: TranscriptTurn): string {
           TURN {{ turn.number }}
         </button>
         <div class="h-px flex-1 bg-line-subtle" />
-        <span class="font-mono text-[0.71875rem] whitespace-nowrap text-fg-3">{{ metaLine(turn) }}</span>
+        <span class="min-w-0 font-mono text-[0.71875rem] text-fg-3">{{ metaLine(turn) }}</span>
       </div>
 
       <template v-if="show.messages">

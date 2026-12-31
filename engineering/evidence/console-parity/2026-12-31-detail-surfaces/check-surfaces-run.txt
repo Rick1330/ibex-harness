@@ -1,0 +1,13 @@
+
+> @ibex/console@0.1.0 check:surfaces /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console
+> vitest run tests/surface-status.test.ts tests/preview-policy.test.ts
+
+
+ RUN  v5.1.2 /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console
+
+
+ Test Files  2 passed (2)
+      Tests  16 passed (16)
+   Start at  21:19:09
+   Duration  281ms (tests 45%, import 29%, transform 16%, worker 9%)
+

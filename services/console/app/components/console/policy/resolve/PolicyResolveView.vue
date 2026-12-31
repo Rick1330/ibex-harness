@@ -123,7 +123,7 @@ const { helpOpen } = useGovernShortcuts({
             <h1 class="ix-page-title text-fg-1">Resolve a run</h1>
                       </div>
         </div>
-        <div class="flex shrink-0 flex-wrap items-center gap-2">
+        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <GovernDataSourceChip @open="about?.open()" />
     <GovernAboutPopover
       ref="about"
@@ -297,7 +297,7 @@ const { helpOpen } = useGovernShortcuts({
         <p class="px-4 pt-3 text-[0.6875rem] font-medium tracking-wide text-fg-3 uppercase">
           Rules in {{ runResult.snapshot.id }}
         </p>
-        <div class="ix-scroll mt-2 overflow-x-auto">
+        <div class="ix-scroll mt-2 overflow-x-auto" tabindex="0" role="region" aria-label="Resolved rules, scrollable">
           <table class="ix-agent-table" aria-label="Resolved rules">
             <thead>
               <tr>
@@ -390,7 +390,7 @@ const { helpOpen } = useGovernShortcuts({
       </GovernCaveat>
 
       <div class="border-t border-line-subtle">
-        <div class="ix-scroll overflow-x-auto">
+        <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Rules in force at the chosen time, scrollable">
           <table class="ix-agent-table" aria-label="Rules in force at the chosen time">
             <thead>
               <tr>

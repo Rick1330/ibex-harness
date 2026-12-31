@@ -278,7 +278,7 @@ function ruleHref(ruleId: string): string {
       </div>
 
       <div v-else-if="state.tab === 'rules'" class="overflow-hidden rounded-lg border border-line-subtle bg-surface-1">
-        <div class="ix-scroll overflow-x-auto">
+        <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Rules in this snapshot, scrollable">
           <table class="ix-agent-table" aria-label="Rules in this snapshot">
             <thead>
               <tr>
@@ -332,7 +332,7 @@ function ruleHref(ruleId: string): string {
           No linked runs for this snapshot.
         </div>
         <div v-else class="overflow-hidden rounded-lg border border-line-subtle bg-surface-1">
-          <div class="ix-scroll overflow-x-auto">
+          <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Runs in this snapshot, scrollable">
             <table class="ix-agent-table" aria-label="Runs in this snapshot">
               <thead>
                 <tr>
@@ -381,7 +381,7 @@ function ruleHref(ruleId: string): string {
             {{ copied ? "Copied" : "Copy JSON" }}
           </button>
         </div>
-        <pre class="ix-scroll max-h-[38rem] overflow-auto rounded-lg border border-line-subtle bg-surface-1 px-4 py-3 font-mono text-[0.6875rem] leading-5 text-fg-2" aria-label="Raw snapshot JSON">{{ raw }}</pre>
+        <pre class="ix-scroll max-h-[38rem] overflow-auto rounded-lg border border-line-subtle bg-surface-1 px-4 py-3 font-mono text-[0.6875rem] leading-5 text-fg-2" tabindex="0" role="region" aria-label="Raw snapshot JSON">{{ raw }}</pre>
         <p class="font-mono text-[0.625rem] text-fg-3">{{ policyRawSnapshot(snapshot.id).length }} rules · digest {{ snapshot.digest.slice(0, 19) }}…</p>
       </div>
     </div>

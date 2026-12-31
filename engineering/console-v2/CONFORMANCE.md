@@ -358,5 +358,52 @@ shared-contract, generated, dependency, token, density, breakpoint, mutation, st
 changes were made; no existing pinned assertion was changed. Platform and Coverage no longer pass a
 duplicate caller `tabindex` to `IxDataTable`; the `resolved` fallthrough on the queue panel is removed.
 
-**Remaining parity work (PR 6):** the remaining platform-preview/design surfaces, refreshed visual
-baselines across the remaining boards, and any broader visual/system polish left from the parity wave.
+## 15. Console-demo parity (PR 6 — core detail-route accessibility, responsive reflow and coverage)
+
+**Focusable scroll regions.** Detail routes that could overflow horizontally or vertically now expose a
+named, keyboard-focusable region (`tabindex="0"`, `role="region"`, `aria-label="… scrollable"`), matching
+the PR 4 `MemoryRetrievalsView` pattern: `SessionMemoriesView` (activity matrix), `SessionTimelineView`
+(turns as lanes), `RunWaterfallPanel` (span timings), `ExploreRunAssemblyPanel` (stage timings and
+retrieval candidates), `ExploreRunToolsPanel` (tool calls), `DirectiveVersionHistory`, `PolicySnapshotView`
+(rules, runs and raw JSON), `PolicyRuleFiresTab`, `PolicyResolveView` (resolved and in-force tables) and
+`pages/explore/t/[traceId].vue` (trace runs). Table semantics and existing labels are unchanged.
+
+**Responsive reflow at 390.** The session, memory and agent detail tab rows and `IxTabs` now wrap instead
+of pushing the page width; `SessionTranscript` turn headers and metadata wrap; the timeline lane matrix
+scrolls inside its named region with wrapped per-turn headers; `IxPanel` header actions wrap
+(`max-w-full shrink-0 flex-wrap`); `IxNotExposed` and `IxSourceLabel` shrink long source paths;
+`IxQueryBar` uses `min-height` and wraps its token list; `PolicyCompareView` and `PolicyResolveView`
+header action rows carry `min-w-0 max-w-full` so the preview chips fit at 390. Desktop 1600 layout is
+unchanged. `MemoryLineageView` node tone labels now use `text-memory-ink` / `text-warn-ink` on their tint
+instead of `text-fg-3`, clearing axe contrast in both themes.
+
+**Live parity coverage (22 detail routes).** The new `services/console/e2e/live-parity-detail.spec.ts`
+adds six tests covering the previously uncovered core detail routes using the existing fixture stand-in;
+shared parity helpers move to `services/console/e2e/live-parity-helpers.ts` and `live-parity.spec.ts`
+keeps its 21 tests (the file LOC stays under the CodeScene threshold). Routes covered:
+session detail tabs (conversation, timeline, memories, evidence, raw); memory detail tabs (overview,
+history, retrievals, lineage, evidence); agent detail tabs (sessions, memories, directive, configuration);
+loaded directive detail with its five pinned tabs and `?tab=usage` URL; evidence deliveries and erasure
+receipt; explore trace detail plus the four policy preview detail routes. Each route is checked at 1600
+and 390 in both themes with axe, no horizontal overflow at 390, honest live/preview assertions and
+`<route>-1600|390-<theme>` captures (88 new PNGs). The deliveries test asserts exact verdict headings to
+avoid duplicate text matches.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1184 tests); typecheck passed;
+lint had 0 errors (30 existing warnings); `check:surfaces` passed (16 tests). `live-parity.spec.ts`
+passed (21 tests, 4.2m), `live-parity-detail.spec.ts` passed (6 tests, 3.8m), `live-d1.spec.ts` passed
+(12 tests, 2.0m) and `console-boundaries.spec.ts` passed (37 tests, 5.1m, `--workers=1`; an initial
+2-worker run hit a Nuxt dev-compile chunk-load race on three tests, and the single-worker rerun passed
+all 37). One `live-parity.spec.ts` run hit a single login-page axe colour-contrast failure; the isolated
+rerun and the subsequent full rerun both passed (base helpers unchanged). Evidence:
+`engineering/evidence/console-parity/2026-12-31-detail-surfaces/`. No backend, shared-contract,
+generated, dependency, token, density, breakpoint, mutation, status or surface-registry changes were
+made; no existing pinned assertion was changed.
+
+**Remaining parity work (next):** an exhaustive surface-by-surface demo-vs-Console diff (per the
+2026-12-31 operator directive) covering layout/spacing/typography/labels/controls/interactions and the
+excluded demo-only site affordances; hand-rolled detail tables still outside `IxDataTable` card reflow
+(`CONFORMANCE.md:85`); policy preview detail headers still on the Govern idiom; demo-only interaction
+enhancements (turn-step strip, selectable timeline lanes, selected-span inspector, lineage diagram,
+"other runs for this agent"). The `Memory record` panel / `Usefulness` drift (`CONFORMANCE.md:97`)
+remains an owner decision.

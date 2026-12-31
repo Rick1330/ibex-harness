@@ -293,7 +293,13 @@ const shortcutGroups = [
         next-step="Reload to retry; if it persists, the trace may have expired under retention."
       />
 
-      <div v-else class="ix-scroll overflow-x-auto rounded-lg border border-line-subtle">
+      <div
+        v-else
+        class="ix-scroll overflow-x-auto rounded-lg border border-line-subtle"
+        tabindex="0"
+        role="region"
+        aria-label="Runs in this trace, scrollable"
+      >
         <table class="ix-agent-table table-fixed" style="min-width: 976px" aria-label="Runs in this trace">
           <thead>
             <tr>

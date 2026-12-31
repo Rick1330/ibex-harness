@@ -101,13 +101,14 @@ defineExpose({ focus })
 <style scoped>
 .ix-query-bar {
   display: flex;
-  height: var(--ix-query-bar-height);
+  min-height: var(--ix-query-bar-height);
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.25rem 0.5rem;
   border: 1px solid var(--ix-line);
   border-radius: 7px;
-  padding: 0 0.75rem;
+  padding: 0.25rem 0.75rem;
   background: var(--ix-surface);
 }
 
@@ -119,7 +120,8 @@ defineExpose({ focus })
 .ix-query-tokens {
   display: flex;
   min-width: 0;
-  flex: none;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
   margin: 0;

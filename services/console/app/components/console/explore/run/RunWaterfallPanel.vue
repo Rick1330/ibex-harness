@@ -71,7 +71,12 @@ const axis = computed(() => {
     </template>
 
     <div v-if="spansAvailable" class="px-4 py-3">
-      <div class="ix-scroll flex min-w-0 flex-col gap-2 overflow-x-auto">
+      <div
+        class="ix-scroll flex min-w-0 flex-col gap-2 overflow-x-auto"
+        tabindex="0"
+        role="region"
+        aria-label="Span timings waterfall, scrollable"
+      >
         <div class="flex min-w-[48rem] flex-col gap-2">
       <div class="flex items-center gap-2 pl-[13.5rem] pr-[4.5rem]" aria-hidden="true">
         <span

@@ -197,7 +197,13 @@ const usedLater = computed(() => {
         No memory for this session
       </p>
 
-      <div v-else class="overflow-x-auto">
+      <div
+        v-else
+        class="ix-scroll overflow-x-auto"
+        tabindex="0"
+        role="region"
+        aria-label="Memory activity table, scrollable"
+      >
         <table class="w-full border-collapse text-[0.8125rem]">
           <caption class="sr-only">
             Memory activity per turn, from the proposed memory contract.

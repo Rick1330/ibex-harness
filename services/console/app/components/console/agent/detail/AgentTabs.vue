@@ -52,7 +52,7 @@ async function onKeydown(event: KeyboardEvent): Promise<void> {
 
 <template>
   <div
-    class="flex flex-none items-stretch gap-0.5 border-b border-line"
+    class="flex flex-none flex-wrap items-stretch gap-0.5 border-b border-line"
     role="tablist"
     aria-label="Agent views"
     @keydown="onKeydown"
