@@ -392,6 +392,184 @@ test("live parity: agents detail stays live and axe-clean in both themes", async
   }
 })
 
+test("live parity: agents list saved views, columns, selection and preview stay live", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto("/agents")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible()
+  const row = page.locator("[data-agent-row]")
+  await expect(row).toHaveCount(1)
+  await expect(page.getByRole("link", { name: "Support Agent" })).toBeVisible()
+  await expect(row.getByText("support-agent", { exact: true })).toBeVisible()
+  await expect(page.getByText("openai · gpt-4.1")).toBeVisible()
+  await expect(row.getByText("42", { exact: true })).toBeVisible()
+
+  const savedViews = page.getByRole("group", { name: "Saved views" })
+  await savedViews.getByRole("button", { name: "Active" }).click()
+  await expect(page).toHaveURL(/status=active/)
+  await expect(page).toHaveURL(/view=active/)
+  await expect(savedViews.getByRole("button", { name: "Active" })).toHaveAttribute("aria-pressed", "true")
+  await savedViews.getByRole("button", { name: "Paused" }).click()
+  await expect(page).toHaveURL(/status=paused/)
+  await expect(page).toHaveURL(/view=paused/)
+  await savedViews.getByRole("button", { name: "All agents" }).click()
+  await expect(page).toHaveURL(/view=all/)
+  await expect(page).not.toHaveURL(/status=/)
+  await expect(savedViews.getByRole("button", { name: "All agents" })).toHaveAttribute("aria-pressed", "true")
+
+  const columnsTrigger = page.getByRole("button", { name: "Columns" })
+  await columnsTrigger.click()
+  const tokensSwitch = page.getByRole("switch", { name: "Tokens" })
+  await expect(tokensSwitch).toHaveAttribute("aria-checked", "true")
+  await tokensSwitch.click()
+  await expect(page.getByRole("columnheader", { name: "Tokens", exact: true })).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  await expect(columnsTrigger).toBeFocused()
+  await expect(columnsTrigger).toHaveAttribute("aria-expanded", "false")
+  await columnsTrigger.click()
+  await page.getByRole("switch", { name: "Tokens" }).click()
+  await expect(page.getByRole("columnheader", { name: "Tokens", exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(columnsTrigger).toBeFocused()
+
+  const preview = page.locator('[data-ix-preview="column"]')
+  await expect(preview).toBeVisible()
+  const agentPreview = preview.locator("[data-agent-preview]")
+  await expect(agentPreview).toContainText("Support Agent")
+  await expect(agentPreview).toContainText("support-agent")
+  await expect(agentPreview).toContainText("openai")
+  await expect(agentPreview).toContainText("gpt-4.1")
+  await expect(agentPreview).toContainText("prod, support")
+  await expect(agentPreview).toContainText("901,234")
+  await expect(agentPreview).toContainText("read unavailable")
+  await expect(agentPreview.getByRole("link", { name: "Open agent" })).toBeVisible()
+  await expect(agentPreview.getByRole("link", { name: "Sessions", exact: true })).toBeVisible()
+  await expect(agentPreview.getByRole("link", { name: "Memories", exact: true })).toBeVisible()
+
+  await row.click()
+  await expect(row).toHaveAttribute("data-selected", "true")
+  await page.keyboard.press("j")
+  await expect(row).toHaveAttribute("data-selected", "true")
+  await page.keyboard.press("k")
+  await expect(row).toHaveAttribute("data-selected", "true")
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `agents-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  await row.focus()
+  await page.keyboard.press("Enter")
+  await expect(page).toHaveURL(/\/agents\/33333333-3333-4333-8333-333333333333/)
+})
+
+test("live parity: agents list holds at the mobile width in both themes", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/agents")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible()
+  await expect(page.locator("[data-agent-row]")).toHaveCount(1)
+  await expect(page.getByRole("button", { name: "Preview" })).toBeVisible()
+  const dimensions = await page.evaluate(() => ({
+    client: document.documentElement.clientWidth,
+    scroll: document.documentElement.scrollWidth,
+  }))
+  expect(dimensions.scroll, JSON.stringify(dimensions)).toBeLessThanOrEqual(dimensions.client)
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `agents-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+})
+
+test("live parity: sessions chart inspects buckets without brushing, previews served latency and stays live", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto("/sessions")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Sessions", exact: true })).toBeVisible()
+  await expect(page.locator("tr[data-session-row]")).toHaveCount(1)
+  const preview = page.locator('[data-ix-preview="column"]')
+  await expect(preview).toBeVisible()
+  await expect(preview.locator("dl > div").filter({ hasText: "Latency" })).toContainText("100 ms")
+
+  const readout = page.locator('[data-chart-readout="sessions"]')
+  await expect(readout).toBeVisible()
+  await expect(readout).toContainText(/Select a bucket to inspect/)
+  const plot = page.locator('[data-chart-plot="sessions"]')
+  await expect(plot).toHaveAttribute("tabindex", "0")
+  await plot.focus()
+  await page.keyboard.press("ArrowRight")
+  await expect(readout).toContainText(/session/)
+  await expect(readout).toContainText(/covered|partial bucket|still open|gap before retention/)
+  const firstReadout = await readout.innerText()
+  await page.keyboard.press("End")
+  await expect(readout).not.toHaveText(firstReadout)
+  const endReadout = await readout.innerText()
+
+  const surface = page.locator('[data-chart-plot-surface="sessions"]')
+  const box = await surface.boundingBox()
+  expect(box).not.toBeNull()
+  await surface.hover({ position: { x: box!.width * 0.25, y: box!.height / 2 } })
+  await expect(readout).not.toHaveText(endReadout)
+  const hoverReadout = await readout.innerText()
+  const urlBeforeClick = page.url()
+  await surface.click({ position: { x: box!.width * 0.75, y: box!.height / 2 } })
+  await expect(readout).not.toHaveText(hoverReadout)
+  expect(page.url()).toBe(urlBeforeClick)
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `sessions-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  const dragBox = await surface.boundingBox()
+  expect(dragBox).not.toBeNull()
+  const y = dragBox!.y + dragBox!.height / 2
+  await page.mouse.move(dragBox!.x + dragBox!.width * 0.2, y)
+  await page.mouse.down()
+  await page.mouse.move(dragBox!.x + dragBox!.width * 0.65, y, { steps: 8 })
+  await page.mouse.up()
+  await expect(page).toHaveURL(/from=/)
+  await expect(page).toHaveURL(/to=/)
+})
+
+test("live parity: sessions list holds at the mobile width in both themes", async ({ page }) => {
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/sessions")
+  await waitForHydration(page)
+
+  await expect(page.getByRole("heading", { name: "Sessions", exact: true })).toBeVisible()
+  await expect(page.locator("[data-session-row]")).toHaveCount(1)
+  await expect(page.locator('[data-chart-readout="sessions"]')).toBeVisible()
+  const dimensions = await page.evaluate(() => ({
+    client: document.documentElement.clientWidth,
+    scroll: document.documentElement.scrollWidth,
+  }))
+  expect(dimensions.scroll, JSON.stringify(dimensions)).toBeLessThanOrEqual(dimensions.client)
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `sessions-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+})
+
 test("live parity: warm canvas and shell hold at the mobile width", async ({ page }) => {
   await resetFixtureApi(page)
   await seedOperatorCookies(page)

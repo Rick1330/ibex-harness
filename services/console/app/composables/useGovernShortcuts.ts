@@ -16,6 +16,26 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && Boolean(target.closest("input, textarea, select, [contenteditable]"))
 }
 
+function isDialogEscape(event: KeyboardEvent): boolean {
+  return (
+    event.key === "Escape" &&
+    event.target instanceof HTMLElement &&
+    Boolean(event.target.closest('[role="dialog"], [data-reka-popper-content-wrapper]'))
+  )
+}
+
+function isEnterOnControl(event: KeyboardEvent): boolean {
+  return (
+    event.key === "Enter" &&
+    event.target instanceof HTMLElement &&
+    Boolean(
+      event.target.closest(
+        "a, button, summary, input, select, textarea, [contenteditable], [role='button'], [role='switch']",
+      ),
+    )
+  )
+}
+
 /**
  * Shared keyboard layer for the govern surfaces.
  *
@@ -42,6 +62,35 @@ export function useGovernShortcuts(options: {
     }
   }
 
+  function handleChord(event: KeyboardEvent): boolean {
+    if (!chord) return false
+    cancelChord()
+    const path = GOVERN_ROUTES[event.key.toLowerCase()]
+    if (!path) return false
+    event.preventDefault()
+    void navigateTo(path)
+    return true
+  }
+
+  function handleEscape(event: KeyboardEvent): void {
+    if (helpOpen.value) {
+      helpOpen.value = false
+      return
+    }
+    if (options.onEscape) {
+      event.preventDefault()
+      options.onEscape()
+    }
+  }
+
+  function handleSingleKey(event: KeyboardEvent): void {
+    const handler = options.keys?.[event.key.toLowerCase()]
+    if (!handler || isEnterOnControl(event)) return
+    if (event.key === " " && event.target !== document.body && event.target !== document.documentElement) return
+    event.preventDefault()
+    handler()
+  }
+
   function onKeydown(event: KeyboardEvent): void {
     if (event.metaKey || event.ctrlKey || event.altKey) return
 
@@ -53,28 +102,14 @@ export function useGovernShortcuts(options: {
      * popovers impossible to dismiss with the keyboard on exactly the pages
      * that use this shortcut layer.
      */
-    if (
-      event.key === "Escape" &&
-      event.target instanceof HTMLElement &&
-      event.target.closest('[role="dialog"], [data-reka-popper-content-wrapper]')
-    ) {
-      return
-    }
+    if (isDialogEscape(event)) return
 
     if (isTypingTarget(event.target)) {
       if (event.key === "Escape" && options.onEscape) options.onEscape()
       return
     }
 
-    if (chord) {
-      cancelChord()
-      const path = GOVERN_ROUTES[event.key.toLowerCase()]
-      if (path) {
-        event.preventDefault()
-        void navigateTo(path)
-        return
-      }
-    }
+    if (handleChord(event)) return
 
     if (event.key === "g" || event.key === "G") {
       event.preventDefault()
@@ -96,22 +131,11 @@ export function useGovernShortcuts(options: {
     }
 
     if (event.key === "Escape") {
-      if (helpOpen.value) {
-        helpOpen.value = false
-        return
-      }
-      if (options.onEscape) {
-        event.preventDefault()
-        options.onEscape()
-      }
+      handleEscape(event)
       return
     }
 
-    const handler = options.keys?.[event.key.toLowerCase()]
-    if (handler && !(event.key === " " && event.target !== document.body && event.target !== document.documentElement)) {
-      event.preventDefault()
-      handler()
-    }
+    handleSingleKey(event)
   }
 
   onMounted(() => window.addEventListener("keydown", onKeydown))

@@ -41,7 +41,7 @@ const HEADER_NOTES = [
   },
   {
     lead: "Where the 24-hour figures and charts come from.",
-    body: "Sessions, error rate, p95 latency and the charts render a proposed agent.activity.v1 contract. They are marked proposed wherever they appear, and the tab says when the fixture describes a different agent.",
+    body: "Sessions, error rate, p95 latency and the charts render a proposed agent.activity.v1 contract. They are marked proposed wherever they appear; when the fixture describes a different agent, the panels show a not-exposed marker instead of another agent's series.",
   },
   {
     lead: "What the tabs read.",
