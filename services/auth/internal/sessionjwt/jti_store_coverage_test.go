@@ -199,7 +199,9 @@ func TestRedisJTIStore_ZeroTTLHappyPaths(t *testing.T) {
 func TestRedisJTIStore_ConsumeOnceErrorsAfterClose(t *testing.T) {
 	t.Parallel()
 	store, mr := redisStore(t)
-	mr.Close()
+	// SetError keeps the server's port bound (RunT closes it in cleanup), so a
+	// parallel miniredis cannot reuse the port and let a retry succeed.
+	mr.SetError("server closed")
 	if _, err := store.ConsumeOnce(context.Background(), "j", time.Minute); err == nil {
 		t.Fatal("expected error")
 	}
@@ -208,7 +210,7 @@ func TestRedisJTIStore_ConsumeOnceErrorsAfterClose(t *testing.T) {
 func TestRedisJTIStore_RevokeFamilyErrorsAfterClose(t *testing.T) {
 	t.Parallel()
 	store, mr := redisStore(t)
-	mr.Close()
+	mr.SetError("server closed")
 	if err := store.RevokeFamily(context.Background(), "f", time.Minute); err == nil {
 		t.Fatal("expected error")
 	}
@@ -217,7 +219,7 @@ func TestRedisJTIStore_RevokeFamilyErrorsAfterClose(t *testing.T) {
 func TestRedisJTIStore_FamilyRevokedErrorsAfterClose(t *testing.T) {
 	t.Parallel()
 	store, mr := redisStore(t)
-	mr.Close()
+	mr.SetError("server closed")
 	if _, err := store.FamilyRevoked(context.Background(), "f"); err == nil {
 		t.Fatal("expected error")
 	}
@@ -226,7 +228,7 @@ func TestRedisJTIStore_FamilyRevokedErrorsAfterClose(t *testing.T) {
 func TestRedisJTIStore_RevokeSessionErrorsAfterClose(t *testing.T) {
 	t.Parallel()
 	store, mr := redisStore(t)
-	mr.Close()
+	mr.SetError("server closed")
 	if err := store.RevokeSession(context.Background(), "s", time.Minute); err == nil {
 		t.Fatal("expected error")
 	}
@@ -235,7 +237,7 @@ func TestRedisJTIStore_RevokeSessionErrorsAfterClose(t *testing.T) {
 func TestRedisJTIStore_RevokeSessionAndFamilyErrorsAfterClose(t *testing.T) {
 	t.Parallel()
 	store, mr := redisStore(t)
-	mr.Close()
+	mr.SetError("server closed")
 	if err := store.RevokeSessionAndFamily(context.Background(), "s", "f", time.Minute); err == nil {
 		t.Fatal("expected error")
 	}
@@ -244,7 +246,7 @@ func TestRedisJTIStore_RevokeSessionAndFamilyErrorsAfterClose(t *testing.T) {
 func TestRedisJTIStore_SessionRevokedErrorsAfterClose(t *testing.T) {
 	t.Parallel()
 	store, mr := redisStore(t)
-	mr.Close()
+	mr.SetError("server closed")
 	if _, err := store.SessionRevoked(context.Background(), "s"); err == nil {
 		t.Fatal("expected error")
 	}
@@ -253,7 +255,7 @@ func TestRedisJTIStore_SessionRevokedErrorsAfterClose(t *testing.T) {
 func TestRedisJTIStore_RevokeAccessErrorsAfterClose(t *testing.T) {
 	t.Parallel()
 	store, mr := redisStore(t)
-	mr.Close()
+	mr.SetError("server closed")
 	if err := store.RevokeAccess(context.Background(), "j", time.Minute); err == nil {
 		t.Fatal("expected error")
 	}
@@ -262,7 +264,7 @@ func TestRedisJTIStore_RevokeAccessErrorsAfterClose(t *testing.T) {
 func TestRedisJTIStore_AccessRevokedErrorsAfterClose(t *testing.T) {
 	t.Parallel()
 	store, mr := redisStore(t)
-	mr.Close()
+	mr.SetError("server closed")
 	if _, err := store.AccessRevoked(context.Background(), "j"); err == nil {
 		t.Fatal("expected error")
 	}
@@ -271,7 +273,7 @@ func TestRedisJTIStore_AccessRevokedErrorsAfterClose(t *testing.T) {
 func TestRedisJTIStore_ConsumeStepUpErrorsAfterClose(t *testing.T) {
 	t.Parallel()
 	store, mr := redisStore(t)
-	mr.Close()
+	mr.SetError("server closed")
 	if _, err := store.ConsumeStepUp(context.Background(), "s", time.Minute); err == nil {
 		t.Fatal("expected error")
 	}
