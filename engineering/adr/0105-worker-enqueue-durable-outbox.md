@@ -106,6 +106,27 @@ independent acceptance are out of scope.
   migration and rollback follow the repository migration conventions.
 - GAP-001 remains open; this record is not evidence of implementation, and no hosted/HA claim is made.
 
+## Implementation note
+
+Migration `000091_worker_enqueue_outbox` was already taken in the migration
+chain, so the database surface above is implemented as
+`000102_worker_enqueue_outbox`. The semantics of the decision are unchanged: the
+table, indexes, RLS policy, grants, the `ibex_enqueue_dispatch` capability role,
+the six bounded dispatch functions, the replay lookup definer (D1), and the
+forensics-preserving down refusal all match the text above. Phase 1 slice 1
+lands only this database surface; the HTTP enqueue path, Celery dispatcher task,
+reconcile hook, and contract-registry row are later slices.
+
+Two implementation details narrow the decision text above, without changing it.
+First, `worker_enqueue_outbox_prune_poison` prunes by deleting the poison row
+after the 30-day SQL floor (payload erased, replay key released), matching
+`000081_usage_export_outbox_prune_poison`. No scrubbed-to-`{}` tombstone row is
+retained. Second, no operator "abandon" primitive exists in this slice: the
+bounded operator recovery function is `worker_enqueue_outbox_requeue`, and the
+explicit-abandon path (including whether it should scrub to a retained tombstone
+versus delete) plus any related scrub/abandon API is deferred to a later slice
+change that would need its own migration and decision record.
+
 ## References
 
 - [GAP-001 gap register](../architecture-v2/18-gap-register.md) and [V1 completion matrix](../architecture-v2/39-v1-completion-matrix-2026-12-06.md) (C8e)

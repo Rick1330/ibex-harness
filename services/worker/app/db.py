@@ -60,6 +60,7 @@ _PINNED_ROLE_SQL: dict[str, str] = {
     "ibex_erasure": "SET LOCAL ROLE ibex_erasure",
     "ibex_usage_export": "SET LOCAL ROLE ibex_usage_export",
     "ibex_idempotency_reconcile": "SET LOCAL ROLE ibex_idempotency_reconcile",
+    "ibex_enqueue_dispatch": "SET LOCAL ROLE ibex_enqueue_dispatch",
 }
 _SET_ORG_SQL = "SELECT set_config('app.current_org_id', :org_id, true)"
 
@@ -80,6 +81,7 @@ __all__ = [
     "create_session_factory",
     "session_as_app",
     "session_as_app_org",
+    "session_as_enqueue_dispatch",
     "session_as_erasure_org",
     "session_as_idempotency_reconcile",
     "session_as_purge_org",
@@ -242,6 +244,19 @@ async def session_as_idempotency_reconcile(
     # role has no direct table access, only EXECUTE on the bounded functions.
     async with _transaction(factory) as session:
         await _pin_role(session, "ibex_idempotency_reconcile")
+        yield session
+
+
+@asynccontextmanager
+async def session_as_enqueue_dispatch(
+    factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncSession]:
+    """Transactional session pinned to ``ibex_enqueue_dispatch`` (ADR-0105)."""
+    # The enqueue dispatcher claims and transitions outbox rows across tenants
+    # through SECURITY DEFINER functions owned by ibex_service. This role has no
+    # direct table access, only EXECUTE on the bounded outbox functions.
+    async with _transaction(factory) as session:
+        await _pin_role(session, "ibex_enqueue_dispatch")
         yield session
 
 
