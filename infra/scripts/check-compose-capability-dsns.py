@@ -122,8 +122,15 @@ def load_compose(path: Path) -> Any:
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     path = Path(args[0]) if args else DEFAULT_COMPOSE
+    resolved = path.resolve()
+    if not resolved.is_relative_to(REPO_ROOT):
+        print(
+            f"compose capability DSN guard: path {path} is outside the repository {REPO_ROOT}",
+            file=sys.stderr,
+        )
+        return 1
     try:
-        compose = load_compose(path)
+        compose = load_compose(resolved)
     except OSError as exc:
         print(f"cannot read compose file {path}: {exc.strerror or exc}", file=sys.stderr)
         return 1

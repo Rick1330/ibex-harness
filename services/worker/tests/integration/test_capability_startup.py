@@ -8,53 +8,30 @@ provisioned role are exercised, not a stub.
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
-
 import pytest
+from infra.testing.capability_startup import (
+    CapabilityStartupSpec,
+    prove_capability_startup,
+)
 
 from app.config import Settings
-from app.db import (
-    OWNER_LOGIN,
-    CapabilityLoginError,
-    assert_capability_login,
-    create_engine,
-)
+from app.db import assert_capability_login, create_engine
 
 pytestmark = pytest.mark.integration
 
 
-def _assert_owner_refusal(message: str, *, service: str, dsn: str) -> None:
-    assert message.startswith(f"{service}: "), message
-    assert "ibex_worker" in message
-    assert "the owner login" in message
-    assert dsn not in message
-    assert "://" not in message
-    password = urlsplit(dsn).password
-    if password:
-        assert f":{password}@" not in message
-        # The owner login name is the literal "ibex"; when the local test
-        # password happens to equal it, that fixed label is not a secret echo.
-        if password not in (OWNER_LOGIN, "ibex_worker"):
-            assert password not in message
-
-
 @pytest.mark.asyncio
-async def test_owner_dsn_fails_the_worker_login_assertion(postgres_dsn: str) -> None:
-    engine = create_engine(Settings(database_url=postgres_dsn))
-    try:
-        with pytest.raises(CapabilityLoginError) as excinfo:
-            await assert_capability_login(engine)
-    finally:
-        await engine.dispose()
-    _assert_owner_refusal(str(excinfo.value), service="worker", dsn=postgres_dsn)
-
-
-@pytest.mark.asyncio
-async def test_worker_capability_dsn_passes_the_login_assertion(
-    capability_worker_dsn: str,
+async def test_capability_startup_login_assertion(
+    postgres_dsn: str, capability_worker_dsn: str
 ) -> None:
-    engine = create_engine(Settings(database_url=capability_worker_dsn))
-    try:
-        await assert_capability_login(engine)
-    finally:
-        await engine.dispose()
+    await prove_capability_startup(
+        CapabilityStartupSpec(
+            service="worker",
+            expected_login="ibex_worker",
+            owner_dsn=postgres_dsn,
+            capability_dsn=capability_worker_dsn,
+            settings_factory=lambda dsn: Settings(database_url=dsn),
+            create_engine=create_engine,
+            assert_login=assert_capability_login,
+        )
+    )

@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
-import subprocess
+import io
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ from pathlib import Path
 import yaml
 
 SCRIPT = Path(__file__).resolve().with_name("check-compose-capability-dsns.py")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_COMPOSE = (
     Path(__file__).resolve().parents[1] / "compose" / "v1-single-node" / "compose.yml"
 )
@@ -62,6 +64,23 @@ def _valid_compose() -> dict[str, object]:
 
 def _violations(compose: dict[str, object]) -> list[str]:
     return GUARD.check_compose(compose)
+
+
+def _run_main(argv: list[str]) -> tuple[int, str, str]:
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        code = GUARD.main(argv)
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def _run_compose_file(
+    compose: dict[str, object], *, directory: Path | None = None
+) -> tuple[int, str, str]:
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        path = Path(tmp) / "compose.yml"
+        path.write_text(yaml.safe_dump(compose), encoding="utf-8")
+        return _run_main([str(path)])
 
 
 class ComposeCapabilityDsnGuardTests(unittest.TestCase):
@@ -138,35 +157,31 @@ class ComposeCapabilityDsnGuardTests(unittest.TestCase):
             violations,
         )
 
-    def test_repo_compose_passes_via_subprocess(self) -> None:
-        result = subprocess.run(  # nosec B603 - fixed argv, no shell, no user input  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit -- test helper invokes the local guard script with a fixed argv list, no shell and no untrusted input.
-            [sys.executable, str(SCRIPT), str(DEFAULT_COMPOSE)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, "")
+    def test_repo_compose_passes_via_main(self) -> None:
+        code, stdout, stderr = _run_main([str(DEFAULT_COMPOSE)])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stdout, "")
+        self.assertEqual(stderr, "")
 
-    def test_invalid_compose_exits_nonzero_without_echoing_dsn(self) -> None:
+    def test_invalid_compose_files_are_rejected_without_echoing_dsn(self) -> None:
         sentinel = "SECRET-SENTINEL-VALUE"
-        compose = _valid_compose()
-        compose["services"]["api"]["environment"][  # type: ignore[index]
+        base_compose = _valid_compose()
+        base_compose["services"]["api"]["environment"][  # type: ignore[index]
             "IBEX_API_DATABASE_URL"
         ] = f"postgres://ibex:{sentinel}@postgres:5432/ibex"
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "compose.yml"
-            path.write_text(yaml.safe_dump(compose), encoding="utf-8")
-            result = subprocess.run(  # nosec B603 - fixed argv, no shell, no user input  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit -- test helper invokes the local guard script with a fixed argv list, no shell and no untrusted input.
-                [sys.executable, str(SCRIPT), str(path)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("api", result.stderr)
-        self.assertNotIn(sentinel, result.stdout)
-        self.assertNotIn(sentinel, result.stderr)
+        cases = (
+            ("repo_invalid_dsn", REPO_ROOT, "api"),
+            ("outside_repository", None, "outside the repository"),
+        )
+        for name, directory, expected_fragment in cases:
+            with self.subTest(case=name):
+                code, stdout, stderr = _run_compose_file(
+                    base_compose, directory=directory
+                )
+                self.assertNotEqual(code, 0)
+                self.assertIn(expected_fragment, stderr)
+                self.assertNotIn(sentinel, stdout)
+                self.assertNotIn(sentinel, stderr)
 
 
 if __name__ == "__main__":
