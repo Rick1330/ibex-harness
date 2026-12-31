@@ -20,6 +20,7 @@ from app.task_names import (
     TASK_BUDGET_RESERVATION_SWEEP,
     TASK_BUDGET_SPENT_ROLLUP,
     TASK_DELIVER_USAGE_EXPORT,
+    TASK_DISPATCH_WORKER_ENQUEUE,
     TASK_EXTRACT_SESSION_MEMORIES,
     TASK_LIFECYCLE_ERASE_MEMORY,
     TASK_MAINTENANCE_RETENTION_SWEEP,
@@ -39,6 +40,7 @@ _EXPECTED_ROUTES = {
     TASK_BUDGET_RESERVATION_SWEEP: "maintenance",
     TASK_DELIVER_USAGE_EXPORT: "maintenance",
     TASK_APPLY_CAPTURE_REDACTION: "maintenance",
+    TASK_DISPATCH_WORKER_ENQUEUE: "maintenance",
 }
 _EXPECTED_REAL_TASKS = set(_EXPECTED_ROUTES)
 _EXPECTED_REGISTERED_TASK_QUEUES = _EXPECTED_ROUTES
@@ -91,7 +93,7 @@ def test_extraction_queue_priority_config() -> None:
 
 
 def test_task_routes_cover_all_task_names() -> None:
-    assert len(ALL_TASK_NAMES) == 10
+    assert len(ALL_TASK_NAMES) == 11
     assert set(ALL_TASK_NAMES) == _EXPECTED_REAL_TASKS
     assert TASK_ROUTES == {
         name: {"queue": queue} for name, queue in _EXPECTED_ROUTES.items()

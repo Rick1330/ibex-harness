@@ -1135,6 +1135,14 @@
       "evidence": "services/worker/app/task_names.py"
     },
     {
+      "key": "worker/ibex.worker.extraction.dispatch_worker_enqueue",
+      "contract_id": "event.worker.ibex-worker-extraction-dispatch-worker-enqueue.v1",
+      "owner": "worker",
+      "stability": "internal",
+      "status": "shipped",
+      "evidence": "services/worker/app/task_names.py"
+    },
+    {
       "key": "worker/ibex.worker.extraction.extract_session_memories",
       "contract_id": "event.worker.ibex-worker-extraction-extract-session-memories.v1",
       "owner": "worker",

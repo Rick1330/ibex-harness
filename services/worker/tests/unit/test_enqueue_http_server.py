@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from _enqueue_http_test_helpers import (
     _ledger,
+    _outbox,
     _post_enqueue,
     _settings,
     _valid_body,
@@ -52,25 +53,28 @@ def test_run_uvicorn_builds_server(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_enqueue_uses_celery_when_no_inject() -> None:
-    from app import enqueue_http as mod
+    from app import enqueue_request as mod
 
     called: list[dict] = []
 
     class _Task:
         @staticmethod
-        def apply_async(*, kwargs: dict) -> SimpleNamespace:
-            called.append(kwargs)
-            return SimpleNamespace(id="celery-1")
+        def apply_async(*, kwargs: dict, task_id: str, retry: bool) -> SimpleNamespace:
+            called.append({"kwargs": kwargs, "task_id": task_id, "retry": retry})
+            return SimpleNamespace(id=task_id)
 
     orig = mod.extract_session_memories
     mod.extract_session_memories = _Task  # type: ignore[assignment]
     try:
-        app = create_enqueue_app(_settings(), apply_async=None, ledger=_ledger)
+        app = create_enqueue_app(
+            _settings(), apply_async=None, ledger=_ledger, outbox=_outbox
+        )
         client = TestClient(app)
         resp = _post_enqueue(client, _valid_body())
         assert resp.status_code == 202
-        assert resp.json()["task_id"] == "celery-1"
-        assert called
+        assert resp.json()["task_id"] == called[0]["task_id"]
+        assert called[0]["retry"] is False
+        assert called[0]["kwargs"]["turns"][0]["role"] == "user"
     finally:
         mod.extract_session_memories = orig
 

@@ -10,10 +10,17 @@ from types import SimpleNamespace
 from typing import TypedDict, Unpack
 from uuid import uuid4
 
+from ibex_idempotency import FinalizeSpec
 from pydantic import SecretStr
 from starlette.testclient import TestClient
 
 from app.enqueue_http import create_enqueue_app, reset_enqueue_http_for_tests
+from app.enqueue_outbox import (
+    ENQUEUE_RESPONSE_STATUS,
+    EnqueueKeyConflict,
+    OutboxReplay,
+    enqueue_response_body,
+)
 from app.idempotency_ledger import ClaimOutcome, ClaimToken
 
 _CLAIM_SECRET = "claim-sekrit"
@@ -52,6 +59,7 @@ class _Ledger:
         self.ping_error: Exception | None = None
         self.heartbeat_interval_seconds = 120.0
         self.heartbeat_calls = 0
+        self.release_calls = 0
         self.claim_operations: list[str | None] = []
 
     async def ping(self) -> None:
@@ -67,6 +75,7 @@ class _Ledger:
             self.ping_error = None
             self.heartbeat_interval_seconds = 120.0
             self.heartbeat_calls = 0
+            self.release_calls = 0
             self.claim_operations.clear()
 
     async def heartbeat(self, claim) -> bool:
@@ -98,26 +107,94 @@ class _Ledger:
                 )
             return ClaimOutcome(kind="in_progress", claim=claim, retry_after=1)
 
-    async def finalize(self, claim, *, status, response) -> None:
+    async def finalize_in_transaction(self, session, claim, spec) -> None:
+        del session
         if self.finalize_error is not None:
             raise self.finalize_error
         with self._lock:
             record_key = (str(claim.org_id), str(claim.agent_id), claim.key)
             request_hash, _, _, _ = self.records[record_key]
-            self.records[record_key] = (request_hash, claim, status, response)
+            self.records[record_key] = (request_hash, claim, spec.status, spec.response)
 
     async def release(self, claim) -> None:
+        self.release_calls += 1
         if self.release_error is not None:
             raise self.release_error
         with self._lock:
             self.records.pop((str(claim.org_id), str(claim.agent_id), claim.key), None)
 
 
+_SENTINEL_SESSION = object()
+
+
+class _Outbox:
+    """In-memory outbox double mirroring the atomic insert+finalize contract."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.rows: dict[tuple[str, str, str], OutboxReplay] = {}
+        self.lookup_error: Exception | None = None
+        self.commit_error: Exception | None = None
+        self.commit_conflict = False
+        self.ping_error: Exception | None = None
+        self.lookup_calls: list[tuple[str, str, str]] = []
+        self.commit_calls: list[object] = []
+
+    async def ping(self) -> None:
+        if self.ping_error is not None:
+            raise self.ping_error
+
+    def reset(self) -> None:
+        with self._lock:
+            self.rows.clear()
+            self.lookup_error = None
+            self.commit_error = None
+            self.commit_conflict = False
+            self.ping_error = None
+            self.lookup_calls.clear()
+            self.commit_calls.clear()
+
+    async def lookup(self, org_id, agent_id, dedupe_key: str) -> OutboxReplay | None:
+        if self.lookup_error is not None:
+            raise self.lookup_error
+        key = (str(org_id), str(agent_id), dedupe_key)
+        self.lookup_calls.append(key)
+        with self._lock:
+            return self.rows.get(key)
+
+    async def commit_atomic(self, ledger, claim, record, *, payload_json: str) -> bytes:
+        del payload_json
+        self.commit_calls.append(record)
+        if self.commit_error is not None:
+            raise self.commit_error
+        key = (str(record.org_id), str(record.agent_id), record.dedupe_key)
+        if self.commit_conflict:
+            raise EnqueueKeyConflict("worker enqueue key already has an outbox row")
+        with self._lock:
+            if key in self.rows:
+                raise EnqueueKeyConflict("worker enqueue key already has an outbox row")
+        body = enqueue_response_body(record.task_id)
+        await ledger.finalize_in_transaction(
+            _SENTINEL_SESSION,
+            claim,
+            FinalizeSpec(status=ENQUEUE_RESPONSE_STATUS, response=body),
+        )
+        with self._lock:
+            self.rows[key] = OutboxReplay(
+                task_id=record.task_id,
+                status="pending",
+                request_hash=record.request_hash,
+            )
+        return body
+
+
 _ledger = _Ledger()
+_outbox = _Outbox()
 
 
 def reset_enqueue_state() -> None:
     _ledger.reset()
+    _outbox.reset()
     reset_enqueue_http_for_tests()
 
 
@@ -212,11 +289,18 @@ def _post_enqueue(
 
 
 def _client(
-    token: str = "sekrit", apply_async=None, *, claim_key: str | None = _CLAIM_SECRET
+    token: str = "sekrit",
+    apply_async=None,
+    *,
+    claim_key: str | None = _CLAIM_SECRET,
+    outbox=None,
 ) -> TestClient:
     return TestClient(
         create_enqueue_app(
-            _settings(token=token, claim_key=claim_key), apply_async=apply_async, ledger=_ledger
+            _settings(token=token, claim_key=claim_key),
+            apply_async=apply_async,
+            ledger=_ledger,
+            outbox=_outbox if outbox is None else outbox,
         )
     )
 
