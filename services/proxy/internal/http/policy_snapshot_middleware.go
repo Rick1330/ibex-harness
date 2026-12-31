@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	apierror "github.com/Rick1330/ibex-harness/packages/apierror"
 	"github.com/Rick1330/ibex-harness/packages/logger"
@@ -14,6 +15,10 @@ import (
 )
 
 const policySnapshotUnavailableMessage = "The policy snapshot could not be verified. The request cannot be authorized."
+
+// policySnapshotMetricPermissionMismatch records a snapshot whose permissions
+// do not equal the validated token permissions.
+const policySnapshotMetricPermissionMismatch = "permission_mismatch"
 
 // policySnapshotRecorder records issuance/verification outcomes.
 type policySnapshotRecorder interface {
@@ -117,6 +122,18 @@ func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (polic
 		return policysnapshot.Claims{}, nil, false
 	}
 
+	// Subject derivation mirrors the auth issuer
+	// (services/auth/internal/grpc/policy_snapshot.go): user id first, token id
+	// fallback. Missing both fails closed rather than skipping the binding.
+	expectedSubject := strings.TrimSpace(req.auth.UserID)
+	if expectedSubject == "" {
+		expectedSubject = strings.TrimSpace(req.auth.TokenID)
+	}
+	if expectedSubject == "" {
+		req.failed(http.StatusInternalServerError, apierror.CodeServiceDegraded, "Internal error", "missing subject context")
+		return policysnapshot.Claims{}, nil, false
+	}
+
 	orgID := req.auth.OrgID.String()
 	agentID := req.agent.ID.String()
 	envelope, err := h.fetcher.Issue(req.r.Context(), bearer, agentID)
@@ -129,13 +146,23 @@ func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (polic
 		return policysnapshot.Claims{}, nil, false
 	}
 	claims, err := h.verifier.Verify(policysnapshot.VerifyParams{
-		Envelope:        *envelope,
-		ExpectedOrgID:   orgID,
-		ExpectedAgentID: agentID,
-		Class:           h.class,
+		Envelope:          *envelope,
+		ExpectedOrgID:     orgID,
+		ExpectedAgentID:   agentID,
+		ExpectedSubjectID: expectedSubject,
+		Class:             h.class,
 	})
 	if err != nil {
 		h.writeVerifyError(req, err)
+		return policysnapshot.Claims{}, nil, false
+	}
+	// Permission drift between the validated token (including auth-cache hits)
+	// and the issued snapshot fails closed intentionally; mismatched permissions
+	// are never stamped into the principal context.
+	if claims.Permissions != req.auth.Permissions {
+		h.record(policySnapshotMetricPermissionMismatch)
+		req.failed(http.StatusForbidden, apierror.CodeSnapshotSignatureInvalid,
+			"The policy snapshot failed verification.", "")
 		return policysnapshot.Claims{}, nil, false
 	}
 	return claims, verifiedProtoEnvelope(envelope), true
@@ -208,6 +235,10 @@ func (h *policySnapshotHandler) writeVerifyError(req *policySnapshotRequest, err
 		h.record(policysnapshot.MetricAgentMismatch)
 		req.failed(http.StatusForbidden, apierror.CodeSnapshotAgentMismatch,
 			"The policy snapshot is not valid for this agent.", "")
+	case errors.Is(err, policysnapshot.ErrSubjectMismatch):
+		h.record(policysnapshot.MetricSubjectMismatch)
+		req.failed(http.StatusForbidden, apierror.CodeSnapshotSignatureInvalid,
+			"The policy snapshot failed verification.", "")
 	case errors.Is(err, policysnapshot.ErrKeyUnknown), errors.Is(err, policysnapshot.ErrKeyRevoked):
 		h.record(policysnapshot.MetricKeyUnknown)
 		req.failed(http.StatusForbidden, apierror.CodeSnapshotKeyUnknown,
