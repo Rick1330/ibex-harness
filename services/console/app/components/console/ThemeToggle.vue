@@ -51,9 +51,9 @@ const accessibleLabel = computed(() => `Color theme: ${currentLabel.value}. Choo
   <DropdownMenu>
     <DropdownMenuTrigger as-child>
       <button type="button" class="ix-theme-button" :aria-label="accessibleLabel" :title="accessibleLabel">
-        <Monitor v-if="mounted && preference === 'system'" :size="17" :stroke-width="1.75" aria-hidden="true" />
-        <Sun v-else-if="mounted && preference === 'light'" :size="17" :stroke-width="1.75" aria-hidden="true" />
-        <Moon v-else :size="17" :stroke-width="1.75" aria-hidden="true" />
+        <Monitor v-if="mounted && preference === 'system'" :size="19" :stroke-width="1.75" aria-hidden="true" />
+        <Sun v-else-if="mounted && preference === 'light'" :size="19" :stroke-width="1.75" aria-hidden="true" />
+        <Moon v-else :size="19" :stroke-width="1.75" aria-hidden="true" />
       </button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" class="w-56 p-1.5">
@@ -82,11 +82,11 @@ const accessibleLabel = computed(() => `Color theme: ${currentLabel.value}. Choo
 <style scoped>
 .ix-theme-button {
   display: inline-flex;
-  width: var(--ix-control-height);
-  height: var(--ix-control-height);
+  width: 2.25rem;
+  height: 2.25rem;
   align-items: center;
   justify-content: center;
-  border-radius: 6px;
+  border-radius: 7px;
   color: var(--ix-fg-3);
   transition: color 120ms ease, background-color 120ms ease;
 }

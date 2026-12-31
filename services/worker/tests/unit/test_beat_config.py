@@ -9,6 +9,7 @@ from app.config import Settings
 from app.task_names import (
     TASK_BUDGET_RESERVATION_SWEEP,
     TASK_BUDGET_SPENT_ROLLUP,
+    TASK_DISPATCH_WORKER_ENQUEUE,
     TASK_LIFECYCLE_ERASE_MEMORY,
     TASK_MAINTENANCE_RETENTION_SWEEP,
     TASK_RECONCILE_IDEMPOTENCY,
@@ -31,6 +32,7 @@ def test_beat_schedule_registered() -> None:
         "budget-spent-rollup",
         "budget-reservation-sweep",
         "usage-export-delivery",
+        "worker-enqueue-dispatch",
         "retention-sweep",
         "reconcile-idempotency",
         "lifecycle-erase-memory",
@@ -54,3 +56,6 @@ def test_beat_schedule_registered() -> None:
     assert schedule["lifecycle-erase-memory"]["task"] == TASK_LIFECYCLE_ERASE_MEMORY
     assert schedule["lifecycle-erase-memory"]["options"]["queue"] == "maintenance"
     assert schedule["lifecycle-erase-memory"]["schedule"].run_every == timedelta(seconds=120)
+    assert schedule["worker-enqueue-dispatch"]["task"] == TASK_DISPATCH_WORKER_ENQUEUE
+    assert schedule["worker-enqueue-dispatch"]["options"]["queue"] == "maintenance"
+    assert schedule["worker-enqueue-dispatch"]["schedule"].run_every == timedelta(seconds=120)

@@ -409,7 +409,7 @@ function onKeydown(event: KeyboardEvent): void {
   content: "";
   position: absolute;
   inset: 0 auto 0 0;
-  width: 2px;
+  width: 3px;
   background: var(--ix-oxide);
 }
 
@@ -426,7 +426,7 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 .ix-data-table tbody tr[data-selected="true"] {
-  background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
+  background: var(--ix-raised);
 }
 
 .ix-data-table[role="grid"] tbody tr {
@@ -506,7 +506,7 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 .ix-card[data-selected="true"] {
-  background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
+  background: var(--ix-raised);
 }
 
 .ix-card[data-tone]::before,
@@ -514,8 +514,8 @@ function onKeydown(event: KeyboardEvent): void {
   content: "";
   position: absolute;
   inset: 0 auto 0 0;
-  width: 2px;
-  border-radius: 2px 0 0 2px;
+  width: 3px;
+  border-radius: 3px 0 0 3px;
   background: var(--ix-oxide);
 }
 

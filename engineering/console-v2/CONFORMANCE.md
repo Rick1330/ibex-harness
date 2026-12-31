@@ -10,7 +10,7 @@ labels, tabs, empty and error copy — plus an axe sweep at 1440 dark, 1440 ligh
 
 ## 1. Implemented as drawn
 
-Shell (248px sidebar, 52px top bar, 36px footer, group order, PREVIEW pills, persisted groups), every
+Shell (200px sidebar, 56px top bar, no footer, group order, PREVIEW pills, persisted groups), every
 primitive in the design system, the query vocabulary, the facet model, the saved views, the 36px row
 density, the type scale, the token palette in both themes, and the state set (skeleton, empty ×2, error,
 401, 403, unavailable, partial, metadata-only).
@@ -407,3 +407,65 @@ excluded demo-only site affordances; hand-rolled detail tables still outside `Ix
 enhancements (turn-step strip, selectable timeline lanes, selected-span inspector, lineage diagram,
 "other runs for this agent"). The `Memory record` panel / `Usefulness` drift (`CONFORMANCE.md:97`)
 remains an owner decision.
+
+## 16. Console-demo parity (PR 7 — shell and token visual pass)
+
+Operator directive (2026-12-31 20:25): the real Console must look and function like the site
+Console demo (`site/app/components/ConsoleDemo.vue`, `site/app/assets/console.css`) minus the
+demo-only site affordances (Exit Console, Docs ↗ links, sample-data badge, site anchor hrefs).
+This pass changes tokens, shell geometry/chrome and selection styling only; no status, surface
+registry, data read, fixture, mutation, generated contract or breakpoint changed.
+
+**Tokens — exact demo palette.** `services/console/app/assets/css/main.css` light `:root` now
+matches `site/app/assets/console.css` `[data-theme="light"] .console`: canvas `oklch(0.985 0.003
+155)`, nav `0.97 0.004 155`, pure-white surface `1 0 0`, raised `0.965 0.004 155`, overlay white,
+line ramp `0.9 / 0.94 / 0.84` at hue 155, fg ramp `0.2 / 0.36 / 0.52 / 0.66` at hue 155, accent ink,
+memory `0.52 0.17 300`, ok `0.48 0.10 169`, warn `0.53 0.14 70`, crit `0.55 0.2 25`, info `0.55 0.15
+245`, viz-1 `0.62 0.15 245`, and the demo status tints. Dark `.dark` matches the `.console` default
+and `site/app/assets/site.css` --paper/--panel: canvas `rgb(19 22 21)`, nav `rgb(16 18 17)`,
+surface `rgb(26 29 28)`, raised `rgb(33 37 34)`, overlay `oklch(0.265 0.011 155)`, line-subtle
+`rgb(44 48 46)`, line `rgb(55 60 57)`, line-strong `oklch(0.38 0.012 155)`, fg ramp at hue 155, ok
+`0.78 0.105 169`, warn `0.83 0.14 85`, crit `0.7 0.18 25`, and info/info-tint aliasing
+accent/accent-tint per console.css (memory stays `0.76 0.13 300`). `nuxt.config.ts` light
+`theme-color` follows the rendered canvas (`#f8fbf9`; dark stays `#131615`). The token-contrast
+gate parses `rgb()` alongside `oklch()` and recomputes every published ratio from the new tokens;
+all contrast floors are unchanged.
+
+**Selection/annotation is ink (demo `--ice`).** `--ix-oxide: var(--ix-accent)`,
+`--ix-oxide-tint: var(--ix-raised)` and `--ix-signal: var(--ix-accent)` in both themes. Selected
+rows/cards and the active sidebar item paint `--ix-raised` with a `3px` ink inset edge (was oxide
+tint + 2px marker); chart markers keep `var(--ix-oxide)` and therefore draw in ink, matching the
+demo's ink markers. The warm/oxide contract test is now the demo-palette/ink-signal contract.
+
+**Typography and focus.** Base body is 14px/1.5; `:focus-visible` is `2px solid var(--ix-accent)`
+with `outline-offset: -2px`; `.ix-page-title`/`.ix-title` are 22px, line-height 1.3,
+letter-spacing `-0.035em`; base `h2` 16px/-0.02em, `h3` 15px/550, `p` bottom margin 18px.
+
+**Shell geometry and chrome.** `--ix-sidebar-width` is 12.5rem (200px), `--ix-top-bar-height`
+3.5rem (56px), `--ix-page-gutter`/`--ix-top-bar-gutter` 1.25rem (20px); the page frame pads
+14px/20px. The page footer and `--ix-footer-height` token are removed, as is the sidebar footer
+(Local · provisional and the Documentation / Status & evidence external links) because the demo
+has no footer and those site links are excluded. Sidebar: nav surface, 12px 10px padding, 13px
+links with 6px 10px padding, 5px radius, 10px gap, 30×34 logo mark, 16px/620/-0.035em brand text,
+group labels padded 17px 10px 5px, active item raised + 3px ink inset. Header: min-height 56px,
+padding 8px 20px, 13px type, slash-separated `Group / Page / Object / Tab` trail in fg-2 with
+`aria-current="page"` on the terminal crumb; the theme trigger is 36×36, radius 7, 19px icon.
+
+**Remaining intentional divergences.** Preview pills and the illustrative `PreviewBanner` stay
+(honesty labels; removing them is an owner/contract decision). Header honesty controls stay
+(Content mode, Time range, Live tail, org/session menu) and the command field opens the real
+`CommandMenu` rather than a sample search; the theme control stays the three-way
+system/light/dark menu. Sidebar content keeps the Console grouping (Audit log under
+Lifecycle/Evidence, Data coverage under Operate, "Platform tier" collapsible group with persisted
+state) rather than the demo's "Operations preview" toggle. Breadcrumbs keep the richer Console
+trail (parent/object/tab). Breakpoints remain board 94's 640/834/1280/1440/1536 values and the
+rail/overlay drawings pending the next responsive pass; the demo's 1240/1000/720/520 thresholds
+are not adopted here.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1184 tests); typecheck
+passed; lint had 0 errors (30 existing warnings); `check:surfaces` passed (16 tests).
+`live-parity.spec.ts` passed (21 tests, 4.0m), `live-parity-detail.spec.ts` passed (6 tests, 4.0m),
+`live-d1.spec.ts` passed (12 tests, 2.1m) and `console-boundaries.spec.ts` passed (37 tests, 5.1m,
+`--workers=1`). Two earlier full `live-parity.spec.ts` runs hit a Chromium `Page crashed` on the
+login test's seventh navigation (not a failed assertion); isolated and subsequent full runs
+passed. Evidence: `engineering/evidence/console-parity/2026-12-31-shell-demo-palette/`.

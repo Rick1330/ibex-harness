@@ -16,12 +16,6 @@ import {
   archivedMemoryId,
 } from "./live-parity-helpers"
 
-function hexChannels(hex: string): [number, number, number] {
-  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex)
-  if (!match) throw new Error(`not a hex colour: ${hex}`)
-  return [parseInt(match[1]!, 16), parseInt(match[2]!, 16), parseInt(match[3]!, 16)]
-}
-
 /** Resolve any CSS colour expression to the sRGB hex the canvas paints. */
 async function readPalette(page: Page) {
   return page.evaluate(() => {
@@ -62,7 +56,7 @@ async function readPalette(page: Page) {
 
 
 
-test("live parity: warm tokens, oxide annotation, shell geometry and brand mark", async ({ page }) => {
+test("live parity: demo tokens, ink selection, shell geometry and brand mark", async ({ page }) => {
   await resetFixtureApi(page)
   await seedOperatorCookies(page)
   await page.setViewportSize({ width: 1600, height: 1000 })
@@ -76,7 +70,7 @@ test("live parity: warm tokens, oxide annotation, shell geometry and brand mark"
   await expect(page.locator('[data-chart-readout="runs"]')).toBeVisible()
   await expect(page.locator('[data-chart-readout="latency"]')).toBeVisible()
 
-  // Shell constants are unchanged by the visual pass.
+  // Shell geometry follows the site Console demo (200px sidebar, 56px top bar).
   const geometry = await page.evaluate(() => {
     const root = getComputedStyle(document.documentElement)
     const header = document.querySelector("header")
@@ -88,10 +82,10 @@ test("live parity: warm tokens, oxide annotation, shell geometry and brand mark"
       sidebarWidth: sidebar ? Math.round(sidebar.getBoundingClientRect().width) : null,
     }
   })
-  expect(geometry.sidebarWidthToken).toBe("15.5rem")
-  expect(geometry.topBarHeightToken).toBe("3.25rem")
-  expect(geometry.headerHeight).toBe(52)
-  expect(geometry.sidebarWidth).toBe(248)
+  expect(geometry.sidebarWidthToken).toBe("12.5rem")
+  expect(geometry.topBarHeightToken).toBe("3.5rem")
+  expect(geometry.headerHeight).toBe(56)
+  expect(geometry.sidebarWidth).toBe(200)
 
   for (const theme of THEMES) {
     await setTheme(page, theme.dark)
@@ -99,9 +93,8 @@ test("live parity: warm tokens, oxide annotation, shell geometry and brand mark"
     expect(palette.canvas, `${theme.name}: body canvas`).toBe(theme.canvas)
     expect(palette.accent, `${theme.name}: accent is ink`).toBe(theme.fg1)
     expect(palette.fg1, `${theme.name}: ink`).toBe(theme.fg1)
-    expect(palette.signal, `${theme.name}: signal is oxide`).toBe(palette.oxide)
-    const [oxideRed, , oxideBlue] = hexChannels(palette.oxide)
-    expect(oxideRed, `${theme.name}: oxide is a warm hue`).toBeGreaterThan(oxideBlue)
+    expect(palette.signal, `${theme.name}: signal is ink`).toBe(palette.accent)
+    expect(palette.oxide, `${theme.name}: selection marker is ink`).toBe(palette.accent)
 
     // Panel radius and warm border; brand mark is theme-aware.
     const panel = await page.evaluate(() => {
@@ -482,14 +475,15 @@ test("live parity: warm canvas and shell hold at the mobile width", async ({ pag
     const header = document.querySelector("header")
     return header ? Math.round(header.getBoundingClientRect().height) : null
   })
-  expect(headerHeight).toBe(52)
+  expect(headerHeight).toBe(56)
 
   for (const theme of THEMES) {
     await setTheme(page, theme.dark)
     const palette = await readPalette(page)
     expect(palette.canvas, `${theme.name}: mobile canvas`).toBe(theme.canvas)
     expect(palette.accent, `${theme.name}: mobile accent is ink`).toBe(theme.fg1)
-    expect(palette.signal).toBe(palette.oxide)
+    expect(palette.signal).toBe(palette.accent)
+    expect(palette.oxide).toBe(palette.accent)
     await captureParity(page, `overview-390-${theme.name}`)
     await expectNoAxeViolations(page)
   }

@@ -64,7 +64,7 @@ function onRowKeydown(id: string, event: KeyboardEvent): void {
         :key="row.id"
         :aria-label="`Open policy ${row.label}`"
         :data-selected="selectedId === row.id ? 'true' : undefined"
-        class="rounded-lg border border-line-subtle bg-surface p-3 transition-colors data-[selected=true]:bg-oxide-tint"
+        class="rounded-lg border border-line-subtle bg-surface p-3 transition-colors data-[selected=true]:bg-raised data-[selected=true]:shadow-[inset_3px_0_0_var(--ix-oxide)]"
         @click="emit('select', row.id)"
         @keydown="onRowKeydown(row.id, $event)"
       >
@@ -138,7 +138,7 @@ function onRowKeydown(id: string, event: KeyboardEvent): void {
             :aria-label="`Open ${row.label}`"
             :aria-selected="selectedId === row.id ? 'true' : undefined"
             :data-selected="selectedId === row.id ? 'true' : undefined"
-            class="h-14 cursor-pointer border-b border-line-subtle transition-colors last:border-b-0 hover:bg-raised/40 data-[selected=true]:bg-oxide-tint"
+            class="h-14 cursor-pointer border-b border-line-subtle transition-colors last:border-b-0 hover:bg-raised/40 data-[selected=true]:bg-raised data-[selected=true]:shadow-[inset_3px_0_0_var(--ix-oxide)]"
             @click="emit('select', row.id)"
             @keydown="onRowKeydown(row.id, $event)"
           >

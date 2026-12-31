@@ -55,6 +55,10 @@ class TurnPayload(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
 
 
+class NulCharacterError(ValueError):
+    """A turn string contains U+0000, which PostgreSQL ``jsonb`` cannot store."""
+
+
 @dataclass(frozen=True, slots=True)
 class BatchRunResult:
     memories_written: int
@@ -98,8 +102,14 @@ def parse_turns(raw: Any) -> list[TurnPayload]:
     items = _require_turn_list(raw)
     parsed = [TurnPayload.model_validate(item) for item in items]
     _reject_duplicate_indexes([item.turn_index for item in parsed], "turns")
+    _reject_nul_characters(parsed)
     _enforce_serialized_budget(parsed)
     return parsed
+
+
+def _reject_nul_characters(turns: list[TurnPayload]) -> None:
+    if any("\x00" in item.role or "\x00" in item.content for item in turns):
+        raise NulCharacterError("turns must not contain U+0000")
 
 
 def _require_turn_list(raw: Any) -> list[Any]:

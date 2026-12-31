@@ -777,15 +777,15 @@ function onRetry(): void {
 }
 
 .agent-table tbody tr[data-selected="true"] {
-  background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
+  background: var(--ix-raised);
 }
 
 .agent-table tbody tr[data-selected="true"]:hover {
-  background: color-mix(in srgb, var(--ix-oxide) 10%, var(--ix-surface));
+  background: var(--ix-raised);
 }
 
 .agent-table tbody tr[data-selected="true"] td:first-child {
-  box-shadow: inset 2px 0 0 var(--ix-oxide);
+  box-shadow: inset 3px 0 0 var(--ix-oxide);
 }
 
 .agent-table tbody tr.agent-group th {
