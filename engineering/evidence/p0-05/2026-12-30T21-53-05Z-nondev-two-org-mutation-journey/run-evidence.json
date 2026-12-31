@@ -1,0 +1,109 @@
+{
+  "runId": "0e7c8c66-37ca-406c-83f1-36aaded4e9f9",
+  "profile": "nondev",
+  "environment": "staging",
+  "commit": "e11db657d90d1d52a91eca91c87d6b3b22a37fed",
+  "sourceIdentityUnavailable": true,
+  "generatedAt": "2026-12-30T22:17:27.139Z",
+  "baseURL": "https://127.0.0.1:3284",
+  "apiOrigin": "https://127.0.0.1:8010",
+  "runStatus": "complete",
+  "expectedScenarios": [
+    "s1_nondev_totp_enabled",
+    "s2_owners_enrolled",
+    "s3_wrong_code_refused",
+    "s4_lifecycle_actions_audited",
+    "s5_cross_org_mutation_refused"
+  ],
+  "completedScenarios": [
+    "s1_nondev_totp_enabled",
+    "s2_owners_enrolled",
+    "s3_wrong_code_refused",
+    "s4_lifecycle_actions_audited",
+    "s5_cross_org_mutation_refused"
+  ],
+  "missingScenarios": [],
+  "failedTests": [],
+  "scenarios": {
+    "s1_nondev_totp_enabled": {
+      "runId": "0e7c8c66-37ca-406c-83f1-36aaded4e9f9",
+      "profile": "nondev",
+      "environment": "staging",
+      "totpEnabled": true,
+      "tenantCount": 2
+    },
+    "s2_owners_enrolled": {
+      "runId": "0e7c8c66-37ca-406c-83f1-36aaded4e9f9",
+      "alphaEnrolled": true,
+      "betaEnrolled": true,
+      "distinctSecrets": true
+    },
+    "s3_wrong_code_refused": {
+      "runId": "0e7c8c66-37ca-406c-83f1-36aaded4e9f9",
+      "wrongStatus": 403,
+      "wrongCode": "PERMISSION_ELEVATION_DENIED",
+      "alertShown": true,
+      "codeCleared": true,
+      "statusUnchanged": true,
+      "auditEntriesBefore": 0,
+      "auditEntriesAfter": 0,
+      "auditEntriesUnchanged": true,
+      "continuityOk": true
+    },
+    "s4_lifecycle_actions_audited": {
+      "runId": "0e7c8c66-37ca-406c-83f1-36aaded4e9f9",
+      "statuses": {
+        "pause": 200,
+        "activate": 200,
+        "archive": 200
+      },
+      "finalStatus": "archived",
+      "entriesBefore": 0,
+      "entriesAfter": 3,
+      "entriesDelta": 3,
+      "continuityOk": true,
+      "rowCount": 3,
+      "actions": [
+        "operator.agent.pause",
+        "operator.agent.activate",
+        "operator.agent.archive"
+      ],
+      "statusesAfter": [
+        "paused",
+        "active",
+        "archived"
+      ],
+      "purposeAllMatched": true,
+      "policyResultAllAllowed": true,
+      "objectTypeAllAgent": true,
+      "objectIdAllMatched": true,
+      "requestIdPresentAll": true,
+      "payloadKeysExactAll": true,
+      "stepUpJtiPresentAll": true,
+      "idempotencyKeyedAll": true,
+      "foreignRowsReferencingAgent": 0,
+      "codesInUrl": false,
+      "codesInDom": false,
+      "codesInStorage": false,
+      "proofInDom": false
+    },
+    "s5_cross_org_mutation_refused": {
+      "runId": "0e7c8c66-37ca-406c-83f1-36aaded4e9f9",
+      "foreignGetStatus": 404,
+      "foreignGetCode": "NOT_FOUND",
+      "foreignGetLeak": false,
+      "foreignMutationStatus": 404,
+      "foreignMutationCode": "NOT_FOUND",
+      "foreignMutationLeak": false,
+      "foreignMutationNotPermissionRefusal": true,
+      "alphaAgentStillArchived": true,
+      "alphaAuditEntriesBefore": 3,
+      "alphaAuditEntriesAfter": 3,
+      "alphaAuditEntriesUnchanged": true,
+      "betaAuditEntriesUnchanged": true,
+      "auditContinuityOk": true,
+      "alphaAuditRowCount": 3,
+      "foreignRowsReferencingAgent": 0
+    }
+  }
+}

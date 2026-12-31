@@ -55,22 +55,55 @@ export function parseBootstrapIds(stdout, fail) {
   return { orgId: read("Organization"), userId: read("Owner user"), agentId: read("Agent") }
 }
 
+const AUTH_TOKEN_ENV_KEYS = ["IBEX_AUTH_ISSUE_TOKEN", "IBEX_AUTH_LIFECYCLE_TOKEN"]
+
+/**
+ * Resolve the Auth service token pair for the bootstrap child.
+ *
+ * Bootstrap reconciles `ibex_core.service_credentials` from this pair and
+ * accepts both values or neither, distinct. Nondev supplies a distinct pair;
+ * development supplies neither so reconciliation is skipped.
+ */
+function bootstrapAuthEnv(auth, fail) {
+  const issue = typeof auth?.issueToken === "string" ? auth.issueToken.trim() : ""
+  const lifecycle = typeof auth?.lifecycleToken === "string" ? auth.lifecycleToken.trim() : ""
+  if (issue === "" && lifecycle === "") return {}
+  if (issue === "" || lifecycle === "") {
+    fail("bootstrap auth tokens must be set together: IBEX_AUTH_ISSUE_TOKEN and IBEX_AUTH_LIFECYCLE_TOKEN")
+    return {}
+  }
+  if (issue === lifecycle) {
+    fail("bootstrap auth tokens must differ: IBEX_AUTH_ISSUE_TOKEN and IBEX_AUTH_LIFECYCLE_TOKEN")
+    return {}
+  }
+  return {
+    IBEX_AUTH_ISSUE_TOKEN: issue,
+    IBEX_AUTH_LIFECYCLE_TOKEN: lifecycle,
+  }
+}
+
 /** Bootstrap one tenant and verify the PAT file landed 0600. */
-export function bootstrapTenant(tenant, bootstrapDsn, { run, fail, log, repoRoot }) {
+export function bootstrapTenant(tenant, bootstrapDsn, { run, fail, log, repoRoot, auth }) {
+  const env = {
+    ...process.env,
+    POSTGRES_DSN: bootstrapDsn,
+    IBEX_BOOTSTRAP_ORG_NAME: tenant.name,
+    IBEX_BOOTSTRAP_ORG_SLUG: tenant.slug,
+    IBEX_BOOTSTRAP_USER_EMAIL: tenant.email,
+    IBEX_BOOTSTRAP_USER_NAME: tenant.userName,
+    IBEX_BOOTSTRAP_AGENT_NAME: tenant.agentName,
+    IBEX_BOOTSTRAP_AGENT_SLUG: tenant.agentSlug,
+    IBEX_BOOTSTRAP_PAT_NAME: tenant.patName,
+    IBEX_BOOTSTRAP_PAT_FILE: tenant.patFile,
+    IBEX_BOOTSTRAP_ALLOW_SECOND_ORG: "true",
+  }
+  // Never inherit an ambient service token pair: either this run supplies a
+  // distinct pair (nondev) or neither key exists (development). Computed before
+  // the spawn so a one-sided pair fails fast rather than starting the command.
+  for (const key of AUTH_TOKEN_ENV_KEYS) delete env[key]
+  Object.assign(env, bootstrapAuthEnv(auth, fail))
   const stdout = run("go", ["-C", repoRoot, "run", "./services/auth/cmd/bootstrap"], {
-    env: {
-      ...process.env,
-      POSTGRES_DSN: bootstrapDsn,
-      IBEX_BOOTSTRAP_ORG_NAME: tenant.name,
-      IBEX_BOOTSTRAP_ORG_SLUG: tenant.slug,
-      IBEX_BOOTSTRAP_USER_EMAIL: tenant.email,
-      IBEX_BOOTSTRAP_USER_NAME: tenant.userName,
-      IBEX_BOOTSTRAP_AGENT_NAME: tenant.agentName,
-      IBEX_BOOTSTRAP_AGENT_SLUG: tenant.agentSlug,
-      IBEX_BOOTSTRAP_PAT_NAME: tenant.patName,
-      IBEX_BOOTSTRAP_PAT_FILE: tenant.patFile,
-      IBEX_BOOTSTRAP_ALLOW_SECOND_ORG: "true",
-    },
+    env,
     label: `bootstrap ${tenant.key}`,
     timeout: 300_000,
   })

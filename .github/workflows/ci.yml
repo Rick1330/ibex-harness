@@ -276,6 +276,12 @@ jobs:
             --no-cache-dir --only-binary :all: --require-hashes \
             -r .github/requirements/pyyaml.txt
 
+      - name: Compose capability DSN guard
+        run: .cache/ci-pyyaml/bin/python infra/scripts/check-compose-capability-dsns.py
+
+      - name: Compose capability DSN guard regression tests
+        run: .cache/ci-pyyaml/bin/python infra/scripts/test_check_compose_capability_dsns.py
+
       - name: Security policy path routing guard
         run: .cache/ci-pyyaml/bin/python .github/scripts/test-security-path-filter.py
 

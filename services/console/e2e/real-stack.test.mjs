@@ -12,7 +12,15 @@
 import test, { after } from "node:test"
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -35,6 +43,14 @@ import {
   discardLauncherMarker,
   launcherMarkerPath,
 } from "./real-stack-state.mjs"
+import {
+  apiAuthCredentialsJson,
+  buildNonDevApiEnv,
+  buildNonDevAuthEnv,
+  generateTenantAuthCredentials,
+  writeTenantLifecycleTokenFiles,
+} from "./real-stack-nondev.mjs"
+import { bootstrapTenant } from "./real-stack-tenants.mjs"
 import {
   assertRedisLoopback,
   composeInvocationPrefix,
@@ -738,4 +754,297 @@ test("redact strips a 64-hex secret and leaves shorter and longer runs alone", (
 test("redact still strips JWTs and PATs after the hex rule", () => {
   assert.match(redact("eyJhbGciOiJSUzI1NiJ9.eyJvcmciOiJhIn0.c2ln"), /<redacted JWT>/)
   assert.match(redact(`ibex_pat_${"d".repeat(64)}`), /<redacted PAT>/)
+})
+
+test("nondev Auth enables TOTP with a per-run 32-byte credentials master key and no static tokens", () => {
+  const masterKey = Buffer.alloc(32, 7).toString("base64")
+  const env = buildNonDevAuthEnv({
+    environ: {
+      PATH: "/bin",
+      IBEX_AUTH_ISSUE_TOKEN: "ambient-issue",
+      IBEX_AUTH_LIFECYCLE_TOKEN: "ambient-lifecycle",
+    },
+    authDsn: "postgres://ibex_auth@db/ibex",
+    authPort: 8081,
+    authGrpcPort: 9091,
+    redisUrl: "redis://127.0.0.1:6380/0",
+    sessionPrivateKeyFile: "/state/session-signing.key",
+    policySigningKeyFile: "/state/policy-signing.key",
+    grpcCertFile: "/state/grpc-server.crt",
+    grpcKeyFile: "/state/grpc-server.key",
+    credentialsMasterKey: masterKey,
+  })
+  assert.equal(env.IBEX_ENV, "staging")
+  assert.equal(env.IBEX_AUTH_TOTP_ENABLED, "true")
+  assert.equal(env.IBEX_CREDENTIALS_MASTER_KEY, masterKey)
+  assert.equal(env.IBEX_CREDENTIALS_MASTER_KEY_ID, "v1")
+  assert.equal(env.REDIS_URL, "redis://127.0.0.1:6380/0")
+  assert.equal("IBEX_AUTH_ISSUE_TOKEN" in env, false)
+  assert.equal("IBEX_AUTH_LIFECYCLE_TOKEN" in env, false)
+})
+
+test("nondev API never inherits the TOTP master key, TOTP flag, or a DSN from the launcher", () => {
+  const credentialsJson = apiAuthCredentialsJson(
+    [{ key: "alpha", orgId: "11111111-1111-4111-8111-111111111111" }],
+    generateTenantAuthCredentials([{ key: "alpha" }]),
+  )
+  const env = buildNonDevApiEnv({
+    environ: {
+      PATH: "/bin",
+      IBEX_REAL_DSN: "postgres://ibex:ibex@127.0.0.1:5433/ibex_test",
+      POSTGRES_DSN: "postgres://ibex:ibex@127.0.0.1:5433/ibex_test",
+      IBEX_CREDENTIALS_MASTER_KEY: Buffer.alloc(32, 9).toString("base64"),
+      IBEX_CREDENTIALS_MASTER_KEY_ID: "v1",
+      IBEX_AUTH_TOTP_ENABLED: "true",
+      IBEX_AUTH_ISSUE_TOKEN: "ambient-issue",
+      IBEX_AUTH_LIFECYCLE_TOKEN: "ambient-lifecycle",
+    },
+    runtimeDatabaseUrl: "postgresql+asyncpg://ibex_runtime@db/ibex",
+    authGrpcPort: 9091,
+    tlsCert: "/state/server.crt",
+    authCredentialsJson: credentialsJson,
+    operatorCursorSecret: "cursor-secret",
+    dashboardCsrfSecret: "csrf-secret",
+    sessionPublicKeyFile: "/state/session-signing.pub",
+    baseUrl: "https://127.0.0.1:3284",
+    redisUrl: "redis://127.0.0.1:6380/0",
+  })
+  assert.equal("IBEX_CREDENTIALS_MASTER_KEY" in env, false)
+  assert.equal("IBEX_CREDENTIALS_MASTER_KEY_ID" in env, false)
+  assert.equal("IBEX_AUTH_TOTP_ENABLED" in env, false)
+  assert.equal("IBEX_REAL_DSN" in env, false)
+  assert.equal("POSTGRES_DSN" in env, false)
+  assert.equal("IBEX_AUTH_ISSUE_TOKEN" in env, false)
+  assert.equal("IBEX_AUTH_LIFECYCLE_TOKEN" in env, false)
+  assert.equal(env.IBEX_API_AUTH_CREDENTIALS, credentialsJson)
+  assert.equal(env.IBEX_ENV, "staging")
+  assert.equal(env.IBEX_API_DATABASE_URL, "postgresql+asyncpg://ibex_runtime@db/ibex")
+})
+
+test("nondev API refuses an empty per-org Auth credential map", () => {
+  for (const authCredentialsJson of ["", "   ", undefined]) {
+    assert.throws(
+      () =>
+        buildNonDevApiEnv({
+          environ: { PATH: "/bin" },
+          runtimeDatabaseUrl: "postgresql+asyncpg://ibex_runtime@db/ibex",
+          authGrpcPort: 9091,
+          tlsCert: "/state/server.crt",
+          authCredentialsJson,
+          operatorCursorSecret: "cursor-secret",
+          dashboardCsrfSecret: "csrf-secret",
+          sessionPublicKeyFile: "/state/session-signing.pub",
+          baseUrl: "https://127.0.0.1:3284",
+          redisUrl: "redis://127.0.0.1:6380/0",
+        }),
+      /IBEX_API_AUTH_CREDENTIALS/,
+    )
+  }
+})
+
+test("generateTenantAuthCredentials mints a distinct 32-byte hex pair per tenant and purpose", () => {
+  const tenants = [{ key: "alpha" }, { key: "beta" }]
+  const credentials = generateTenantAuthCredentials(tenants)
+  assert.deepEqual(Object.keys(credentials), ["alpha", "beta"])
+  const values = []
+  for (const key of ["alpha", "beta"]) {
+    assert.deepEqual(Object.keys(credentials[key]), ["issueToken", "lifecycleToken"])
+    for (const token of [credentials[key].issueToken, credentials[key].lifecycleToken]) {
+      assert.match(token, /^[0-9a-f]{64}$/)
+      values.push(token)
+    }
+  }
+  assert.equal(new Set(values).size, 4, "no token is shared across tenants or purposes")
+})
+
+test("writeTenantLifecycleTokenFiles writes one 0600 lifecycle.<key>.token per tenant", () => {
+  const directory = mkdtempSync(join(scratch, "lifecycle-tokens-"))
+  const tenants = [{ key: "alpha" }, { key: "beta" }]
+  const credentials = generateTenantAuthCredentials(tenants)
+  writeTenantLifecycleTokenFiles(directory, tenants, credentials)
+  assert.equal(existsSync(join(directory, "lifecycle.token")), false)
+  for (const tenant of tenants) {
+    const file = join(directory, `lifecycle.${tenant.key}.token`)
+    assert.equal(readFileSync(file, "utf8"), `${credentials[tenant.key].lifecycleToken}\n`)
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+  }
+  assert.notEqual(
+    readFileSync(join(directory, "lifecycle.alpha.token"), "utf8"),
+    readFileSync(join(directory, "lifecycle.beta.token"), "utf8"),
+  )
+})
+
+test("writeTenantLifecycleTokenFiles refuses an unsafe key or missing token without echoing secrets", () => {
+  const directory = mkdtempSync(join(scratch, "lifecycle-tokens-bad-"))
+  const secret = "s".repeat(64)
+  assert.throws(
+    () =>
+      writeTenantLifecycleTokenFiles(directory, [{ key: "../alpha" }], {
+        "../alpha": { lifecycleToken: secret },
+      }),
+    /safe key/,
+  )
+  assert.throws(
+    () =>
+      writeTenantLifecycleTokenFiles(directory, [{ key: "alpha" }], {
+        beta: { lifecycleToken: secret },
+      }),
+    (error) => /no lifecycle token/.test(error.message) && !error.message.includes(secret),
+  )
+})
+
+test("apiAuthCredentialsJson renders per-org entries and refuses malformed input without echoing secrets", () => {
+  const tenants = [
+    { key: "alpha", orgId: "11111111-1111-4111-8111-111111111111" },
+    { key: "beta", orgId: "22222222-2222-4222-8222-222222222222" },
+  ]
+  const credentials = generateTenantAuthCredentials(tenants)
+  const entries = JSON.parse(apiAuthCredentialsJson(tenants, credentials))
+  assert.deepEqual(entries, [
+    {
+      org_id: tenants[0].orgId,
+      lifecycle_token: credentials.alpha.lifecycleToken,
+      issue_token: credentials.alpha.issueToken,
+    },
+    {
+      org_id: tenants[1].orgId,
+      lifecycle_token: credentials.beta.lifecycleToken,
+      issue_token: credentials.beta.issueToken,
+    },
+  ])
+
+  const secret = "s".repeat(64)
+  const cases = [
+    [
+      [{ key: "alpha" }],
+      { alpha: { issueToken: secret, lifecycleToken: "l".repeat(64) } },
+      /no org_id/,
+    ],
+    [tenants, { alpha: credentials.alpha, beta: credentials.alpha }, /not distinct/],
+    [tenants, { alpha: { issueToken: secret, lifecycleToken: secret }, beta: credentials.beta }, /must differ/],
+    [tenants, { alpha: { issueToken: secret, lifecycleToken: "" }, beta: credentials.beta }, /both lifecycle and issue/],
+  ]
+  for (const [inputTenants, inputCredentials, pattern] of cases) {
+    assert.throws(
+      () => apiAuthCredentialsJson(inputTenants, inputCredentials),
+      (error) => pattern.test(error.message) && !error.message.includes(secret),
+    )
+  }
+  assert.throws(
+    () => apiAuthCredentialsJson(tenants, { alpha: { issueToken: secret, lifecycleToken: "l".repeat(64) } }),
+    (error) => /has no Auth service credential pair/.test(error.message) && !error.message.includes(secret),
+  )
+})
+
+function bootstrapTenantFixture(patFile) {
+  return {
+    key: "alpha",
+    name: "Alpha Real Stack",
+    slug: "alpha-test",
+    email: "alpha@example.com",
+    userName: "Alpha Owner",
+    agentName: "Alpha Agent",
+    agentSlug: "alpha-agent",
+    patName: "Alpha PAT",
+    patFile,
+  }
+}
+
+function bootstrapOptions(envs, tenant, auth) {
+  return {
+    run: (_program, _args, options) => {
+      envs.push(options.env)
+      writeFileSync(tenant.patFile, "ibex_pat_fake\n")
+      return [
+        "Organization: 11111111-1111-4111-8111-111111111111",
+        "Owner user: 22222222-2222-4222-8222-222222222222",
+        "Agent: 33333333-3333-4333-8333-333333333333",
+      ].join("\n")
+    },
+    fail: (message) => {
+      throw new Error(message)
+    },
+    log: () => {},
+    repoRoot: scratch,
+    auth,
+  }
+}
+
+function withEnv(overrides, fn) {
+  const saved = {}
+  for (const [key, value] of Object.entries(overrides)) {
+    saved[key] = process.env[key]
+    process.env[key] = value
+  }
+  try {
+    fn()
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
+test("bootstrapTenant passes a distinct nondev service token pair to the bootstrap env", () => {
+  const tenant = bootstrapTenantFixture(join(scratch, "alpha-nondev.pat"))
+  const envs = []
+  bootstrapTenant(
+    tenant,
+    "postgres://ibex_bootstrap@127.0.0.1:5433/ibex",
+    bootstrapOptions(envs, tenant, {
+      issueToken: "issue-token-value",
+      lifecycleToken: "lifecycle-token-value",
+    }),
+  )
+  assert.equal(envs.length, 1)
+  assert.equal(envs[0].IBEX_AUTH_ISSUE_TOKEN, "issue-token-value")
+  assert.equal(envs[0].IBEX_AUTH_LIFECYCLE_TOKEN, "lifecycle-token-value")
+  assert.notEqual(envs[0].IBEX_AUTH_ISSUE_TOKEN, envs[0].IBEX_AUTH_LIFECYCLE_TOKEN)
+})
+
+test("bootstrapTenant omits both auth tokens in development and drops ambient ones", () => {
+  withEnv(
+    { IBEX_AUTH_ISSUE_TOKEN: "ambient-issue", IBEX_AUTH_LIFECYCLE_TOKEN: "ambient-lifecycle" },
+    () => {
+      const tenant = bootstrapTenantFixture(join(scratch, "alpha-development.pat"))
+      const envs = []
+      bootstrapTenant(
+        tenant,
+        "postgres://ibex_bootstrap@127.0.0.1:5433/ibex",
+        bootstrapOptions(envs, tenant, { issueToken: "", lifecycleToken: "" }),
+      )
+      assert.equal(envs.length, 1)
+      assert.equal("IBEX_AUTH_ISSUE_TOKEN" in envs[0], false)
+      assert.equal("IBEX_AUTH_LIFECYCLE_TOKEN" in envs[0], false)
+    },
+  )
+})
+
+test("bootstrapTenant fails fast when the auth token pair is incomplete or not distinct", () => {
+  for (const auth of [
+    { issueToken: "issue-token", lifecycleToken: "" },
+    { issueToken: "", lifecycleToken: "lifecycle-token" },
+    { issueToken: "same-token", lifecycleToken: "same-token" },
+  ]) {
+    let spawned = false
+    const tenant = bootstrapTenantFixture(join(scratch, "unused.pat"))
+    assert.throws(
+      () =>
+        bootstrapTenant(tenant, "postgres://ibex_bootstrap@127.0.0.1:5433/ibex", {
+          run: () => {
+            spawned = true
+            return ""
+          },
+          fail: (message) => {
+            throw new Error(message)
+          },
+          log: () => {},
+          repoRoot: scratch,
+          auth,
+        }),
+      /must (be set together|differ)/,
+    )
+    assert.equal(spawned, false)
+  }
 })

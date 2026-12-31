@@ -162,9 +162,48 @@ test("writeState adds the launcher ownership fields for the nondev profile", () 
   const state = readStateFile(directory)
   assert.equal(state.profile, "nondev")
   assert.equal(state.environment, "staging")
+  assert.equal(state.totpEnabled, true)
   assert.equal(state.authPid, 4242)
   assert.equal(state.launcherPid, process.pid)
   assert.equal(state.launcherStartTime, processStartTime(process.pid))
+})
+
+test("writeState publishes tenant TOTP URI paths without the shared secret", () => {
+  const directory = mkdtempSync(join(scratch, "state-nondev-totp-"))
+  const tenant = {
+    ...stateTenant(directory, "alpha"),
+    totpUriFile: join(directory, "alpha.totp.uri"),
+    totpEnrolled: true,
+  }
+  writeState(stateFilePath(directory), {
+    runId: "run-nondev-totp",
+    baseURL: "https://127.0.0.1:3284",
+    apiOrigin: "https://127.0.0.1:8010",
+    profile: "nondev",
+    authPid: 4242,
+    tenants: [tenant],
+  })
+  const state = readStateFile(directory)
+  assert.equal(state.tenants[0].totpUriFile, join(directory, "alpha.totp.uri"))
+  assert.equal(state.tenants[0].totpEnrolled, true)
+  const serialized = JSON.stringify(state)
+  assert.equal(serialized.includes("otpauth://"), false)
+  assert.equal(serialized.includes("secret="), false)
+})
+
+test("writeState omits TOTP fields for a development tenant", () => {
+  const directory = mkdtempSync(join(scratch, "state-dev-totp-"))
+  writeState(stateFilePath(directory), {
+    runId: "run-dev-totp",
+    baseURL: "https://127.0.0.1:3284",
+    apiOrigin: "https://127.0.0.1:8010",
+    profile: "development",
+    authPid: null,
+    tenants: [stateTenant(directory, "alpha")],
+  })
+  const state = readStateFile(directory)
+  assert.equal("totpUriFile" in state.tenants[0], false)
+  assert.equal("totpEnabled" in state, false)
 })
 
 test("readStateFile refuses a missing state file and a missing directory", () => {

@@ -495,12 +495,12 @@ test("S5 two organisations read their own records and the lifecycle org fence re
     const fenceControl = await authValidateWithExpectedOrg({
       accessToken: rotatedAccess,
       expectedOrg: alpha.orgId,
-      lifecycleToken: readLifecycleToken(),
+      lifecycleToken: readLifecycleToken(alpha.key),
     })
     const fence = await authValidateWithExpectedOrg({
       accessToken: rotatedAccess,
       expectedOrg: beta.orgId,
-      lifecycleToken: readLifecycleToken(),
+      lifecycleToken: readLifecycleToken(beta.key),
     })
     const alphaControl = await fetchMe(rotatedAccess)
     const betaControl = await fetchMe(betaSession.access)

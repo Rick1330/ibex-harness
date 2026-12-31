@@ -565,16 +565,17 @@ export function generateGrpcLeaf({
 }
 
 /**
- * Generate the per-run nondev material. Tokens live only in the caller's process
- * and the spawn env; the keys live in 0600 files. Nothing here is written to
- * state.json.
+ * Generate the per-run nondev material. Secrets live only in the caller's
+ * process and the spawn env; the keys live in 0600 files. Nothing here is
+ * written to state.json.
  */
 export function generateNonDevMaterial({ run, opensslPath, stateDir, files }) {
-  const authIssueToken = randomBytes(32).toString("hex")
-  let authLifecycleToken = randomBytes(32).toString("hex")
-  while (authLifecycleToken === authIssueToken) authLifecycleToken = randomBytes(32).toString("hex")
   const dashboardCsrfSecret = randomBytes(32).toString("hex")
   const operatorCursorSecret = randomBytes(32).toString("hex")
+  // Standard base64 of exactly 32 random bytes: AuthService's sealed TOTP
+  // secret KEK. It stays in the Auth child's environment and is never written
+  // to state.json, a log line, or evidence.
+  const credentialsMasterKey = randomBytes(32).toString("base64")
   generateRsaKeyPair({
     run,
     opensslPath,
@@ -596,10 +597,130 @@ export function generateNonDevMaterial({ run, opensslPath, stateDir, files }) {
     certFile: files.grpcCertFile,
     keyFile: files.grpcKeyFile,
   })
-  const lifecycleFile = join(stateDir, "lifecycle.token")
-  writeFileSync(lifecycleFile, `${authLifecycleToken}\n`, { mode: 0o600 })
-  chmodSync(lifecycleFile, 0o600)
-  return { authIssueToken, authLifecycleToken, dashboardCsrfSecret, operatorCursorSecret }
+  return {
+    dashboardCsrfSecret,
+    operatorCursorSecret,
+    credentialsMasterKey,
+  }
+}
+
+/**
+ * Mint a distinct AuthService credential pair per tenant (ADR-0103). Each
+ * tenant gets 32 random bytes as hex for its issue and lifecycle purposes; no
+ * value is shared across tenants or purposes, because AuthService's unique
+ * digest constraint refuses a credential bound to two organizations or two
+ * purposes.
+ */
+export function generateTenantAuthCredentials(tenants) {
+  if (!Array.isArray(tenants)) {
+    throw new Error("generateTenantAuthCredentials requires an array of tenants")
+  }
+  const used = new Set()
+  const mint = () => {
+    let value = randomBytes(32).toString("hex")
+    while (used.has(value)) value = randomBytes(32).toString("hex")
+    used.add(value)
+    return value
+  }
+  const credentials = {}
+  for (const tenant of tenants) {
+    if (typeof tenant?.key !== "string" || tenant.key === "") {
+      throw new Error("each tenant must carry a non-empty key for Auth service credentials")
+    }
+    if (Object.hasOwn(credentials, tenant.key)) {
+      throw new Error(`duplicate tenant key ${tenant.key} for Auth service credentials`)
+    }
+    credentials[tenant.key] = {
+      issueToken: mint(),
+      lifecycleToken: mint(),
+    }
+  }
+  return credentials
+}
+
+/**
+ * Write one 0600 `lifecycle.<tenantKey>.token` file per tenant for the
+ * real-auth-session org-fence probe. Each tenant's lifecycle credential stays
+ * out of state.json and the launcher log.
+ */
+export function writeTenantLifecycleTokenFiles(stateDir, tenants, credentialsByKey) {
+  if (!Array.isArray(tenants)) {
+    throw new Error("writeTenantLifecycleTokenFiles requires an array of tenants")
+  }
+  for (const tenant of tenants) {
+    const key = typeof tenant?.key === "string" ? tenant.key : ""
+    if (!/^[a-z0-9_-]+$/.test(key)) {
+      throw new Error("each tenant must carry a safe key for its lifecycle token file")
+    }
+    const token = credentialsByKey?.[key]?.lifecycleToken
+    if (typeof token !== "string" || token.trim() === "") {
+      throw new Error(`tenant ${key} has no lifecycle token to write`)
+    }
+    const lifecycleFile = join(stateDir, `lifecycle.${key}.token`)
+    writeFileSync(lifecycleFile, `${token.trim()}\n`, { mode: 0o600 })
+    chmodSync(lifecycleFile, 0o600)
+  }
+}
+
+/**
+ * Render the per-org API credential map for `IBEX_API_AUTH_CREDENTIALS`.
+ * Validates the org id and pair shape without ever echoing a token value in an
+ * error: the API refuses duplicate orgs or credential values at startup.
+ */
+export function apiAuthCredentialsJson(tenants, credentialsByKey) {
+  if (!Array.isArray(tenants)) {
+    throw new Error("apiAuthCredentialsJson requires an array of tenants")
+  }
+  if (
+    credentialsByKey === null ||
+    typeof credentialsByKey !== "object" ||
+    Array.isArray(credentialsByKey)
+  ) {
+    throw new Error("apiAuthCredentialsJson requires credentials keyed by tenant")
+  }
+  const seenOrgs = new Set()
+  const seenTokens = new Set()
+  const entries = []
+  for (const tenant of tenants) {
+    if (typeof tenant?.key !== "string" || tenant.key === "") {
+      throw new Error("each tenant must carry a non-empty key for the API auth credential map")
+    }
+    if (typeof tenant.orgId !== "string" || tenant.orgId.trim() === "") {
+      throw new Error(`tenant ${tenant.key} has no org_id for the API auth credential map`)
+    }
+    const orgId = tenant.orgId.trim()
+    if (seenOrgs.has(orgId)) {
+      throw new Error(`tenant ${tenant.key} repeats an org_id in the API auth credential map`)
+    }
+    seenOrgs.add(orgId)
+    const pair = credentialsByKey[tenant.key]
+    if (pair === null || typeof pair !== "object" || Array.isArray(pair)) {
+      throw new Error(`tenant ${tenant.key} has no Auth service credential pair`)
+    }
+    const lifecycle = typeof pair.lifecycleToken === "string" ? pair.lifecycleToken.trim() : ""
+    const issue = typeof pair.issueToken === "string" ? pair.issueToken.trim() : ""
+    if (lifecycle === "" || issue === "") {
+      throw new Error(
+        `tenant ${tenant.key} Auth service credential pair must carry both lifecycle and issue tokens`,
+      )
+    }
+    if (lifecycle === issue) {
+      throw new Error(`tenant ${tenant.key} Auth service lifecycle and issue tokens must differ`)
+    }
+    for (const [label, value] of [
+      ["lifecycle", lifecycle],
+      ["issue", issue],
+    ]) {
+      if (seenTokens.has(value)) {
+        throw new Error(
+          `tenant ${tenant.key} ${label} Auth service token is not distinct across organizations and purposes`,
+        )
+      }
+      seenTokens.add(value)
+    }
+    entries.push({ org_id: orgId, lifecycle_token: lifecycle, issue_token: issue })
+  }
+  return JSON.stringify(entries)
 }
 
 // ---------------------------------------------------------------------------
@@ -617,10 +738,9 @@ export function buildNonDevAuthEnv({
   policySigningKeyFile,
   grpcCertFile,
   grpcKeyFile,
-  authIssueToken,
-  authLifecycleToken,
+  credentialsMasterKey,
 }) {
-  return {
+  const env = {
     ...environ,
     IBEX_ENV: NONDEV_ENVIRONMENT,
     IBEX_LOG_LEVEL: "INFO",
@@ -630,15 +750,20 @@ export function buildNonDevAuthEnv({
     REDIS_URL: redisUrl,
     JWT_PRIVATE_KEY_PEM: "",
     JWT_PRIVATE_KEY_FILE: sessionPrivateKeyFile,
-    IBEX_AUTH_ISSUE_TOKEN: authIssueToken,
-    IBEX_AUTH_LIFECYCLE_TOKEN: authLifecycleToken,
     IBEX_AUTH_POLICY_SIGNING_KEY_PEM: "",
     IBEX_AUTH_POLICY_SIGNING_KEY_FILE: policySigningKeyFile,
     IBEX_AUTH_GRPC_TLS_CERT_FILE: grpcCertFile,
     IBEX_AUTH_GRPC_TLS_KEY_FILE: grpcKeyFile,
-    IBEX_AUTH_TOTP_ENABLED: "false",
+    IBEX_AUTH_TOTP_ENABLED: "true",
+    IBEX_CREDENTIALS_MASTER_KEY: credentialsMasterKey,
+    IBEX_CREDENTIALS_MASTER_KEY_ID: "v1",
     OTEL_EXPORTER_OTLP_ENDPOINT: "",
   }
+  // AuthService holds only credential digests; the per-org plaintext lives in
+  // bootstrap and the API map. Never inherit an ambient static token pair.
+  delete env.IBEX_AUTH_ISSUE_TOKEN
+  delete env.IBEX_AUTH_LIFECYCLE_TOKEN
+  return env
 }
 
 /** The staging API environment for the Auth-owned session path. */
@@ -647,14 +772,16 @@ export function buildNonDevApiEnv({
   runtimeDatabaseUrl,
   authGrpcPort,
   tlsCert,
-  authIssueToken,
-  authLifecycleToken,
+  authCredentialsJson,
   operatorCursorSecret,
   dashboardCsrfSecret,
   sessionPublicKeyFile,
   baseUrl,
   redisUrl,
 }) {
+  if (typeof authCredentialsJson !== "string" || authCredentialsJson.trim() === "") {
+    throw new Error("nondev API requires the per-org IBEX_API_AUTH_CREDENTIALS JSON map")
+  }
   const env = {
     ...environ,
     IBEX_ENV: NONDEV_ENVIRONMENT,
@@ -667,8 +794,7 @@ export function buildNonDevApiEnv({
     // racing the relay and becoming a transport error. This matches the v1
     // compose profile; the development profile uses 5000.
     IBEX_API_AUTH_TIMEOUT_MS: "2000",
-    IBEX_AUTH_ISSUE_TOKEN: authIssueToken,
-    IBEX_AUTH_LIFECYCLE_TOKEN: authLifecycleToken,
+    IBEX_API_AUTH_CREDENTIALS: authCredentialsJson,
     IBEX_OPERATOR_CURSOR_SECRET: operatorCursorSecret,
     DASHBOARD_CSRF_SECRET: dashboardCsrfSecret,
     DASHBOARD_COOKIE_SECURE: "true",
@@ -689,6 +815,14 @@ export function buildNonDevApiEnv({
   delete env.IBEX_API_JWT_HMAC_SECRET
   delete env.DASHBOARD_JWT_PUBLIC_KEYS_PEM
   delete env.IBEX_API_JWT_PUBLIC_KEYS_PEM
+  // TOTP enrollment/sealing belongs to AuthService only. The API child neither
+  // reads this KEK nor publishes it to any request path.
+  delete env.IBEX_CREDENTIALS_MASTER_KEY
+  delete env.IBEX_CREDENTIALS_MASTER_KEY_ID
+  delete env.IBEX_AUTH_TOTP_ENABLED
+  // The per-org map is the only AuthService credential source for the API.
+  delete env.IBEX_AUTH_ISSUE_TOKEN
+  delete env.IBEX_AUTH_LIFECYCLE_TOKEN
   return env
 }
 
