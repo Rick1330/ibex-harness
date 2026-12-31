@@ -50,6 +50,10 @@ pnpm --filter @ibex/console test:e2e
 pnpm --filter @ibex/console test:e2e:live
 ```
 
+The dev server defaults to `127.0.0.1` when neither `NUXT_HOST` nor `HOST` is set. If `nuxt dev` fails with
+`options.hostname.toLowerCase is not a function`, set `NUXT_HOST=127.0.0.1` and remove a stale
+`services/console/node_modules/.cache/nuxt/dev-server.json`.
+
 Open `/login` and sign in with a personal access token. To exercise live D1/D2 against a local operator API:
 
 ```bash
