@@ -87,6 +87,9 @@ Decision: **Optional per-request iterative_scan; production default remains unse
 Bench matrix at `ef_search=40` on 10K/100K (`min_similarity` ∈ {0.0, 0.70}) showed
 recall@10 = 1.0 and comparable p95 for `off` vs `relaxed_order` — no reason to default
 `relaxed_order` yet. Callers may enable it when filters cut candidate yield.
+`hnsw.max_scan_tuples` is deliberately left at the pgvector default (20,000) until a
+filtered-search benchmark justifies another cap; the extension default bounds a
+pathological filter.
 
 ### 10) Benchmark methodology (non-negotiable)
 
