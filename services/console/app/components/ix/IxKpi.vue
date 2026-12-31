@@ -46,15 +46,12 @@ withDefaults(
 .ix-kpi {
   display: flex;
   min-width: 0;
-  flex: 1 1 0;
   flex-direction: column;
   gap: 0.125rem;
+  border: 1px solid var(--ix-line);
+  border-radius: 9px;
   padding: 0.75rem 1rem;
-  border-right: 1px solid var(--ix-line-subtle);
-}
-
-.ix-kpi:last-child {
-  border-right: 0;
+  background: var(--ix-surface);
 }
 
 .ix-kpi-label {

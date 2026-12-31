@@ -101,10 +101,10 @@ function choose(field: string): void {
   z-index: 50;
   width: 21rem;
   overflow: hidden;
-  border: 1px solid var(--ix-line-strong);
-  border-radius: 12px;
+  border: 1px solid var(--ix-line);
+  border-radius: 9px;
   background: var(--ix-overlay);
-  box-shadow: 0 24px 60px color-mix(in srgb, var(--ix-canvas) 55%, transparent);
+  box-shadow: 0 10px 24px color-mix(in srgb, var(--ix-canvas) 16%, transparent);
 }
 
 .ix-filter-search {

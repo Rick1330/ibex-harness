@@ -249,7 +249,7 @@ const range = computed({
   flex: none;
   align-items: center;
   gap: 0.625rem;
-  border-bottom: 1px solid var(--ix-line-subtle);
+  border-bottom: 1px solid var(--ix-line);
   padding: 0 var(--ix-top-bar-gutter);
   background: var(--ix-canvas);
 }
@@ -270,7 +270,7 @@ const range = computed({
   flex: none;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
+  border-radius: 6px;
   color: var(--ix-fg-3);
   transition:
     color 120ms ease,
@@ -342,7 +342,7 @@ const range = computed({
   align-items: center;
   gap: 0.5rem;
   border: 1px solid var(--ix-line);
-  border-radius: 8px;
+  border-radius: 6px;
   padding: 0 0.625rem;
   background: var(--ix-surface);
   font-size: 0.84375rem;
@@ -364,7 +364,7 @@ const range = computed({
   align-items: center;
   gap: 0.125rem;
   border: 1px solid var(--ix-line);
-  border-radius: 5px;
+  border-radius: 4px;
   padding: 0 0.3125rem;
   background: var(--ix-raised);
   font-family: var(--font-mono);
@@ -378,7 +378,7 @@ const range = computed({
   align-items: center;
   gap: 0.5rem;
   border: 1px solid var(--ix-line);
-  border-radius: 9px;
+  border-radius: 6px;
   padding: 0 0.5rem 0 0.3125rem;
   transition:
     border-color 120ms ease,
@@ -398,7 +398,7 @@ const range = computed({
   align-items: center;
   justify-content: center;
   border: 1px solid var(--ix-line-strong);
-  border-radius: 6px;
+  border-radius: 5px;
   background: var(--ix-raised);
   font-size: 0.75rem;
   font-weight: 600;

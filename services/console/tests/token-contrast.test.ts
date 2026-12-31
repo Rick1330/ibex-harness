@@ -14,6 +14,11 @@ import { describe, expect, it } from "vitest"
  * measure each foreground token against `--ix-surface` for the same theme. The
  * published numbers match that pairing to within 0.05, which is the evidence that
  * `surface` is the background they were measured against.
+ *
+ * Recompute note: the board 93 baseline numbers below were recomputed with this
+ * same method for the warm paper/carbon palette (Console-demo parity PR 1) on
+ * 2026-12-31. Accent is now monochrome ink, oxide is the annotation/selection
+ * hue, and info is a distinct status hue; the floors themselves were not relaxed.
  */
 
 const cssPath = path.resolve(import.meta.dirname, "../app/assets/css/main.css")
@@ -139,15 +144,16 @@ const darkTokens = parseTokens(extractBlock(".dark"))
 
 /** Board 93, "Contrast, measured from the tokens": token on surface, dark / light. */
 const published: Array<{ token: string; label: string; dark: number; light: number }> = [
-  { token: "--ix-fg-1", label: "Primary text", dark: 16.6, light: 18.1 },
-  { token: "--ix-fg-2", label: "Secondary text", dark: 10.0, light: 10.9 },
-  { token: "--ix-fg-3", label: "Tertiary text", dark: 6.0, light: 5.5 },
-  { token: "--ix-fg-off", label: "Disabled / off", dark: 3.7, light: 3.1 },
-  { token: "--ix-accent", label: "Accent", dark: 10.1, light: 4.7 },
-  { token: "--ix-memory", label: "Memory", dark: 8.3, light: 6.0 },
-  { token: "--ix-ok", label: "Success", dark: 9.9, light: 5.2 },
-  { token: "--ix-warn", label: "Warning", dark: 10.9, light: 5.4 },
-  { token: "--ix-crit", label: "Critical", dark: 6.4, light: 5.4 },
+  { token: "--ix-fg-1", label: "Primary text", dark: 15.2, light: 17.2 },
+  { token: "--ix-fg-2", label: "Secondary text", dark: 9.1, light: 9.7 },
+  { token: "--ix-fg-3", label: "Tertiary text", dark: 5.5, light: 5.3 },
+  { token: "--ix-fg-off", label: "Disabled / off", dark: 3.4, light: 3.0 },
+  { token: "--ix-accent", label: "Accent", dark: 15.2, light: 17.2 },
+  { token: "--ix-memory", label: "Memory", dark: 7.6, light: 6.5 },
+  { token: "--ix-ok", label: "Success", dark: 8.9, light: 6.1 },
+  { token: "--ix-warn", label: "Warning", dark: 10.0, light: 5.4 },
+  { token: "--ix-crit", label: "Critical", dark: 5.9, light: 5.3 },
+  { token: "--ix-oxide", label: "Oxide annotation", dark: 8.2, light: 4.5 },
 ]
 
 const TOLERANCE = 0.2
@@ -219,6 +225,29 @@ describe("v2 token contrast", () => {
     }
   })
 
+  it("keeps tertiary text readable on the oxide-selected and critical tints", () => {
+    // Selected table rows paint their secondary text on `--ix-oxide-tint`, and a
+    // critical status pill paints on `--ix-crit-tint`. Both are full-tint
+    // backgrounds (not the 7-10% diff mixes), so `--ix-fg-3` gets its own 4.5:1
+    // floor here; the light tints were lightened in PR 1 to meet it.
+    const pairs: Array<[string, string]> = [
+      ["--ix-fg-3", "--ix-oxide-tint"],
+      ["--ix-fg-3", "--ix-crit-tint"],
+    ]
+    for (const [theme, tokens] of [
+      ["dark", darkTokens],
+      ["light", lightTokens],
+    ] as const) {
+      for (const [ink, tint] of pairs) {
+        const ratio = contrastRatio(
+          parseOklch(resolveToken(tokens, ink)),
+          parseOklch(resolveToken(tokens, tint)),
+        )
+        expect(ratio, `${ink} on ${tint} in ${theme}: ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+  })
+
   it("keeps diff text readable on the diff tint", () => {
     /**
      * The directive diff draws a line's text on a 9% tint of the same status
@@ -253,11 +282,71 @@ describe("v2 token contrast", () => {
     }
   })
 
+  it("keeps the warm paper/carbon base and the oxide annotation contract", () => {
+    // Base neutrals and the accent/signal pair are warm (never the old cool
+    // 255 graphite / 240 ice hues). Semantic status hues are checked separately.
+    const base = [
+      "--ix-canvas",
+      "--ix-nav",
+      "--ix-surface",
+      "--ix-raised",
+      "--ix-overlay",
+      "--ix-line-subtle",
+      "--ix-line",
+      "--ix-line-strong",
+      "--ix-fg-1",
+      "--ix-fg-2",
+      "--ix-fg-3",
+      "--ix-fg-off",
+      "--ix-accent",
+      "--ix-accent-ink",
+      "--ix-accent-tint",
+      "--ix-signal",
+      "--ix-oxide",
+      "--ix-oxide-tint",
+    ]
+    for (const [theme, tokens] of [
+      ["dark", darkTokens],
+      ["light", lightTokens],
+    ] as const) {
+      expect(tokens.has("--ix-oxide"), `${theme}: --ix-oxide missing`).toBe(true)
+      expect(tokens.has("--ix-oxide-tint"), `${theme}: --ix-oxide-tint missing`).toBe(true)
+      expect(resolveToken(tokens, "--ix-accent"), `${theme}: accent must be ink`).toBe(
+        resolveToken(tokens, "--ix-fg-1"),
+      )
+      expect(resolveToken(tokens, "--ix-signal"), `${theme}: signal must be oxide`).toBe(
+        resolveToken(tokens, "--ix-oxide"),
+      )
+      expect(
+        resolveToken(tokens, "--ix-info"),
+        `${theme}: info must stay a distinct semantic status hue`,
+      ).not.toBe(resolveToken(tokens, "--ix-accent"))
+
+      for (const token of base) {
+        const { h } = parseOklch(resolveToken(tokens, token))
+        expect(
+          h >= 200 && h <= 280,
+          `${token} in ${theme} still uses a cool hue (${h.toFixed(1)})`,
+        ).toBe(false)
+      }
+
+      // Annotation/selection contrast (non-text UI floor 3:1) on both the
+      // surface it marks and its own tint.
+      const oxide = parseOklch(resolveToken(tokens, "--ix-oxide"))
+      for (const background of ["--ix-surface", "--ix-oxide-tint"]) {
+        const ratio = contrastRatio(oxide, parseOklch(resolveToken(tokens, background)))
+        expect(ratio, `${theme}: --ix-oxide on ${background}: ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(3)
+      }
+    }
+  })
+
   it("exposes the v2 colour variables to Tailwind through @theme inline", () => {
     for (const mapping of [
       "--color-info: var(--ix-info)",
       "--color-info-tint: var(--ix-info-tint)",
       "--color-signal: var(--ix-signal)",
+      "--color-oxide: var(--ix-oxide)",
+      "--color-oxide-tint: var(--ix-oxide-tint)",
       "--color-memory: var(--ix-memory)",
       "--color-memory-tint: var(--ix-memory-tint)",
       "--color-viz-1: var(--ix-viz-1)",

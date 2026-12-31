@@ -59,7 +59,7 @@ const navOpen = useState("console-nav-open", () => false)
   align-self: stretch;
   flex: none;
   flex-direction: column;
-  border-right: 1px solid var(--ix-line-subtle);
+  border-right: 1px solid var(--ix-line);
   background: var(--ix-nav);
 }
 

@@ -60,7 +60,7 @@ function stateTone(row: PolicyCatalogueRow): "ok" | "warn" {
           :key="row.id"
           :aria-label="`Open ${row.label}`"
           :data-selected="selectedId === row.id ? 'true' : undefined"
-          class="h-14 cursor-pointer border-b border-line-subtle transition-colors last:border-b-0 hover:bg-raised/40 data-[selected=true]:bg-raised"
+          class="h-14 cursor-pointer border-b border-line-subtle transition-colors last:border-b-0 hover:bg-raised/40 data-[selected=true]:bg-oxide-tint"
           @click="emit('select', row.id)"
         >
           <td class="px-3 py-2">

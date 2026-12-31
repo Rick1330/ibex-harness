@@ -100,17 +100,14 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
       <NuxtLink
         to="/"
         class="flex min-w-0 items-center gap-2.5 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        aria-label="IBEX Console overview"
+        aria-label="IBEX Harness Console overview"
       >
-        <span class="ix-logo" aria-hidden="true">
-          <span class="ix-logo-letter">I</span>
-          <span class="ix-logo-signal" />
-        </span>
+        <span class="ix-logo" aria-hidden="true" />
         <span class="min-w-0" :class="isRail ? 'sr-only' : undefined">
           <span class="block truncate text-[0.9375rem] leading-[1.125rem] font-semibold tracking-tight text-fg-1">
-            IBEX Console
+            IBEX Harness
           </span>
-          <span class="block truncate text-xs leading-4 text-fg-3">Operator workspace</span>
+          <span class="block truncate text-xs leading-4 text-fg-3">Console</span>
         </span>
       </NuxtLink>
     </div>
@@ -216,32 +213,11 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
 }
 
 .ix-logo {
-  position: relative;
-  display: inline-flex;
+  display: inline-block;
   width: 1.75rem;
-  height: 1.75rem;
+  height: 1.875rem;
   flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 7px;
-  background: var(--ix-fg-1);
-  color: var(--ix-canvas);
-}
-
-.ix-logo-letter {
-  font-size: 0.9375rem;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.ix-logo-signal {
-  position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 7px;
-  height: 7px;
-  border-radius: 9999px;
-  background: var(--ix-signal);
+  background: var(--ix-mark) center / contain no-repeat;
 }
 
 .ix-sidebar-scroll {
@@ -289,7 +265,7 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
   margin-left: auto;
   flex: none;
   border: 1px dashed var(--ix-line-strong);
-  border-radius: 5px;
+  border-radius: 6px;
   padding: 0 0.375rem;
   font-family: var(--font-mono);
   font-size: 0.65625rem;
@@ -357,7 +333,7 @@ const footerLabel = (label: string): string => label.replace(" and ", " & ")
 
 .ix-sidebar-footer {
   flex: none;
-  border-top: 1px solid var(--ix-line-subtle);
+  border-top: 1px solid var(--ix-line);
   padding: 0.625rem;
 }
 
