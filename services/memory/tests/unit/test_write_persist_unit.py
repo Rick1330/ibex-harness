@@ -201,3 +201,38 @@ async def test_reload_memory_session_maps_row() -> None:
     memory = await reload_memory_session(session, org_id=org_id, memory_id=memory_id)
     assert memory.id == memory_id
     assert memory.category == "behavioral"
+
+
+@pytest.mark.asyncio
+async def test_insert_memory_session_persists_created_by_user() -> None:
+    org_id = uuid4()
+    agent_id = uuid4()
+    user_id = uuid4()
+    row = mapping_row(org_id=org_id, agent_id=agent_id, metadata="{}")
+    command = CreateMemoryCommand(
+        org_id=org_id,
+        agent_id=agent_id,
+        content="hello",
+        created_by_user=user_id,
+    )
+    ctx = WriteContext(org_id=org_id, agent_id=agent_id, content="hello", status="active")
+    _memory, session = await _insert_memory(row=row, command=command, ctx=ctx)
+    call = session.execute.await_args_list[-1]
+    params = call.args[1]
+    assert params["created_by_user"] == str(user_id)
+    statement = str(call.args[0])
+    assert "created_by_user" in statement
+    assert "SELECT id FROM ibex_core.users" in statement
+    assert "org_id = CAST(:org_id AS uuid)" in statement
+
+
+@pytest.mark.asyncio
+async def test_insert_memory_session_created_by_user_absent_is_none() -> None:
+    org_id = uuid4()
+    agent_id = uuid4()
+    row = mapping_row(org_id=org_id, agent_id=agent_id, metadata="{}")
+    command = CreateMemoryCommand(org_id=org_id, agent_id=agent_id, content="hello")
+    ctx = WriteContext(org_id=org_id, agent_id=agent_id, content="hello", status="active")
+    _memory, session = await _insert_memory(row=row, command=command, ctx=ctx)
+    params = session.execute.await_args_list[-1].args[1]
+    assert params["created_by_user"] is None
