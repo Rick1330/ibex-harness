@@ -24,7 +24,7 @@ type readerGrant struct {
 // grant that leaks to one of them fails the matrix instead of being missed.
 var capabilityRoles = []string{
 	"ibex_app", "ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_purge", "ibex_auth",
-	"ibex_erasure", "ibex_evidence_relay", "ibex_usage_export",
+	"ibex_context", "ibex_erasure", "ibex_evidence_relay", "ibex_usage_export",
 }
 
 // bootstrapDefiners are the SECURITY DEFINER functions 000069 creates, plus the
@@ -43,6 +43,9 @@ var bootstrapDefiners = []string{
 	"ibex_core.bootstrap_insert_pat(uuid, uuid, uuid, uuid, text, text, text, bigint)",
 	"ibex_core.bootstrap_upsert_service_token(uuid, text, text, bigint)",
 	"ibex_core.bootstrap_upsert_agent_service_token(uuid, uuid, text, text, bigint)",
+	"ibex_core.bootstrap_upsert_agent_memory_token(uuid, uuid, text, text, bigint)",
+	"ibex_core.bootstrap_upsert_agent_memory_credential(uuid, uuid, uuid, text, bytea, bytea)",
+	"ibex_core.bootstrap_reconcile_agent_memory_credentials(uuid)",
 	"ibex_core.bootstrap_upsert_service_credential(uuid, text, bytea)",
 }
 
@@ -83,6 +86,7 @@ func readerGrants() []readerGrant {
 	return append([]readerGrant{
 		{"auth token lookup", "ibex_core.auth_find_token_by_prefix(text)", []string{"ibex_auth"}},
 		{"auth service credential lookup", "ibex_core.auth_find_service_credential_by_hash(bytea)", []string{"ibex_auth"}},
+		{"agent memory credential lookup", "ibex_core.lookup_agent_memory_credential(uuid, uuid)", []string{"ibex_context", "ibex_worker"}},
 		{"rate-limit snapshot", "ibex_core.rate_limit_overrides_snapshot()", []string{"ibex_runtime"}},
 		{"session sweep", "ibex_core.sessions_abandon_idle(timestamptz, integer)", []string{"ibex_runtime"}},
 		{"budget sweep", "ibex_core.budget_reservations_expire_stale(interval, integer)", []string{"ibex_worker"}},
@@ -483,7 +487,7 @@ func TestTenancyBudgetSweepValidation(t *testing.T) {
 // capability). A privilege that leaks to a NOLOGIN identity is still a
 // privilege a caller can reach with SET ROLE, so all of them are on the matrix.
 var capabilityIdentities = []string{
-	"ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth",
+	"ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth", "ibex_context",
 	"ibex_purge", "ibex_service", "ibex_evidence_relay",
 	"ibex_erasure", "ibex_usage_export", "ibex_idempotency_reconcile",
 }
@@ -493,7 +497,7 @@ var capabilityIdentities = []string{
 // and ibex_service are excluded on purpose — the purge saga and the definer
 // bodies hold deliberate column-scoped grants, and they are reached only
 // through SET ROLE.
-var capabilityLogins = []string{"ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth"}
+var capabilityLogins = []string{"ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth", "ibex_context"}
 
 // capabilityFlags are the pg_roles privilege flags a capability identity must
 // hold false. loadRoleFlags covers super and bypass for the role tests; the two
@@ -576,6 +580,7 @@ func capabilityMemberships() []membershipSpec {
 			"ibex_purge", "ibex_usage_export",
 		}},
 		{role: "ibex_auth", want: []string{"ibex_app"}},
+		{role: "ibex_context"},
 		{role: "ibex_bootstrap"},
 	}
 }
@@ -586,7 +591,7 @@ func capabilityMemberships() []membershipSpec {
 // silently — and this is the assertion that those revocations landed.
 var serviceMemberDenials = []string{
 	"ibex_app", "ibex_runtime", "ibex_worker", "ibex_bootstrap",
-	"ibex_auth", "ibex_purge", "ibex_erasure", "ibex_evidence_relay",
+	"ibex_auth", "ibex_context", "ibex_purge", "ibex_erasure", "ibex_evidence_relay",
 	"ibex_usage_export", "ibex_idempotency_reconcile",
 }
 
@@ -719,6 +724,8 @@ func loginDefinerGrants() []loginDefinerGrant {
 		{"ibex_runtime", "ibex_core", "ibex_core.sessions_abandon_idle(timestamptz, integer)"},
 		{"ibex_worker", "ibex_billing", "ibex_billing.active_periods()"},
 		{"ibex_worker", "ibex_core", "ibex_core.budget_reservations_expire_stale(interval, integer)"},
+		{"ibex_worker", "ibex_core", "ibex_core.lookup_agent_memory_credential(uuid, uuid)"},
+		{"ibex_context", "ibex_core", "ibex_core.lookup_agent_memory_credential(uuid, uuid)"},
 	}
 	for _, signature := range bootstrapDefiners {
 		grants = append(grants, loginDefinerGrant{"ibex_bootstrap", "ibex_core", signature})

@@ -24,7 +24,14 @@ dependencies = [
   # 69249), is already present across the services venv set (size impact: small),
   # and avoids adding a JWT stack or hand-rolling RSA (AGENTS.md §11).
   "cryptography>=50.0.0",
+  # Async PostgreSQL driver used by AgentMemoryCredentialStore in db credential
+  # source mode. Matches the other Python services' pin; the container installs
+  # ibex-credentials with --no-deps, so the context service declares it too.
+  "asyncpg>=0.29.0",
   "ibex-credentials",
+  # Shared DSN normalization/TLS parsing (packages/ibex_async_db) used by
+  # ibex-credentials' credential store and context's startup DSN validation.
+  "ibex-async-db",
   # Shared RFC 8785 JCS canonicalization (packages/ibex_jcs) used by
   # app/policy_jcs.py for policy-snapshot claim payloads.
   "ibex-jcs",
@@ -61,5 +68,6 @@ line-length = 100
 target-version = "py312"
 
 [tool.uv.sources]
+ibex-async-db = { path = "../../packages/ibex_async_db" }
 ibex-credentials = { path = "../../packages/ibex_credentials" }
 ibex-jcs = { path = "../../packages/ibex_jcs" }

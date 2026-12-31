@@ -26,6 +26,7 @@ EXPECTED = {
     "api": ("IBEX_API_DATABASE_URL", "ibex_runtime", "IBEX_RUNTIME_DB_PASSWORD"),
     "memory": ("IBEX_MEMORY_DATABASE_URL", "ibex_runtime", "IBEX_RUNTIME_DB_PASSWORD"),
     "worker": ("POSTGRES_DSN", "ibex_worker", "IBEX_WORKER_DB_PASSWORD"),
+    "context": ("IBEX_CONTEXT_DATABASE_URL", "ibex_context", "IBEX_CONTEXT_DB_PASSWORD"),
 }
 
 

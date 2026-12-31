@@ -14,6 +14,18 @@ ALLOWED_ENVIRONMENTS: Final[frozenset[str]] = frozenset(
 )
 _ENVIRONMENT_ERROR = "IBEX_ENV must be one of development, staging, production"
 
+ALLOWED_MEMORY_CREDENTIAL_SOURCES: Final[frozenset[str]] = frozenset({"env", "db"})
+MEMORY_CREDENTIAL_SOURCE_ERROR = (
+    "IBEX_CONTEXT_MEMORY_CREDENTIAL_SOURCE must be one of env, db"
+)
+
+
+def validate_memory_credential_source(value: object) -> str:
+    """Accept only the explicit memory credential source modes (fail closed)."""
+    if not isinstance(value, str) or value not in ALLOWED_MEMORY_CREDENTIAL_SOURCES:
+        raise ValueError(MEMORY_CREDENTIAL_SOURCE_ERROR)
+    return value
+
 
 def validate_environment(value: object) -> str:
     """Accept only the explicit lowercase deployment profiles (fail closed)."""
@@ -157,6 +169,51 @@ class ContextSettings(BaseSettings):
             "list is refused at startup."
         ),
     )
+    memory_credential_source: str = Field(
+        default="env",
+        validation_alias="IBEX_CONTEXT_MEMORY_CREDENTIAL_SOURCE",
+        description=(
+            "Memory credential source: 'env' (IBEX_CONTEXT_MEMORY_CREDENTIALS "
+            "map or legacy token) or 'db' (sealed rows resolved through "
+            "ibex_core.lookup_agent_memory_credential with the ibex_context "
+            "capability login). Any other value fails startup."
+        ),
+    )
+    database_url: SecretStr = Field(
+        default_factory=lambda: SecretStr(""),
+        validation_alias="IBEX_CONTEXT_DATABASE_URL",
+        description=(
+            "PostgreSQL URL for the ibex_context capability login used only in "
+            "db credential source mode. Secret, never logged."
+        ),
+    )
+    memory_credential_key: SecretStr = Field(
+        default_factory=lambda: SecretStr(""),
+        validation_alias="IBEX_MEMORY_CREDENTIAL_KEY",
+        description=(
+            "Base64-encoded 32-byte master key that unwraps sealed per-agent "
+            "memory credentials. Required in db credential source mode; secret, "
+            "never logged."
+        ),
+    )
+    memory_credential_key_id: str = Field(
+        default="v1",
+        validation_alias="IBEX_MEMORY_CREDENTIAL_KEY_ID",
+        description=(
+            "Key identifier matched against the sealed credential row's key_id "
+            "(no key ring; a row with a different key_id fails resolution)."
+        ),
+    )
+    memory_credential_lookup_timeout_ms: float = Field(
+        default=250.0,
+        gt=0,
+        allow_inf_nan=False,
+        validation_alias="IBEX_CONTEXT_MEMORY_CREDENTIAL_LOOKUP_TIMEOUT_MS",
+        description=(
+            "Per-lookup wall clock for the DB credential resolver (pool checkout "
+            "+ query + decrypt). Default 250 ms."
+        ),
+    )
     grpc_service_token: SecretStr = Field(
         default_factory=lambda: SecretStr(""),
         validation_alias="IBEX_CONTEXT_GRPC_SERVICE_TOKEN",
@@ -250,6 +307,11 @@ class ContextSettings(BaseSettings):
     def _validate_environment(cls, value: object) -> str:
         return validate_environment(value)
 
+    @field_validator("memory_credential_source", mode="before")
+    @classmethod
+    def _validate_memory_credential_source(cls, value: object) -> str:
+        return validate_memory_credential_source(value)
+
     @field_validator("policy_min_epoch", mode="before")
     @classmethod
     def _validate_policy_min_epoch(cls, value: object) -> object:
@@ -270,6 +332,7 @@ class ContextSettings(BaseSettings):
         "directive_timeout_ms",
         "hot_timeout_ms",
         "cold_timeout_ms",
+        "memory_credential_lookup_timeout_ms",
         mode="before",
     )
     @classmethod

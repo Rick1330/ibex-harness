@@ -6,11 +6,15 @@
 # Prints exactly one compact JSON object to stdout:
 #   {"org_id":"<canonical uuid>","agent_id":"<canonical uuid>","token":"ibex_pat_..."}
 #
-# WARNING: stdout is a secret. Add the object to IBEX_BOOTSTRAP_MEMORY_CREDENTIALS,
-# IBEX_CONTEXT_MEMORY_CREDENTIALS, and IBEX_WORKER_MEMORY_CREDENTIALS in the
-# operator .env (map list form), then rerun `make v1-up`. Do not paste the token
-# into tickets, logs, or shell history; no files are written and nothing is
-# printed to stderr on success.
+# WARNING: stdout is a secret. Add the object to the operator .env's
+# IBEX_BOOTSTRAP_MEMORY_CREDENTIALS map list, then rerun `make v1-up` (or rerun
+# bootstrap). Bootstrap reconciles the per-agent service_token row and seals the
+# token into ibex_core.agent_memory_credentials under
+# IBEX_MEMORY_CREDENTIAL_KEY; context and worker in the default db mode resolve
+# that sealed row and no longer need the token in IBEX_CONTEXT_MEMORY_CREDENTIALS
+# or IBEX_WORKER_MEMORY_CREDENTIALS (those maps are legacy env-mode only and are
+# refused in db mode). Do not paste the token into tickets, logs, or shell
+# history; no files are written and nothing is printed to stderr on success.
 #
 # The token has the same PAT shape as gen-v1-secrets.sh's gen_pat:
 # ibex_pat_<uuid4>_<base64url of 32 random bytes>. The values are never passed

@@ -110,17 +110,31 @@ Or use Makefile targets: `make worker-dev`, `make worker-beat-dev`, `make test-w
 | `OPENAI_API_KEY` | (none) | Required for `openai` |
 | `IBEX_WORKER_EXTRACTION_BASE_URL` | (none) | Required for `vllm` |
 | `IBEX_WORKER_MEMORY_BASE_URL` | (none) | Memory service origin |
-| `IBEX_WORKER_MEMORY_API_TOKEN` | (none) | Bearer with `memory:write`; used only when `IBEX_WORKER_MEMORY_CREDENTIALS` is empty or absent (ignored, with a startup warning, when the map is non-empty) |
-| `IBEX_WORKER_MEMORY_CREDENTIALS` | (none) | Optional JSON list of exact per-org/per-agent memory tokens; a non-empty map is exact-key-only and a miss never falls back to the legacy token |
-| `IBEX_WORKER_SERVED_SCOPES` | (none) | Optional JSON list of exact served `(org_id, agent_id)` pairs; unset defaults to the credential-map keys (or unrestricted legacy mode when the map is empty). An explicit list requires every configured map key to be inside it (a map key outside the scope or an explicit `[]` fails startup) and restricts a legacy token to its listed pairs. Out-of-scope tasks fail before provider work or HTTP with the same `MemoryCredentialUnavailable` as a missing credential |
+| `IBEX_WORKER_MEMORY_API_TOKEN` | (none) | Bearer with `memory:write`; env mode only. Used only when `IBEX_WORKER_MEMORY_CREDENTIALS` is empty or absent (ignored, with a startup warning, when the map is non-empty). Refused in db mode |
+| `IBEX_WORKER_MEMORY_CREDENTIALS` | (none) | Optional JSON list of exact per-org/per-agent memory tokens; a non-empty map is exact-key-only and a miss never falls back to the legacy token. Refused in db mode |
+| `IBEX_WORKER_MEMORY_CREDENTIAL_SOURCE` | `env` | `env` (map or legacy token) or `db` (sealed per-agent rows resolved through `ibex_core.lookup_agent_memory_credential` with the `ibex_worker` capability login; ADR-0108). Any other value fails startup |
+| `IBEX_MEMORY_CREDENTIAL_KEY` | (none) | Base64-encoded 32-byte master key that unwraps sealed per-agent credentials. Required in db mode; secret, never logged |
+| `IBEX_MEMORY_CREDENTIAL_KEY_ID` | `v1` | Key identifier matched against the sealed row's `key_id` (no key ring) |
+| `IBEX_WORKER_MEMORY_CREDENTIAL_LOOKUP_TIMEOUT_MS` | `250` | Per-lookup wall clock in milliseconds for the DB credential resolver (finite, `> 0`) |
+| `IBEX_WORKER_SERVED_SCOPES` | (none) | Optional JSON list of exact served `(org_id, agent_id)` pairs; in env mode unset defaults to the credential-map keys (or unrestricted legacy mode when the map is empty); in db mode unset means unrestricted over active DB rows. An explicit list requires every configured map key to be inside it (a map key outside the scope or an explicit `[]` fails startup) and restricts a legacy token to its listed pairs. Out-of-scope tasks fail before the DB lookup, provider work, or HTTP with the same `MemoryCredentialUnavailable` as a missing credential |
 | `CLICKHOUSE_DSN` | (none) | Empty skips `llm_traces` insert |
 
+In `db` mode the worker resolves one token per extraction task before provider or engine work; it refuses
+`IBEX_WORKER_MEMORY_CREDENTIALS` and `IBEX_WORKER_MEMORY_API_TOKEN` at startup, requires `POSTGRES_DSN` /
+`IBEX_WORKER_DATABASE_URL`, and has no env/legacy fallback or cross-task token cache. Lookup failures collapse
+to the same generic `MemoryCredentialUnavailable` error with no secret or connection detail. Database URL,
+key, key id, and credential material are never echoed in startup or task errors.
+
 Bootstrap-managed per-agent memory tokens (`memory-agent-service`) are minted with
-`infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID` and reconciled from
-`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`; put the same token values in
-`IBEX_WORKER_MEMORY_CREDENTIALS` and, when you want the worker to serve only a subset of
-those pairs, declare that subset in `IBEX_WORKER_SERVED_SCOPES`. Removing a bootstrap-map
-entry does not revoke the row; revoke explicitly.
+`infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID`, reconciled from
+`IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`, and sealed into `ibex_core.agent_memory_credentials` under
+`IBEX_MEMORY_CREDENTIAL_KEY` (ADR-0108). In `db` mode (the v1 profile default) the worker
+resolves the sealed `(org_id, agent_id)` row directly and needs no token map; the
+`IBEX_WORKER_MEMORY_CREDENTIALS` map and `IBEX_WORKER_MEMORY_API_TOKEN` are legacy `env` mode only
+and are refused in `db` mode. Archive/delete revokes immediately and the next bootstrap sweep
+removes inactive agents; removing an entry for an active agent from `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`
+does not revoke its row. Declare a subset with `IBEX_WORKER_SERVED_SCOPES` if the worker should
+serve only those pairs.
 
 Global default: `task_ignore_result=True` (fire-and-forget). Opt in per task for retry
 visibility.

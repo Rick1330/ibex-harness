@@ -75,6 +75,7 @@ func TestCreateIdentityErrorPaths(t *testing.T) {
 	t.Run("success writes the memory token", func(t *testing.T) {
 		db := openFaultDB(t, faultConfig{rows: []faultRow{
 			identityRow(), serviceTokenRow(outcomeInserted, uuid.NewString()),
+			agentMemorySweepRow(0, 0),
 		}})
 		tx := beginFaultTx(t, db)
 		result, err := createIdentity(context.Background(), tx, cfg, uuid.New())

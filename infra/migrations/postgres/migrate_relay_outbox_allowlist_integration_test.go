@@ -801,15 +801,31 @@ func (f *relayAllowlistFixture) requireExecuteMatrix(
 	t.Helper()
 	allowed := group.allowedRoles()
 	for _, signature := range group.signatures {
-		for _, roleName := range capabilityRoles {
-			f.requireExecute(t, relayAllowlistGrant{
-				signature: signature,
-				role:      roleName,
-				want:      slices.Contains(allowed, roleName),
-			})
-		}
+		f.requireExecuteForRoles(t, signature, allowed)
 		f.requirePublicExecute(t, relayAllowlistPublicGrant{signature: signature})
 	}
+}
+
+func (f *relayAllowlistFixture) requireExecuteForRoles(
+	t *testing.T, signature string, allowed []string,
+) {
+	t.Helper()
+	for _, roleName := range capabilityRoles {
+		f.requireRoleExecute(t, signature, roleName, slices.Contains(allowed, roleName))
+	}
+}
+
+func (f *relayAllowlistFixture) requireRoleExecute(
+	t *testing.T, signature, roleName string, want bool,
+) {
+	t.Helper()
+	if !roleExists(t, f.db, roleName) {
+		if want {
+			t.Fatalf("capability role %s is missing", roleName)
+		}
+		return
+	}
+	f.requireExecute(t, relayAllowlistGrant{signature: signature, role: roleName, want: want})
 }
 
 // relayAllowlistBoolProbe is one boolean query with its expected result.

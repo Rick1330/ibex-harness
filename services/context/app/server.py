@@ -27,13 +27,27 @@ from pydantic import SecretStr
 
 from app.assemble import AssembleRequest, AssemblyResult, ContextAssembler
 from app.clients.directive import EmptyDirectiveLookup, RedisDirectiveLookup
-from app.clients.memory import MemoryHttpClient, MemoryHttpConfig
-from app.clients.memory_credentials import parse_memory_credentials, resolve_served_scope
+from app.clients.memory import (
+    CREDENTIAL_SOURCE_DB,
+    CREDENTIAL_SOURCE_ENV,
+    MemoryHttpClient,
+    MemoryHttpConfig,
+)
+from app.clients.memory_credentials import (
+    MemoryCredentialLookup,
+    parse_memory_credentials,
+    resolve_served_scope,
+)
 from app.config import (
     ContextSettings,
     load_process_settings,
     require_explicit_environment,
     validate_environment,
+)
+from app.db_memory_config import (
+    _build_db_credential_runtime,
+    _credential_source,
+    _validate_db_memory_config,
 )
 from app.grpc_auth import (
     guard_handler,
@@ -394,6 +408,10 @@ def _memory_token_list(legacy: str, credentials) -> list[str]:
 def _startup_service_token(settings: ContextSettings) -> str:
     """Validate the configured caller token (fail closed at startup)."""
     token = validate_service_token(settings.grpc_service_token)
+    source = _credential_source(settings)
+    if source == CREDENTIAL_SOURCE_DB:
+        _validate_db_memory_config(settings)
+        return token
     legacy = secret_value(settings.memory_api_token)
     credentials = parse_memory_credentials(secret_value(settings.memory_credentials))
     resolve_served_scope(getattr(settings, "served_scopes", "") or "", credentials)
@@ -522,33 +540,71 @@ class AssemblyRuntime:
     assembler: ContextAssembler
     memory: MemoryHttpClient
     redis_client: Any | None = None
+    credential_store: Any | None = None
+
+    async def start(self) -> None:
+        """Start owned resources (the DB credential pool when configured)."""
+        if self.credential_store is not None:
+            await self.credential_store.start()
 
     async def aclose(self) -> None:
-        await self.memory.aclose()
-        if self.redis_client is not None:
-            close = getattr(self.redis_client, "aclose", None)
-            if close is not None:
-                await close()
+        try:
+            await self.memory.aclose()
+        finally:
+            if self.credential_store is not None:
+                await self.credential_store.close()
+            if self.redis_client is not None:
+                close = getattr(self.redis_client, "aclose", None)
+                if close is not None:
+                    await close()
 
 
-def build_runtime_from_settings(settings: ContextSettings) -> AssemblyRuntime:
-    """Wire HTTP memory + optional Redis directive; caller must ``aclose``."""
-    if not settings.memory_base_url.strip():
-        msg = "IBEX_CONTEXT_MEMORY_BASE_URL / MEMORY_BASE_URL is required"
-        raise ValueError(msg)
+def _build_env_memory_config(settings: ContextSettings) -> MemoryHttpConfig:
     credentials = parse_memory_credentials(
         secret_value(settings.memory_credentials)
     )
-    memory = MemoryHttpClient(
-        MemoryHttpConfig(
-            base_url=settings.memory_base_url,
-            token=secret_value(settings.memory_api_token),
-            credentials=credentials,
-            scope=resolve_served_scope(
-                getattr(settings, "served_scopes", "") or "", credentials
-            ),
-        )
+    return MemoryHttpConfig(
+        base_url=settings.memory_base_url,
+        token=secret_value(settings.memory_api_token),
+        credentials=credentials,
+        scope=resolve_served_scope(
+            getattr(settings, "served_scopes", "") or "", credentials
+        ),
+        credential_source=CREDENTIAL_SOURCE_ENV,
     )
+
+
+def _build_db_memory_config(settings: ContextSettings) -> tuple[MemoryHttpConfig, Any]:
+    store, scope = _build_db_credential_runtime(settings)
+    caller_token = validate_service_token(settings.grpc_service_token)
+    config = MemoryHttpConfig(
+        base_url=settings.memory_base_url,
+        credentials=MemoryCredentialLookup.empty(),
+        scope=scope,
+        credential_source=CREDENTIAL_SOURCE_DB,
+        credential_store=store,
+        forbidden_tokens=(caller_token,),
+    )
+    return config, store
+
+
+def build_runtime_from_settings(settings: ContextSettings) -> AssemblyRuntime:
+    """Wire HTTP memory + optional Redis directive; caller must ``aclose``.
+
+    The returned runtime owns an unstarted credential store in db source mode;
+    ``serve_forever`` calls ``await runtime.start()`` before serving and
+    ``await runtime.aclose()`` on shutdown. Callers driving the runtime directly
+    must do the same.
+    """
+    if not settings.memory_base_url.strip():
+        msg = "IBEX_CONTEXT_MEMORY_BASE_URL / MEMORY_BASE_URL is required"
+        raise ValueError(msg)
+    credential_store: Any | None = None
+    if _credential_source(settings) == CREDENTIAL_SOURCE_DB:
+        memory_config, credential_store = _build_db_memory_config(settings)
+    else:
+        memory_config = _build_env_memory_config(settings)
+    memory = MemoryHttpClient(memory_config)
     redis_client: Any | None = None
     directive: EmptyDirectiveLookup | RedisDirectiveLookup = EmptyDirectiveLookup()
     if settings.redis_url.strip():
@@ -565,6 +621,7 @@ def build_runtime_from_settings(settings: ContextSettings) -> AssemblyRuntime:
         assembler=ContextAssembler(settings=settings, retriever=retriever),
         memory=memory,
         redis_client=redis_client,
+        credential_store=credential_store,
     )
 
 
@@ -588,6 +645,9 @@ async def serve_forever(settings: ContextSettings | None = None) -> None:
     server: grpc_aio.Server | None = None
     health_servicer: grpc_health.HealthServicer | None = None
     try:
+        # Start the credential pool (DB source) before binding or serving; a
+        # failed login assertion fails startup with no listener created.
+        await runtime.start()
         server, _port, health_servicer = await _start_listening(runtime, cfg)
         _install_shutdown_signals(loop, shutdown)
         await _run_until_shutdown(server, shutdown)

@@ -21,6 +21,7 @@ var sealedColumnCases = []sealedColumnCase{
 	{"provider credentials", `SELECT org_id FROM ibex_core.provider_credentials LIMIT 0`, `SELECT ciphertext FROM ibex_core.provider_credentials LIMIT 1`},
 	{"token hashes", `SELECT org_id FROM ibex_core.tokens LIMIT 0`, `SELECT hash FROM ibex_core.tokens LIMIT 1`},
 	{"totp secrets", `SELECT org_id FROM ibex_core.user_totp_secrets LIMIT 0`, `SELECT ciphertext FROM ibex_core.user_totp_secrets LIMIT 1`},
+	{"agent memory credentials", `SELECT org_id FROM ibex_core.agent_memory_credentials LIMIT 0`, `SELECT ciphertext FROM ibex_core.agent_memory_credentials LIMIT 1`},
 }
 
 // purgeCounts is the row counts observed during the scoped purge proof.

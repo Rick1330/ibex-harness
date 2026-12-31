@@ -955,7 +955,8 @@ dotenv, env_file, *logs = sys.argv[1:]
 with open(env_file, encoding="utf-8") as handle:
     text = handle.read()
 keys = ["POSTGRES_PASSWORD", "REDIS_PASSWORD", "IBEX_MEMORY_API_TOKEN",
-        "IBEX_CREDENTIALS_MASTER_KEY", "PGBACKREST_REPO1_CIPHER_PASS"]
+        "IBEX_CREDENTIALS_MASTER_KEY", "IBEX_MEMORY_CREDENTIAL_KEY",
+        "PGBACKREST_REPO1_CIPHER_PASS"]
 values = {}
 for key in keys:
     values[key] = subprocess.run([sys.executable, dotenv, key], input=text,

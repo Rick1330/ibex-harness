@@ -48,6 +48,7 @@ var capabilityRoleModel = []capabilityRole{
 	{name: "ibex_worker", login: true},
 	{name: "ibex_bootstrap", login: true},
 	{name: "ibex_auth", login: true},
+	{name: "ibex_context", login: true},
 	{name: "ibex_purge"},
 	{name: "ibex_erasure"},
 	{name: "ibex_usage_export"},

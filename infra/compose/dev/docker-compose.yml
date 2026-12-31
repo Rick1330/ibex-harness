@@ -129,12 +129,13 @@ services:
       # provision derives the owner credential from this DSN and refuses any
       # capability secret that equals it.
       POSTGRES_MIGRATE_DSN: postgres://${POSTGRES_USER:-ibex}:${POSTGRES_PASSWORD:-ibex}@postgres:5432/${POSTGRES_DB:-ibex}?sslmode=disable
-      # Fixed test credentials; all four are required by provision even though
+      # Fixed test credentials; all five are required by provision even though
       # this stack only runs the worker.
       IBEX_AUTH_DB_PASSWORD: capability-test-only-auth
       IBEX_RUNTIME_DB_PASSWORD: capability-test-only-runtime
       IBEX_WORKER_DB_PASSWORD: capability-test-only-worker
       IBEX_BOOTSTRAP_DB_PASSWORD: capability-test-only-bootstrap
+      IBEX_CONTEXT_DB_PASSWORD: capability-test-only-context
     command: ["provision"]
     restart: "no"
     depends_on:

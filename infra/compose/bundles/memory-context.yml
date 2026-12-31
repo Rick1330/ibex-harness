@@ -67,12 +67,13 @@ services:
       # provision derives the owner credential from this DSN and refuses any
       # capability secret that equals it.
       POSTGRES_MIGRATE_DSN: postgres://ibex:ibex@postgres:5432/ibex?sslmode=disable
-      # Fixed test credentials for the bundle database. All four are required by
+      # Fixed test credentials for the bundle database. All five are required by
       # provision even where the service is absent from this profile.
       IBEX_AUTH_DB_PASSWORD: bundle-test-auth
       IBEX_RUNTIME_DB_PASSWORD: bundle-test-runtime
       IBEX_WORKER_DB_PASSWORD: bundle-test-worker
       IBEX_BOOTSTRAP_DB_PASSWORD: bundle-test-bootstrap
+      IBEX_CONTEXT_DB_PASSWORD: bundle-test-context
     command: ["provision"]
     depends_on:
       migrate:

@@ -94,6 +94,7 @@ var roleStatements = map[string]string{
 	"ibex_worker":                "SET LOCAL ROLE ibex_worker",
 	"ibex_bootstrap":             "SET LOCAL ROLE ibex_bootstrap",
 	"ibex_auth":                  "SET LOCAL ROLE ibex_auth",
+	"ibex_context":               "SET LOCAL ROLE ibex_context",
 	"ibex_evidence_relay":        "SET LOCAL ROLE ibex_evidence_relay",
 }
 
