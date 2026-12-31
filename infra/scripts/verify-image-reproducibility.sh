@@ -227,10 +227,14 @@ for svc in "${services[@]}"; do
 
   if [[ "$layers_a" == "$layers_b" ]]; then
     echo "  layer diffIDs: MATCH (${count_a} layers)"
-    echo "  result: REPRODUCIBLE"
   else
     echo "  layer diffIDs: MISMATCH (A=${count_a}, B=${count_b})"
     diff <(printf '%s\n' "$layers_a") <(printf '%s\n' "$layers_b") || true
+  fi
+
+  if [[ "$id_a" == "$id_b" && "$layers_a" == "$layers_b" ]]; then
+    echo "  result: REPRODUCIBLE"
+  else
     echo "  result: NOT REPRODUCIBLE"
     fail=1
   fi

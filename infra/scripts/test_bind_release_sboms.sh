@@ -25,8 +25,8 @@ fail() {
 }
 
 if ! command -v jq >/dev/null 2>&1; then
-  echo "SKIP: jq is not installed" >&2
-  exit 0
+  echo "FAIL: jq is required to run these fixtures; install jq (for example: apt-get install jq)" >&2
+  exit 1
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ibex-bind-release-sboms-tests.XXXXXX")"

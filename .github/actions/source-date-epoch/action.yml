@@ -16,17 +16,4 @@ runs:
       shell: bash
       env:
         INPUT_EPOCH: ${{ inputs.epoch }}
-      run: |
-        set -euo pipefail
-        epoch="${INPUT_EPOCH}"
-        if [[ -z "${epoch}" ]]; then
-          epoch="$(git log -1 --format=%ct HEAD)"
-        fi
-        # Fail closed: a non-numeric value would be silently ignored by the
-        # builder and leave timestamps at wall-clock time.
-        if ! [[ "${epoch}" =~ ^[0-9]+$ ]]; then
-          echo "::error::SOURCE_DATE_EPOCH resolved to non-numeric value: '${epoch}'" >&2
-          exit 1
-        fi
-        echo "SOURCE_DATE_EPOCH=${epoch}" >> "${GITHUB_ENV}"
-        echo "SOURCE_DATE_EPOCH=${epoch}"
+      run: bash "$GITHUB_WORKSPACE/infra/scripts/resolve-source-date-epoch.sh"

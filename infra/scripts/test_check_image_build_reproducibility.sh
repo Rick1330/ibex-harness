@@ -74,6 +74,12 @@ sed -i '/rm -f \/var\/log\/apt\/history\.log/d' "$fixture/services/auth/Dockerfi
 expect_fail "fails when a service Dockerfile misses apt log cleanup" "$fixture" \
   "runtime apt RUN must clean"
 
+# 1b. Commented-out cleanup must not satisfy the guard.
+reset_fixture
+sed -i 's|^\(  && rm -f /var/log/apt/history.log.*\)$|# \1|' "$fixture/services/auth/Dockerfile"
+expect_fail "fails when the cleanup line is commented out" "$fixture" \
+  "runtime apt RUN must clean"
+
 # 2. Missing rewrite-timestamp=true on a build output.
 reset_fixture
 sed -i '0,/type=docker,dest=\/tmp\/auth.tar,rewrite-timestamp=true/s//type=docker,dest=\/tmp\/auth.tar/' \
@@ -87,6 +93,13 @@ sed -i '0,/^          version: v0\.35\.0$/s//          version: unpinned/' \
   "$fixture/.github/workflows/docker-publish.yml"
 expect_fail "fails when setup-buildx-action is not pinned" "$fixture" \
   "not pinned to version v0.35.0"
+
+# 3b. An inline comment cannot satisfy provenance: false.
+reset_fixture
+sed -i '0,/^          provenance: false$/s//          provenance: true # provenance: false/' \
+  "$fixture/.github/workflows/docker-publish.yml"
+expect_fail "fails when provenance: false is only in a comment" "$fixture" \
+  "missing provenance: false"
 
 # 4. Service missing from the image-security-refresh matrix.
 reset_fixture

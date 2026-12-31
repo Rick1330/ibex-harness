@@ -82,13 +82,19 @@ rc=0
 for service in "${services[@]}"; do
   sbom="${sboms_dir}/${service}.sbom.spdx.json"
   digest="$(jq -r --arg s "$service" '.images[$s]' "$manifest")"
+  if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    printf '::error::manifest digest for %s is not sha256:<64 lowercase hex>: %s\n' \
+      "$service" "$digest" >&2
+    rc=1
+    continue
+  fi
   if [[ ! -f "$sbom" ]]; then
     printf '::error::missing SBOM for %s (%s)\n' "$service" "$digest" >&2
     rc=1
     continue
   fi
-  if ! jq -e 'type == "object"' "$sbom" >/dev/null 2>&1; then
-    printf '::error::%s is not a JSON object\n' "$sbom" >&2
+  if ! jq -se 'length == 1 and (.[0] | type == "object")' "$sbom" >/dev/null 2>&1; then
+    printf '::error::%s is not exactly one JSON object\n' "$sbom" >&2
     rc=1
     continue
   fi

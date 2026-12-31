@@ -49,6 +49,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - '.github/actions/source-date-epoch/**'
       - 'services/**/Dockerfile'
       - 'services/**/app/**'
       - 'services/**/scripts/**'

@@ -23,8 +23,8 @@ fail() {
 }
 
 if ! command -v jq >/dev/null 2>&1; then
-  echo "SKIP: jq is not installed" >&2
-  exit 0
+  echo "FAIL: jq is required to run these fixtures; install jq (for example: apt-get install jq)" >&2
+  exit 1
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ibex-verify-release-image-sboms-tests.XXXXXX")"
@@ -215,7 +215,7 @@ jq -n --arg a "$digest_api" '{images: {api: $a}}' >"$WORK/manifest.json"
 printf '{not json\n' >"$WORK/sboms/api.sbom.spdx.json"
 code="$(exit_code run_verify)"
 [[ "$code" == "1" ]] || fail "malformed JSON: expected exit 1, saw $code"
-grep -Fq "is not a JSON object" "$WORK/last.log" \
+grep -Fq "is not exactly one JSON object" "$WORK/last.log" \
   || fail "malformed JSON: the error message is missing"
 
 printf '{"spdxVersion":"NOT-SPDX","SPDXID":"SPDXRef-DOCUMENT","packages":[]}\n' \
@@ -247,7 +247,7 @@ pass "an empty images list fails closed"
 
 reset_fixture
 digest_good="sha256:$(printf '3%.0s' {1..64})"
-jq -n --arg g "$digest_good" '{images: {bad: "sha256:missing", good: $g}}' >"$WORK/manifest.json"
+jq -n --arg g "$digest_good" '{images: {bad: "sha256:badbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadb", good: $g}}' >"$WORK/manifest.json"
 write_sbom "$WORK/sboms/good.sbom.spdx.json" "$digest_good" "good" "Apache-2.0"
 code="$(exit_code run_verify)"
 [[ "$code" == "1" ]] || fail "all services: expected exit 1, saw $code"
@@ -256,5 +256,31 @@ grep -Fq "missing SBOM for bad" "$WORK/last.log" \
 grep -Fq "ok      $WORK/sboms/good.sbom.spdx.json $digest_good (Apache-2.0)" "$WORK/last.log" \
   || fail "all services: good was not reported ok"
 pass "every service is checked before the script exits 1"
+
+# --- case 10: manifest digest must be sha256:<64 hex> -----------------------
+
+reset_fixture
+jq -n '{images: {api: "latest", nullsvc: null}}' >"$WORK/manifest.json"
+code="$(exit_code run_verify)"
+[[ "$code" == "1" ]] || fail "bad manifest digests: expected exit 1, saw $code"
+grep -Fq "manifest digest for api is not sha256" "$WORK/last.log" \
+  || fail "bad manifest digests: api refusal is missing"
+grep -Fq "manifest digest for nullsvc is not sha256" "$WORK/last.log" \
+  || fail "bad manifest digests: nullsvc refusal is missing"
+pass "manifest values that are not sha256 digests fail closed"
+
+# --- case 11: multi-document SBOM fails closed ------------------------------
+
+reset_fixture
+jq -n --arg a "$digest_api" '{images: {api: $a}}' >"$WORK/manifest.json"
+write_sbom "$WORK/sboms/api.sbom.spdx.json" "sha256:$(printf '9%.0s' {1..64})" "api" "Apache-2.0"
+write_sbom "$WORK/sboms/second.json" "$digest_api" "api" "Apache-2.0"
+cat "$WORK/sboms/second.json" >> "$WORK/sboms/api.sbom.spdx.json"
+rm -f "$WORK/sboms/second.json"
+code="$(exit_code run_verify)"
+[[ "$code" == "1" ]] || fail "multi-document SBOM: expected exit 1, saw $code"
+grep -Fq "is not exactly one JSON object" "$WORK/last.log" \
+  || fail "multi-document SBOM: refusal is missing"
+pass "a multi-document SBOM fails closed"
 
 echo "verify release image SBOMs tests: PASS ($PASSED cases)"

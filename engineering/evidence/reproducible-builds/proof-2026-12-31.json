@@ -14,8 +14,11 @@
     "platform": "linux/amd64",
     "runtime": "podman 5.7.0 / buildah 1.42.1"
   },
+  "built_commit": "3b50b800bdcdc243903d8dae59112e4061740435",
+  "built_tree": "598a5608728e291e1d9cd672d39996406119e2cc",
   "date": "2026-12-31",
   "format": "reproducible-builds-proof.v1",
+  "input_identity": "The proof built the repository working tree committed as 3b50b800bdcdc243903d8dae59112e4061740435 (tree 598a5608728e291e1d9cd672d39996406119e2cc), which contains the P1-10 Dockerfile cleanup, with generated (gitignored) packages/proto/gen from `buf generate`. The auth Dockerfile copies only LICENSE, NOTICE, engineering/THIRD-PARTY-NOTICES.md, engineering/licenses, go.mod, go.sum, packages/** and services/auth/**; the proof JSON and docs added after the build are not copied into the image. `source_date_epoch` was taken from base commit 48c8fdd112891bf319f7c5fe58ce738758a4bb1d (2026-12-31T03:01:21Z).",
   "limitations": [
     "Build-time apt-get upgrade resolves against the mutable Debian archive, so a rebuild after a Debian point release can produce a different digest; re-removing or pinning the upgrade remains an owner decision and is not changed here.",
     "Only auth was locally rebuilt twice (Podman/Buildah on linux/amd64); the Python and Node service classes were not locally executed because package-registry fetches stalled, so no reproducibility claim is made for them beyond the shared guarded builder configuration. CI uses the pinned Buildx and BuildKit image. No hosted/HA or arm64 local proof is claimed."
@@ -51,8 +54,9 @@
       "service": "auth"
     }
   ],
-  "scope": "Executed proof covers auth (a Debian runtime service image). Python and Node service classes were not locally proven because their package-registry fetches (uv/PyPI, pnpm/npm) stalled on this host; their Dockerfiles share the same apt-log/ldconfig cleanup and the same pinned builder/timestamp workflow configuration, which the static guard checks.",
+  "scope": "Executed proof covers auth (a Debian runtime service image). It compares the image config ID and every rootfs layer diffID across two cold rebuilds of the same commit/input tree at the same Debian archive snapshot; it does not measure or claim an OCI image manifest digest comparison or a Buildx/BuildKit execution. Python and Node service classes were not locally proven because their package-registry fetches (uv/PyPI, pnpm/npm) stalled on this host; their Dockerfiles share the same apt-log/ldconfig cleanup and pinned builder/timestamp workflow configuration, which the static guard checks.",
   "source_commit": "48c8fdd112891bf319f7c5fe58ce738758a4bb1d",
   "source_date_epoch": 1798686081,
-  "source_date_epoch_utc": "2026-12-31T03:01:21Z"
+  "source_date_epoch_utc": "2026-12-31T03:01:21Z",
+  "tested_dockerfile_sha256": "baccb41b0d3d83617f090c4630078a61987f738cae69a2cdf42ef60d1ba6647f"
 }

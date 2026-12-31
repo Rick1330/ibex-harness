@@ -70,7 +70,8 @@ step_blocks_for() {
   awk -v pat="$pat" '
     function emit() {
       if (inblock) {
-        gsub(/\n/, " ", buf)
+        gsub(/\n/, "|", buf)
+        sub(/\|$/, "", buf)
         print buf
       }
       inblock = 0
@@ -100,8 +101,8 @@ step_blocks_for() {
   ' "$file"
 }
 
-# Print the RUN instruction text (continuations joined) that runs apt-get in
-# the final `AS runtime` stage of a Dockerfile.
+# Print the RUN instruction text (continuations joined, full-line comments skipped)
+# that runs apt-get in the final `AS runtime` stage of a Dockerfile.
 runtime_apt_run() {
   local dockerfile="$1"
   awk '
@@ -113,12 +114,45 @@ runtime_apt_run() {
     in_runtime && /^RUN / {
       line = $0
       while (line ~ /\\[[:space:]]*$/) {
-        if ((getline nextline) <= 0) { break }
+        sub(/\\[[:space:]]*$/, "", line)
+        while ((getline nextline) > 0) {
+          if (nextline ~ /^[[:space:]]*#/) { continue }
+          break
+        }
         line = line " " nextline
       }
       if (line ~ /apt-get/) { print line; exit }
     }
   ' "$dockerfile"
+}
+
+# True when the joined step block has one active line equal to the exact wanted
+# value (trimmed). Inline comments make the value fail rather than satisfy it.
+block_has_line() {
+  local block="$1" want="$2"
+  awk -F'|' -v want="$want" '
+    { for (i = 1; i <= NF; i++) {
+        line = $i
+        sub(/^[[:space:]]+/, "", line)
+        sub(/[[:space:]]+$/, "", line)
+        if (line == want) ok = 1
+      } }
+    END { exit ok ? 0 : 1 }
+  ' <<<"$block"
+}
+
+# True when the joined step block has an active line matching the regex.
+block_has_pattern() {
+  local block="$1" pattern="$2"
+  awk -F'|' -v pattern="$pattern" '
+    { for (i = 1; i <= NF; i++) {
+        line = $i
+        sub(/^[[:space:]]+/, "", line)
+        sub(/[[:space:]]+$/, "", line)
+        if (line ~ pattern) ok = 1
+      } }
+    END { exit ok ? 0 : 1 }
+  ' <<<"$block"
 }
 
 check_dockerfiles() {
@@ -157,10 +191,10 @@ check_buildx_pins() {
   while IFS= read -r block; do
     [[ -n "$block" ]] || continue
     count=$((count + 1))
-    if [[ "$block" != *"version: ${BUILDX_VERSION}"* ]]; then
+    if ! block_has_line "$block" "version: ${BUILDX_VERSION}"; then
       bad "${rel}: setup-buildx-action step #${count} is not pinned to version ${BUILDX_VERSION}"
     fi
-    if [[ "$block" != *"driver-opts: image=${BUILDKIT_IMAGE}"* ]]; then
+    if ! block_has_line "$block" "driver-opts: image=${BUILDKIT_IMAGE}"; then
       bad "${rel}: setup-buildx-action step #${count} is not pinned to image ${BUILDKIT_IMAGE}"
     fi
   done < <(step_blocks_for "$file" 'uses: docker/setup-buildx-action@')
@@ -176,13 +210,13 @@ check_build_push_steps() {
   while IFS= read -r block; do
     [[ -n "$block" ]] || continue
     count=$((count + 1))
-    if [[ "$block" != *"rewrite-timestamp=true"* ]]; then
+    if ! block_has_pattern "$block" '^outputs:.*rewrite-timestamp=true$'; then
       bad "${rel}: build-push-action step #${count} is missing rewrite-timestamp=true"
     fi
-    if [[ "$block" != *"provenance: false"* ]]; then
+    if ! block_has_line "$block" "provenance: false"; then
       bad "${rel}: build-push-action step #${count} is missing provenance: false"
     fi
-    if [[ "$block" != *"sbom: false"* ]]; then
+    if ! block_has_line "$block" "sbom: false"; then
       bad "${rel}: build-push-action step #${count} is missing sbom: false"
     fi
   done < <(step_blocks_for "$file" 'uses: docker/build-push-action@')

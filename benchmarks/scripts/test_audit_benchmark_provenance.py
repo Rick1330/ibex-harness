@@ -12,7 +12,8 @@ import functools
 import hashlib
 import io
 import json
-import subprocess
+import shutil
+import subprocess  # nosec B404 - fixed argv, no shell
 import sys
 import tempfile
 import unittest
@@ -54,9 +55,16 @@ def audit_payload() -> dict[str, object]:
     return json.loads(audit_text())
 
 
+def _git_executable() -> str:
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError("git executable not found on PATH; tests need git")
+    return git
+
+
 def _git(root: Path, *args: str) -> str:
-    result = subprocess.run(
-        ["git", *args],
+    result = subprocess.run(  # nosec B603 B607 - fixed argv, no shell, repo-controlled args
+        [_git_executable(), *args],
         cwd=root,
         capture_output=True,
         text=True,
@@ -197,6 +205,8 @@ class AuditPayloadTests(unittest.TestCase):
                     "dirty",
                 ):
                     self.assertIn(field, run["missing_for_recorded"])
+                if not run["run_url"]:
+                    self.assertIn("run_url", run["missing_for_recorded"])
                 derived = run["derived_corpus_identity"]
                 self.assertEqual(
                     set(derived),
@@ -247,6 +257,46 @@ class DeterminismAndCliTests(unittest.TestCase):
                     self.assertEqual(
                         audit.main(["--check", "--output", str(missing)]), 1
                     )
+
+
+class FailureHandlingTests(unittest.TestCase):
+    def test_oldest_run_without_run_url_lists_it_missing(self) -> None:
+        runs = [
+            run
+            for artifact in audit_payload()["artifacts"]
+            for run in artifact["runs"]
+            if not run["run_url"]
+        ]
+        self.assertEqual(len(runs), 1)
+        self.assertIn("run_url", runs[0]["missing_for_recorded"])
+
+    def test_malformed_runs_field_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = Path(tmp) / "hnsw-benchmark-data.json"
+            artifact.write_text('{"runs": {}}\n', encoding="utf-8")
+            with self.assertRaisesRegex(audit.AuditError, "runs must be a JSON array"):
+                audit.build_audit([artifact], probe=audit.GitProbe(ROOT))
+
+    def test_git_operational_failure_is_raised_and_not_cached(self) -> None:
+        probe = audit.GitProbe(ROOT)
+        sha = "e" * 40
+        error = subprocess.TimeoutExpired(["git"], 1)
+        with mock.patch("subprocess.run", side_effect=error):
+            with self.assertRaises(audit.AuditError):
+                probe.commit_info(sha)
+        self.assertNotIn(sha, probe._commit_cache)
+
+    def test_shallow_repository_is_rejected(self) -> None:
+        probe = audit.GitProbe(ROOT)
+        shallow = mock.Mock(returncode=0, stdout="true\n")
+        with mock.patch.object(probe, "_run", return_value=shallow):
+            with self.assertRaisesRegex(audit.AuditError, "shallow"):
+                probe.require_full_history()
+
+    def test_missing_git_executable_fails_closed(self) -> None:
+        with mock.patch.object(audit.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(audit.AuditError, "git executable"):
+                audit.GitProbe(ROOT)
 
 
 class DerivationTests(unittest.TestCase):

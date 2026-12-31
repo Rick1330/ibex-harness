@@ -156,6 +156,14 @@ jobs:
       - name: Image build reproducibility guard regression tests
         run: bash infra/scripts/test_check_image_build_reproducibility.sh
 
+      # P1-10: the composite epoch action delegates to this tested shell script.
+      - name: Source date epoch action regression tests
+        run: bash infra/scripts/test_resolve_source_date_epoch.sh
+
+      # P1-10: the local two-build proof runner's comparison fixtures run offline.
+      - name: Image reproducibility proof runner regression tests
+        run: bash infra/scripts/test_verify_image_reproducibility.sh
+
       # The tagged release appends the verbatim ADR-0097 §10 exclusions to the
       # GitHub Release body; exercise the append and idempotence fixtures offline.
       - name: Release exclusion append guard regression tests

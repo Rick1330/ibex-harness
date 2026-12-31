@@ -29,7 +29,8 @@ import hashlib
 import importlib.util
 import json
 import re
-import subprocess
+import shutil
+import subprocess  # nosec B404 - fixed argv, no shell, no user input
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -72,6 +73,10 @@ _CORPUS_FIELDS: Final = ("corpus_hash", "corpus_manifest")
 _NO_CORPUS_REASON: Final = "artifact kind has no registered corpus identity"
 
 
+class AuditError(RuntimeError):
+    """The audit could not complete truthfully (git failure, shallow clone, bad input)."""
+
+
 def _load_checker() -> ModuleType:
     """Load check_reproducibility.py by path, reusing its map and constants read-only.
 
@@ -103,24 +108,41 @@ class GitProbe:
 
     def __init__(self, root: Path = _ROOT) -> None:
         self.root = Path(root)
+        git = shutil.which("git")
+        if git is None:
+            raise AuditError(
+                "git executable not found on PATH; install git and run with full history"
+            )
+        self._git = git
         self._commit_cache: dict[str, tuple[bool, str | None]] = {}
         self._corpus_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     def _run(
         self, args: Sequence[str], *, text: bool
-    ) -> subprocess.CompletedProcess[Any] | None:
+    ) -> subprocess.CompletedProcess[Any]:
         try:
-            # Fixed argv, no shell, no user-controlled shell string.
-            return subprocess.run(
-                ["git", *args],
+            return subprocess.run(  # nosec B603 B607 - fixed argv, no shell, repo-controlled args
+                [self._git, *args],
                 cwd=self.root,
                 capture_output=True,
                 text=text,
                 timeout=_GIT_TIMEOUT_S,
                 check=False,
             )
-        except (OSError, subprocess.SubprocessError):
-            return None
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise AuditError(f"git command failed: {exc}") from exc
+
+    def require_full_history(self) -> None:
+        """Fail closed on a shallow clone, where historical objects are absent."""
+        result = self._run(["rev-parse", "--is-shallow-repository"], text=True)
+        if result.returncode != 0:
+            raise AuditError(
+                f"cannot determine whether the repository is shallow (git exited {result.returncode})"
+            )
+        if result.stdout.strip() == "true":
+            raise AuditError(
+                "repository is shallow; fetch full history before running the audit"
+            )
 
     def commit_info(self, sha: str) -> tuple[bool, str | None]:
         """Return ``(present, iso_utc_timestamp)`` for ``sha`` as a commit."""
@@ -131,7 +153,12 @@ class GitProbe:
         # One git call proves commit existence (^{commit} peels only commit objects) and reads
         # its committer timestamp; a missing or non-commit object fails the command.
         stamp = self._run(["show", "-s", "--format=%ct", f"{sha}^{{commit}}"], text=True)
-        raw = stamp.stdout.strip() if stamp is not None and stamp.returncode == 0 else ""
+        if stamp.returncode not in (0, 128):
+            raise AuditError(
+                f"git show failed for commit {sha} (exit {stamp.returncode}): "
+                f"{stamp.stderr.strip() or 'no detail'}"
+            )
+        raw = stamp.stdout.strip() if stamp.returncode == 0 else ""
         if raw.isdigit():
             iso = datetime.fromtimestamp(int(raw), tz=UTC).isoformat()
             result = (True, iso)
@@ -143,11 +170,14 @@ class GitProbe:
     def show_file(self, sha: str, relpath: str) -> tuple[bytes | None, str | None]:
         """Return the exact bytes of ``relpath`` at commit ``sha``, or ``(None, reason)``."""
         result = self._run(["show", f"{sha}:{relpath}"], text=False)
-        if result is None:
-            return None, f"cannot run git to read {relpath} at commit {sha}"
-        if result.returncode != 0:
+        if result.returncode == 0:
+            return result.stdout, None
+        if result.returncode == 128:
             return None, f"{relpath} is not present at commit {sha}"
-        return result.stdout, None
+        raise AuditError(
+            f"git show failed for {relpath} at commit {sha} (exit {result.returncode}): "
+            f"{result.stderr.decode('utf-8', errors='replace').strip() or 'no detail'}"
+        )
 
     def corpus_cache(self, kind: str, sha: str) -> dict[str, Any] | None:
         return self._corpus_cache.get((kind, sha))
@@ -261,20 +291,27 @@ def _string_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _corpus_missing(corpus_kind: str | None, derived: dict[str, Any]) -> list[str]:
+    if corpus_kind is None:
+        return ["registered_corpus_identity"]
+    if derived["status"] == "derived":
+        return []
+    missing = [*_CORPUS_FIELDS]
+    if corpus_kind in GOLD_FILES:
+        missing.append("gold_set_hash")
+    return missing
+
+
 def _missing_for_recorded(
-    corpus_kind: str | None, recorded: bool, derived: dict[str, Any]
+    corpus_kind: str | None, recorded: bool, derived: dict[str, Any], run_url: str | None
 ) -> list[str]:
     """Required provenance fields not derivable from the repository for this run."""
+    missing = [] if recorded else [*_RUNNER_FIELDS, *_UNDERIVABLE_FIELDS]
+    if not run_url:
+        missing = [*missing, "run_url"]
     if recorded:
-        return []
-    missing = [*_RUNNER_FIELDS, *_UNDERIVABLE_FIELDS]
-    if corpus_kind is None:
-        missing.append("registered_corpus_identity")
-    elif derived["status"] != "derived":
-        missing.extend(_CORPUS_FIELDS)
-        if corpus_kind in GOLD_FILES:
-            missing.append("gold_set_hash")
-    return missing
+        return missing
+    return [*missing, *_corpus_missing(corpus_kind, derived)]
 
 
 def _run_entry(
@@ -304,7 +341,9 @@ def _run_entry(
         "git_commit_present": present,
         "git_commit_timestamp": commit_timestamp if present else None,
         "derived_corpus_identity": derived,
-        "missing_for_recorded": _missing_for_recorded(corpus_kind, recorded, derived),
+        "missing_for_recorded": _missing_for_recorded(
+            corpus_kind, recorded, derived, run_url
+        ),
     }
 
 
@@ -315,14 +354,25 @@ def _relative(path: Path, root: Path) -> str:
         return path.as_posix()
 
 
+def _read_artifact(path: Path) -> tuple[bytes, list[Any]]:
+    try:
+        data = path.read_bytes()
+        payload = json.loads(data.decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise AuditError(f"{path}: cannot read artifact JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise AuditError(f"{path}: artifact root must be a JSON object")
+    runs_raw = payload.get("runs")
+    if not isinstance(runs_raw, list):
+        raise AuditError(f"{path}: artifact runs must be a JSON array")
+    return data, runs_raw
+
+
 def _artifact_entry(path: Path, probe: GitProbe, root: Path) -> dict[str, Any]:
     kind = checker.ARTIFACT_KINDS.get(path.name)
     if kind is None:
         raise ValueError(f"unknown artifact kind for {path}")
-    data = path.read_bytes()
-    payload = json.loads(data.decode("utf-8"))
-    raw_runs = payload.get("runs") if isinstance(payload, dict) else None
-    runs_raw = raw_runs if isinstance(raw_runs, list) else []
+    data, runs_raw = _read_artifact(path)
     corpus_kind = kind.corpus
     runs = [
         _run_entry(index, run, corpus_kind, probe)
@@ -381,6 +431,7 @@ def build_audit(
     """Build the deterministic audit payload for the published artifacts."""
     selected = list(paths) if paths is not None else checker.default_paths()
     git = probe if probe is not None else GitProbe(root)
+    git.require_full_history()
     artifacts = [
         _artifact_entry(path, git, root)
         for path in sorted(selected, key=lambda p: _relative(p, root))
@@ -428,8 +479,12 @@ def _display(path: Path) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
-    payload = build_audit()
-    rendered = render_audit(payload)
+    try:
+        payload = build_audit()
+        rendered = render_audit(payload)
+    except (AuditError, OSError, ValueError) as exc:
+        print(f"audit_benchmark_provenance: {exc}", file=sys.stderr)
+        return 1
     destination: Path = args.output
     if args.check:
         try:
