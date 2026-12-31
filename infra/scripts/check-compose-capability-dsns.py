@@ -10,12 +10,13 @@ the owner DSN (``POSTGRES_MIGRATE_DSN``); they are not checked here.
 
 Diagnostics name the service, the environment variable, and what was expected.
 They never print the DSN value, so a committed secret or a rendered password
-cannot leak through this check.
+cannot leak through this check. Every printed line is rendered from constant
+fields (the static ``EXPECTED`` table and a fixed set of violation codes), never
+from text read out of the compose document.
 """
 
 from __future__ import annotations
 
-import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +37,29 @@ EXPECTED: dict[str, tuple[str, str, str]] = {
     "worker": ("POSTGRES_DSN", "ibex_worker", "IBEX_WORKER_DB_PASSWORD"),
 }
 
-_OWNER_LOGIN_PATTERN = re.compile(r"://ibex(?:[:@/]|$)")
+# Stable violation codes mapped to constant message templates. Every field
+# interpolated here is either a static table value or a code from this mapping.
+VIOLATION_MESSAGES: dict[str, str] = {
+    "compose_root": "compose root must be a mapping",
+    "compose_services": "compose file has no 'services' mapping",
+    "missing_service": "{service}: service is missing from the compose file",
+    "missing_environment": "{service}: environment is missing or is not a mapping",
+    "missing_dsn": "{service}: {env_var} is missing or empty",
+    "invalid_dsn": "{service}: {env_var} is not a valid DSN",
+    "embedded_userinfo": (
+        "{service}: {env_var} must not embed userinfo or extra '@' in the DSN"
+    ),
+    "owner_login": (
+        "{service}: {env_var} must not use the owner login 'ibex' or POSTGRES_USER"
+    ),
+    "wrong_login": (
+        "{service}: {env_var} must connect as the {expected_login!r} login "
+        "(expected '://{expected_login}:')"
+    ),
+    "password_variable": (
+        "{service}: {env_var} must use password environment variable {password_env}"
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -47,67 +70,126 @@ class ExpectedDsn:
     password_env: str
 
 
-def _uses_owner_login(dsn: str) -> bool:
-    return "${POSTGRES_USER" in dsn or _OWNER_LOGIN_PATTERN.search(dsn) is not None
+@dataclass(frozen=True)
+class Violation:
+    service: str
+    env_var: str
+    code: str
+    expected_login: str
+    password_env: str
 
 
-def _owner_login_violation(expected: ExpectedDsn) -> list[str]:
-    return [
-        f"{expected.service}: {expected.env_var} must not use the owner login 'ibex' or POSTGRES_USER"
-    ]
-
-
-def _login_violation(dsn: str, expected: ExpectedDsn) -> list[str]:
-    if f"://{expected.login}:" in dsn:
-        return []
-    return [
-        f"{expected.service}: {expected.env_var} must connect as the {expected.login!r} login "
-        f"(expected '://{expected.login}:')"
-    ]
-
-
-def _password_violation(dsn: str, expected: ExpectedDsn) -> list[str]:
-    password_placeholders = tuple(
-        f"${{{expected.password_env}{suffix}" for suffix in (":", "}", "-")
+def render_violation(violation: Violation) -> str:
+    """Render a violation from constant fields only."""
+    template = VIOLATION_MESSAGES[violation.code]
+    return template.format(
+        service=violation.service,
+        env_var=violation.env_var,
+        expected_login=violation.expected_login,
+        password_env=violation.password_env,
     )
-    if any(placeholder in dsn for placeholder in password_placeholders):
-        return []
-    return [
-        f"{expected.service}: {expected.env_var} must use password environment variable {expected.password_env}"
-    ]
 
 
-def _check_service(services: dict[str, Any], expected: ExpectedDsn) -> list[str]:
-    raw_service = services.get(expected.service)
-    if not isinstance(raw_service, dict):
-        return [f"{expected.service}: service is missing from the compose file"]
+def _violation(expected: ExpectedDsn, code: str) -> Violation:
+    return Violation(
+        service=expected.service,
+        env_var=expected.env_var,
+        code=code,
+        expected_login=expected.login,
+        password_env=expected.password_env,
+    )
 
-    environment = raw_service.get("environment")
-    if not isinstance(environment, dict):
-        return [f"{expected.service}: environment is missing or is not a mapping"]
 
-    dsn = environment.get(expected.env_var)
-    if not isinstance(dsn, str) or not dsn.strip():
-        return [f"{expected.service}: {expected.env_var} is missing or empty"]
+def _split_authority(dsn: str) -> str | None:
+    """Return the authority between ``://`` and the first ``/`` (or end)."""
+    if "://" not in dsn:
+        return None
+    _scheme, rest = dsn.split("://", 1)
+    if not rest:
+        return None
+    return rest.split("/", 1)[0]
 
-    violations: list[str] = []
-    if _uses_owner_login(dsn):
-        violations.extend(_owner_login_violation(expected))
-    else:
-        violations.extend(_login_violation(dsn, expected))
-    violations.extend(_password_violation(dsn, expected))
+
+def _authority_error(dsn: str, authority: str) -> str | None:
+    """Reject DSNs with a missing or embedded ``@`` userinfo separator."""
+    total_at = dsn.count("@")
+    authority_at = authority.count("@")
+    if total_at == 0 or authority_at == 0:
+        return "invalid_dsn"
+    if total_at != 1 or authority_at != 1:
+        return "embedded_userinfo"
+    return None
+
+
+def _parse_userinfo(authority: str) -> tuple[str, str] | None:
+    """Split ``login:password@host`` into its login and password fields."""
+    userinfo, _host = authority.split("@", 1)
+    if ":" not in userinfo:
+        return None
+    login, password = userinfo.split(":", 1)
+    return login, password
+
+
+def _password_matches(password: str, password_env: str) -> bool:
+    return (
+        password == f"${{{password_env}}}"
+        or password.startswith(f"${{{password_env}:")
+        or password.startswith(f"${{{password_env}-")
+    )
+
+
+def _login_violations(
+    login: str, authority: str, expected: ExpectedDsn
+) -> list[Violation]:
+    if login == "ibex" or "${POSTGRES_USER" in authority:
+        return [_violation(expected, "owner_login")]
+    if login != expected.login:
+        return [_violation(expected, "wrong_login")]
+    return []
+
+
+def _dsn_violations(dsn: str, expected: ExpectedDsn) -> list[Violation]:
+    authority = _split_authority(dsn)
+    if authority is None:
+        return [_violation(expected, "invalid_dsn")]
+    error = _authority_error(dsn, authority)
+    if error is not None:
+        return [_violation(expected, error)]
+    userinfo = _parse_userinfo(authority)
+    if userinfo is None:
+        return [_violation(expected, "invalid_dsn")]
+    login, password = userinfo
+    violations = _login_violations(login, authority, expected)
+    if not _password_matches(password, expected.password_env):
+        violations.append(_violation(expected, "password_variable"))
     return violations
 
 
-def check_compose(compose: Any) -> list[str]:
-    """Return one violation message per capability-DSN guard failure."""
+def _check_service(services: dict[str, Any], expected: ExpectedDsn) -> list[Violation]:
+    raw_service = services.get(expected.service)
+    if not isinstance(raw_service, dict):
+        return [_violation(expected, "missing_service")]
+
+    environment = raw_service.get("environment")
+    if not isinstance(environment, dict):
+        return [_violation(expected, "missing_environment")]
+
+    dsn = environment.get(expected.env_var)
+    if not isinstance(dsn, str) or not dsn.strip():
+        return [_violation(expected, "missing_dsn")]
+
+    return _dsn_violations(dsn, expected)
+
+
+def check_compose(compose: Any) -> list[Violation]:
+    """Return one violation per capability-DSN guard failure."""
     if not isinstance(compose, dict):
-        return ["compose root must be a mapping"]
+        return [Violation("", "", "compose_root", "", "")]
     services = compose.get("services")
     if not isinstance(services, dict):
-        return ["compose file has no 'services' mapping"]
+        return [Violation("", "", "compose_services", "", "")]
 
-    violations: list[str] = []
+    violations: list[Violation] = []
     for service, (env_var, expected_login, password_env) in EXPECTED.items():
         expected = ExpectedDsn(service, env_var, expected_login, password_env)
         violations.extend(_check_service(services, expected))
@@ -146,7 +228,10 @@ def main(argv: list[str] | None = None) -> int:
     violations = check_compose(compose)
     if violations:
         for violation in violations:
-            print(f"compose capability DSN guard: {violation}", file=sys.stderr)
+            print(
+                f"compose capability DSN guard: {render_violation(violation)}",
+                file=sys.stderr,
+            )
         return 1
     return 0
 
