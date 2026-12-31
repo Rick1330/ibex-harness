@@ -1,0 +1,35 @@
+# proxy: go test -tags=integration -count=1 ./services/proxy -run '^TestSecurity_(P021|SEC3)_' -v
+=== RUN   TestSecurity_P021_ChatCrossOrgAgentRejected
+=== RUN   TestSecurity_P021_ChatCrossOrgAgentRejected/orgA_token_naming_orgB_agent
+=== RUN   TestSecurity_P021_ChatCrossOrgAgentRejected/orgB_token_naming_orgA_agent
+--- PASS: TestSecurity_P021_ChatCrossOrgAgentRejected (1.21s)
+    --- PASS: TestSecurity_P021_ChatCrossOrgAgentRejected/orgA_token_naming_orgB_agent (0.27s)
+    --- PASS: TestSecurity_P021_ChatCrossOrgAgentRejected/orgB_token_naming_orgA_agent (0.24s)
+=== RUN   TestSecurity_P021_ChatSameOrgAgentReachesProvider
+--- PASS: TestSecurity_P021_ChatSameOrgAgentReachesProvider (0.83s)
+=== RUN   TestSecurity_SEC3_1_SameOrgAllowed
+--- PASS: TestSecurity_SEC3_1_SameOrgAllowed (0.68s)
+=== RUN   TestSecurity_SEC3_2_CrossOrgRejected
+--- PASS: TestSecurity_SEC3_2_CrossOrgRejected (0.62s)
+=== RUN   TestSecurity_SEC3_3_ReverseCrossOrgRejected
+--- PASS: TestSecurity_SEC3_3_ReverseCrossOrgRejected (0.66s)
+=== RUN   TestSecurity_SEC3_4_TimingParity
+--- PASS: TestSecurity_SEC3_4_TimingParity (22.82s)
+=== RUN   TestSecurity_SEC3_5_PathOrgMismatch
+--- PASS: TestSecurity_SEC3_5_PathOrgMismatch (0.49s)
+PASS
+ok  	github.com/Rick1330/ibex-harness/services/proxy	27.427s
+
+# api: services/api .venv/bin/pytest -q tests/integration/test_operator_route_tenancy.py
+..........                                                               [100%]
+=============================== warnings summary ===============================
+.venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+  /home/rick/.local/share/opencode/worktree/v1-blitz/gap-011-relay-authority/services/api/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+10 passed, 1 warning in 15.57s
+
+# memory: services/memory .venv/bin/pytest -q -m 'integration or security_integration' tests/integration/security/test_memory_iso_1_isolation.py tests/integration/test_rls_role_pinning.py
+............                                                             [100%]
+12 passed in 5.06s
