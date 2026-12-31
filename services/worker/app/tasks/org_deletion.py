@@ -82,6 +82,7 @@ async def _all_receipts_satisfied(session, job_id: str, settings: Any) -> bool:
 # Explicit evidence + policy cleanup before legacy cascade; soft-cancel org last.
 _PG_PRE_CASCADE: tuple[str, ...] = (
     "DELETE FROM ibex_core.usage_export_outbox WHERE org_id = CAST(:org_id AS uuid)",
+    "DELETE FROM ibex_core.worker_enqueue_outbox WHERE org_id = CAST(:org_id AS uuid)",
     "DELETE FROM ibex_core.service_credentials WHERE org_id = CAST(:org_id AS uuid)",
     "DELETE FROM ibex_core.service_credential_revocations WHERE org_id = CAST(:org_id AS uuid)",
     "DELETE FROM ibex_core.agent_memory_credentials WHERE org_id = CAST(:org_id AS uuid)",

@@ -21,17 +21,29 @@ const require = createRequire(import.meta.url)
  */
 
 async function waitForHydration(page: Page): Promise<void> {
-  await page.waitForFunction(() => {
-    const root = document.querySelector("#__nuxt") as (HTMLElement & { __vue_app__?: unknown }) | null
-    const provider = document.querySelector('[data-console-hydrated="true"]')
-    return Boolean(root?.__vue_app__ && provider)
-  })
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-      }),
-  )
+  for (let attempt = 1; ; attempt++) {
+    await page.waitForLoadState("load")
+    try {
+      await page.waitForFunction(() => {
+        const root = document.querySelector("#__nuxt") as (HTMLElement & { __vue_app__?: unknown }) | null
+        const provider = document.querySelector('[data-console-hydrated="true"]')
+        return Boolean(root?.__vue_app__ && provider)
+      })
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+          }),
+      )
+      return
+    } catch (error) {
+      // A navigation racing the check destroys the execution context; re-wait
+      // for the new document's load and retry. Anything else is a real failure.
+      const message = error instanceof Error ? error.message : String(error)
+      const racedNavigation = message.includes("Execution context was destroyed")
+      if (!racedNavigation || attempt >= 3) throw error
+    }
+  }
 }
 
 async function expectNoAxeViolations(page: Page, selector?: string): Promise<void> {
