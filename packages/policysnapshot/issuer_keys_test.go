@@ -15,6 +15,29 @@ import (
 	"time"
 )
 
+// Static throwaway 1024-bit RSA fixtures: they must be rejected by the RSA
+// floor and are never used for signing.
+const weakPublicKeyPEM1024 = `-----BEGIN PUBLIC KEY-----
+MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDeHThqegKMIOokjuOfBlVDd9+U
+7gR4P5hxmFzy/Q53J0wTto4Vt1RrVpKGDeeuWH9mQJ3oFpt2FmpJBxMRK2pzslzI
+J3EJ773R2VFD93lXTIHM48LsD45LFGEaHED1hQS2+2jUVQ/1o60I8yNm+nzAQ/Lt
+Dg+xR7N8AZHJ2vzGmQIDAQAB
+-----END PUBLIC KEY-----
+`
+
+const weakCertPEM1024 = `-----BEGIN CERTIFICATE-----
+MIIBqjCCAROgAwIBAgIBAzANBgkqhkiG9w0BAQsFADAbMRkwFwYDVQQDDBBpYmV4
+LXBvbGljeS13ZWFrMB4XDTI2MDEwMTAwMDAwMFoXDTI3MDEwMTAwMDAwMFowGzEZ
+MBcGA1UEAwwQaWJleC1wb2xpY3ktd2VhazCBnzANBgkqhkiG9w0BAQEFAAOBjQAw
+gYkCgYEA3h04anoCjCDqJI7jnwZVQ3fflO4EeD+YcZhc8v0OdydME7aOFbdUa1aS
+hg3nrlh/ZkCd6BabdhZqSQcTEStqc7JcyCdxCe+90dlRQ/d5V0yBzOPC7A+OSxRh
+GhxA9YUEtvto1FUP9aOtCPMjZvp8wEPy7Q4PsUezfAGRydr8xpkCAwEAATANBgkq
+hkiG9w0BAQsFAAOBgQCLSQK0HRTA6qIaeTH4ahU0ODclcfprBUjXaaO7f7obbKYl
+UsDvBge8E4aruxV8MbEhtKgz9JP1IE5oxL1EFpeDuJLZU8Se3eBimo2DUnwGcEuS
+AoUMBSIMggbHCaPuWQQw4xEdn8YyilDAXvEi/ggWuwe1tmI8MHpzH7nuJZ0nFg==
+-----END CERTIFICATE-----
+`
+
 func TestNewIssuerValidation(t *testing.T) {
 	key := mustRSAPrivate(t)
 	validPEM := mustPrivatePEM(t, key)
@@ -136,6 +159,9 @@ func TestParseKeySetJSONRejectsInvalid(t *testing.T) {
 	}
 	dupRaw := `{"v1":` + string(pubJSON) + `,"v1":` + string(pubJSON) + `}`
 	emptyID := `{"":"` + strings.ReplaceAll(pubPEM, "\n", `\n`) + `"}`
+	truncatedRaw := strings.TrimSuffix(string(validRaw), "}")
+	wrongCloseRaw := strings.TrimSuffix(string(validRaw), "}") + "]"
+	trailingMalformedRaw := string(validRaw) + " x"
 
 	cases := []struct {
 		name string
@@ -153,6 +179,12 @@ func TestParseKeySetJSONRejectsInvalid(t *testing.T) {
 		{"trailing number", string(validRaw) + " 1"},
 		{"duplicate trimmed ids", string(dupTrimmed)},
 		{"duplicate raw properties", dupRaw},
+		{"leading delimiter", `}`},
+		{"non-string key", `{1:2}`},
+		{"non-string value", `{"v1": 5}`},
+		{"truncated object", truncatedRaw},
+		{"wrong closing delimiter", wrongCloseRaw},
+		{"trailing malformed token", trailingMalformedRaw},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -288,13 +320,28 @@ func TestNewKeySetTrimsKeyID(t *testing.T) {
 	}
 }
 
-func TestNewKeySetRejectsWeakKey(t *testing.T) {
-	// Throwaway 1024-bit fixture: asserts the verifier-side RSA floor.
-	weak, err := rsa.GenerateKey(rand.Reader, 1024) // nosemgrep -- throwaway fixture asserting weak keys are rejected
-	if err != nil {
-		t.Fatal(err)
+// decodeWeakPublicKey1024 decodes the static 1024-bit PKIX public key fixture.
+func decodeWeakPublicKey1024(t *testing.T) *rsa.PublicKey {
+	t.Helper()
+	block, _ := pem.Decode([]byte(weakPublicKeyPEM1024))
+	if block == nil {
+		t.Fatal("failed to decode weak public key PEM fixture")
 	}
-	if _, err := NewKeySet(map[string]*rsa.PublicKey{"v1": &weak.PublicKey}); err == nil {
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		t.Fatalf("failed to parse weak public key fixture: %v", err)
+	}
+	key, ok := parsed.(*rsa.PublicKey)
+	if !ok {
+		t.Fatal("weak public key fixture is not an RSA key")
+	}
+	return key
+}
+
+func TestNewKeySetRejectsWeakKey(t *testing.T) {
+	// Static throwaway 1024-bit fixture: asserts the verifier-side RSA floor.
+	weakKey := decodeWeakPublicKey1024(t)
+	if _, err := NewKeySet(map[string]*rsa.PublicKey{"v1": weakKey}); err == nil {
 		t.Fatal("NewKeySet accepted a 1024-bit key")
 	}
 }
@@ -306,8 +353,7 @@ func TestParsePublicKeyPEMAcceptsStrongKey(t *testing.T) {
 }
 
 func TestParsePublicKeyPEMRejectsWeakPKIX(t *testing.T) {
-	weakPEM, _ := weakKeyPEMAndCert(t)
-	key, err := ParsePublicKeyPEM(weakPEM)
+	key, err := ParsePublicKeyPEM(weakPublicKeyPEM1024)
 	if err == nil {
 		t.Fatal("ParsePublicKeyPEM accepted a 1024-bit PKIX public key")
 	}
@@ -317,8 +363,7 @@ func TestParsePublicKeyPEMRejectsWeakPKIX(t *testing.T) {
 }
 
 func TestParsePublicKeyPEMRejectsWeakCertificate(t *testing.T) {
-	_, weakCertPEM := weakKeyPEMAndCert(t)
-	certKey, err := ParsePublicKeyPEM(weakCertPEM)
+	certKey, err := ParsePublicKeyPEM(weakCertPEM1024)
 	if err == nil {
 		t.Fatal("ParsePublicKeyPEM accepted a 1024-bit certificate key")
 	}
@@ -328,13 +373,12 @@ func TestParsePublicKeyPEMRejectsWeakCertificate(t *testing.T) {
 }
 
 func TestParseKeySetJSONRejectsWeakKey(t *testing.T) {
-	weakPEM, weakCertPEM := weakKeyPEMAndCert(t)
 	cases := []struct {
 		name string
 		pem  string
 	}{
-		{"pkix", weakPEM},
-		{"certificate", weakCertPEM},
+		{"pkix", weakPublicKeyPEM1024},
+		{"certificate", weakCertPEM1024},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -347,30 +391,6 @@ func TestParseKeySetJSONRejectsWeakKey(t *testing.T) {
 			}
 		})
 	}
-}
-
-// weakKeyPEMAndCert returns PEM encodings of a throwaway 1024-bit RSA public
-// key and a certificate holding it; both must be rejected by the RSA floor.
-func weakKeyPEMAndCert(t *testing.T) (string, string) {
-	t.Helper()
-	// Throwaway 1024-bit fixture: asserts the verifier-side RSA floor.
-	weak, err := rsa.GenerateKey(rand.Reader, 1024) // nosemgrep -- throwaway fixture asserting weak keys are rejected
-	if err != nil {
-		t.Fatal(err)
-	}
-	weakPEM := mustPublicPEM(t, weak)
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(3),
-		Subject:      pkix.Name{CommonName: "ibex-policy-weak"},
-		NotBefore:    baseTime.Add(-time.Hour),
-		NotAfter:     baseTime.Add(time.Hour),
-	}
-	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &weak.PublicKey, weak)
-	if err != nil {
-		t.Fatal(err)
-	}
-	weakCertPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER}))
-	return weakPEM, weakCertPEM
 }
 
 func TestNewVerifierValidation(t *testing.T) {

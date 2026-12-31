@@ -12,9 +12,8 @@ from authclient.policy_snapshot import (
     PolicySnapshotDeniedError,
     PolicySnapshotUnavailableError,
 )
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from mcp_gateway import (
     BitmapPolicyEvaluator,
     GatewayPrincipal,
@@ -49,6 +48,29 @@ from tests.policy_snapshot_support import (
 )
 
 SUBJECT_A = "user-a"
+
+# Static throwaway 1024-bit RSA fixtures: they must be rejected by the RSA
+# floor and are never used for signing.
+WEAK_RSA_PUBLIC_PEM_1024 = """-----BEGIN PUBLIC KEY-----
+MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDeHThqegKMIOokjuOfBlVDd9+U
+7gR4P5hxmFzy/Q53J0wTto4Vt1RrVpKGDeeuWH9mQJ3oFpt2FmpJBxMRK2pzslzI
+J3EJ773R2VFD93lXTIHM48LsD45LFGEaHED1hQS2+2jUVQ/1o60I8yNm+nzAQ/Lt
+Dg+xR7N8AZHJ2vzGmQIDAQAB
+-----END PUBLIC KEY-----
+"""
+
+WEAK_RSA_CERT_PEM_1024 = """-----BEGIN CERTIFICATE-----
+MIIBqjCCAROgAwIBAgIBAzANBgkqhkiG9w0BAQsFADAbMRkwFwYDVQQDDBBpYmV4
+LXBvbGljeS13ZWFrMB4XDTI2MDEwMTAwMDAwMFoXDTI3MDEwMTAwMDAwMFowGzEZ
+MBcGA1UEAwwQaWJleC1wb2xpY3ktd2VhazCBnzANBgkqhkiG9w0BAQEFAAOBjQAw
+gYkCgYEA3h04anoCjCDqJI7jnwZVQ3fflO4EeD+YcZhc8v0OdydME7aOFbdUa1aS
+hg3nrlh/ZkCd6BabdhZqSQcTEStqc7JcyCdxCe+90dlRQ/d5V0yBzOPC7A+OSxRh
+GhxA9YUEtvto1FUP9aOtCPMjZvp8wEPy7Q4PsUezfAGRydr8xpkCAwEAATANBgkq
+hkiG9w0BAQsFAAOBgQCLSQK0HRTA6qIaeTH4ahU0ODclcfprBUjXaaO7f7obbKYl
+UsDvBge8E4aruxV8MbEhtKgz9JP1IE5oxL1EFpeDuJLZU8Se3eBimo2DUnwGcEuS
+AoUMBSIMggbHCaPuWQQw4xEdn8YyilDAXvEi/ggWuwe1tmI8MHpzH7nuJZ0nFg==
+-----END CERTIFICATE-----
+"""
 
 
 @pytest.fixture(autouse=True)
@@ -98,28 +120,12 @@ def _evaluator(
 
 
 def test_policy_keys_reject_weak_rsa_key() -> None:
-    # Throwaway 1024-bit fixture: asserts the verifier-side RSA floor.
-    weak_key = rsa.generate_private_key(
-        public_exponent=65537,
-        key_size=1024,  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- throwaway 1024-bit fixture asserting the verifier floor; never used for signing
-    )
-    weak_public = weak_key.public_key()
-    weak_pem = weak_public.public_bytes(
-        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-    ).decode("ascii")
+    # Static throwaway 1024-bit fixture: asserts the verifier-side RSA floor.
+    weak_pem = WEAK_RSA_PUBLIC_PEM_1024
+    weak_cert_pem = WEAK_RSA_CERT_PEM_1024
+    weak_public = serialization.load_pem_public_key(weak_pem.encode("ascii"))
     with pytest.raises(ValueError, match="too weak"):
         parse_public_key_pem(weak_pem)
-    weak_cert = (
-        x509.CertificateBuilder()
-        .subject_name(x509.Name([]))
-        .issuer_name(x509.Name([]))
-        .public_key(weak_public)
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(datetime(2026, 1, 1, tzinfo=UTC))
-        .not_valid_after(datetime(2027, 1, 1, tzinfo=UTC))
-        .sign(weak_key, hashes.SHA256())
-    )
-    weak_cert_pem = weak_cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
     with pytest.raises(ValueError, match="too weak"):
         parse_public_key_pem(weak_cert_pem)
     with pytest.raises(ValueError, match="is invalid"):
@@ -143,14 +149,8 @@ def test_parse_public_key_pem_rejects_non_rsa() -> None:
 
 
 def test_policy_key_error_messages_exclude_key_material() -> None:
-    # Throwaway 1024-bit fixture: asserts the verifier-side RSA floor.
-    weak_key = rsa.generate_private_key(
-        public_exponent=65537,
-        key_size=1024,  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- throwaway 1024-bit fixture asserting the verifier floor; never used for signing
-    )
-    weak_pem = weak_key.public_key().public_bytes(
-        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-    ).decode("ascii")
+    # Static throwaway 1024-bit fixture: asserts the verifier-side RSA floor.
+    weak_pem = WEAK_RSA_PUBLIC_PEM_1024
     ec_key = ec.generate_private_key(ec.SECP384R1())
     ec_pem = ec_key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
