@@ -300,6 +300,68 @@ def test_verify_rejects_bad_envelope_shape() -> None:
     oversized_signature = mutate_envelope(envelope, signature=b"x" * 1025)
     with pytest.raises(PolicySnapshotMalformedError):
         _verify(oversized_signature)
+    for field in ("payload", "signature"):
+        for bad_value in ("not-bytes", 123, None, ["not", "bytes"]):
+            bad = mutate_envelope(envelope, **{field: bad_value})  # type: ignore[arg-type]
+            with pytest.raises(PolicySnapshotMalformedError):
+                _verify(bad)  # type: ignore[arg-type]
+    for wrapper in (bytearray, memoryview):
+        accepted = mutate_envelope(
+            envelope,
+            payload=wrapper(envelope.payload),
+            signature=wrapper(envelope.signature),
+        )
+        claims = _verify(accepted)  # type: ignore[arg-type]
+        assert claims.org_id == ORG_A
+        assert claims.agent_id == AGENT_A
+        assert claims.subject_id == SUBJECT
+    released = memoryview(bytearray(b"x"))
+    released.release()
+
+    class _LyingBytes(bytes):
+        """A bytes subclass whose len lies; its buffer size remains authoritative."""
+
+        def __len__(self) -> int:
+            return 1
+
+        def __ne__(self, other: object) -> bool:
+            return False
+
+    for field in ("payload", "signature"):
+        bad = mutate_envelope(envelope, **{field: released})  # type: ignore[arg-type]
+        with pytest.raises(PolicySnapshotMalformedError):
+            _verify(bad)  # type: ignore[arg-type]
+        lying = _LyingBytes(b"x" * 20000)
+        bad = mutate_envelope(envelope, **{field: lying})  # type: ignore[arg-type]
+        with pytest.raises(PolicySnapshotMalformedError):
+            _verify(bad)  # type: ignore[arg-type]
+    oversized_payload = mutate_envelope(envelope, payload=bytearray(b"x" * 20000))
+    with pytest.raises(PolicySnapshotMalformedError):
+        _verify(oversized_payload)
+    oversized_signature = memoryview(b"x" * 2000)
+    try:
+        bad_signature = mutate_envelope(envelope, signature=oversized_signature)
+        with pytest.raises(PolicySnapshotMalformedError):
+            _verify(bad_signature)  # type: ignore[arg-type]
+    finally:
+        oversized_signature.release()
+    wrapped = mutate_envelope(
+        envelope,
+        payload=_LyingBytes(envelope.payload),
+        signature=_LyingBytes(envelope.signature),
+    )
+    claims = _verify(wrapped)  # type: ignore[arg-type]
+    assert claims.org_id == ORG_A
+    assert claims.permissions == 7
+
+    class _BufferErrorBytes(bytes):
+        def __buffer__(self, flags: int):  # type: ignore[override]
+            raise BufferError("boom")
+
+    for field in ("payload", "signature"):
+        bad = mutate_envelope(envelope, **{field: _BufferErrorBytes(b"x")})  # type: ignore[arg-type]
+        with pytest.raises(PolicySnapshotMalformedError):
+            _verify(bad)  # type: ignore[arg-type]
 
 
 def test_verify_rejects_bad_envelope_key_id_shapes() -> None:
@@ -508,6 +570,7 @@ def _verify_at(envelope: PolicySnapshotEnvelope, when: int):
         ({"revoked_key_ids": b"v1"}, TypeError, "sequence of key ids"),
         ({"revoked_key_ids": bytearray(b"v1")}, TypeError, "sequence of key ids"),
         ({"revoked_key_ids": ("\ud800",)}, ValueError, "not valid text"),
+        ({"clock": "not-callable"}, TypeError, "callable"),
     ],
 )
 def test_verifier_configuration_validation(

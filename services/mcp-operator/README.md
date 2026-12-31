@@ -86,7 +86,9 @@ authorized by an AuthService-issued `policy-snapshot.v1` envelope:
    public key per entry, rejects duplicate trimmed key ids and duplicate JSON
    properties, and a positive min epoch requires configured keys. Unsupported
    key algorithms, non-text or overlong revoked key ids, and out-of-range epochs
-   fail configuration with `ValueError`.
+   fail configuration with `ValueError`. Envelope payload and signature must be
+   bytes, bytearray, or memoryview (normalized to exact bytes; other types are
+   malformed), and a supplied clock must be callable.
 3. The snapshot must bind the same `org_id`, subject (user id, else token id),
    and selected agent as the validated token. A snapshot that widens the token's
    permissions is denied; the typed tool scope must be present in the snapshot.
