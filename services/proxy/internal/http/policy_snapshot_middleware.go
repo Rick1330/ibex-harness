@@ -114,6 +114,17 @@ func (req *policySnapshotRequest) loadScope() bool {
 	return true
 }
 
+// policySnapshotExpectedSubject mirrors the auth issuer
+// (services/auth/internal/grpc/policy_snapshot.go): trimmed user id, else
+// trimmed token id. Missing both fails closed rather than skipping binding.
+func policySnapshotExpectedSubject(result *auth.ValidateResult) (string, bool) {
+	subject := strings.TrimSpace(result.UserID)
+	if subject == "" {
+		subject = strings.TrimSpace(result.TokenID)
+	}
+	return subject, subject != ""
+}
+
 func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (policysnapshot.Claims, *authv1.PolicySnapshotEnvelope, bool) {
 	bearer, err := auth.ParseAuthorizationHeader(req.r.Header.Get("Authorization"))
 	if err != nil {
@@ -122,14 +133,7 @@ func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (polic
 		return policysnapshot.Claims{}, nil, false
 	}
 
-	// Subject derivation mirrors the auth issuer
-	// (services/auth/internal/grpc/policy_snapshot.go): user id first, token id
-	// fallback. Missing both fails closed rather than skipping the binding.
-	expectedSubject := strings.TrimSpace(req.auth.UserID)
-	if expectedSubject == "" {
-		expectedSubject = strings.TrimSpace(req.auth.TokenID)
-	}
-	if expectedSubject == "" {
+	if _, ok := policySnapshotExpectedSubject(req.auth); !ok {
 		req.failed(http.StatusInternalServerError, apierror.CodeServiceDegraded, "Internal error", "missing subject context")
 		return policysnapshot.Claims{}, nil, false
 	}
@@ -145,16 +149,25 @@ func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (polic
 		h.writeUnavailable(req, nil)
 		return policysnapshot.Claims{}, nil, false
 	}
+	claims, verified := h.verifySnapshot(req, envelope)
+	if !verified {
+		return policysnapshot.Claims{}, nil, false
+	}
+	return claims, verifiedProtoEnvelope(envelope), true
+}
+
+func (h *policySnapshotHandler) verifySnapshot(req *policySnapshotRequest, envelope *policysnapshot.Envelope) (policysnapshot.Claims, bool) {
+	expectedSubject, _ := policySnapshotExpectedSubject(req.auth)
 	claims, err := h.verifier.Verify(policysnapshot.VerifyParams{
 		Envelope:          *envelope,
-		ExpectedOrgID:     orgID,
-		ExpectedAgentID:   agentID,
+		ExpectedOrgID:     req.auth.OrgID.String(),
+		ExpectedAgentID:   req.agent.ID.String(),
 		ExpectedSubjectID: expectedSubject,
 		Class:             h.class,
 	})
 	if err != nil {
 		h.writeVerifyError(req, err)
-		return policysnapshot.Claims{}, nil, false
+		return policysnapshot.Claims{}, false
 	}
 	// Permission drift between the validated token (including auth-cache hits)
 	// and the issued snapshot fails closed intentionally; mismatched permissions
@@ -163,9 +176,9 @@ func (h *policySnapshotHandler) mintAndVerify(req *policySnapshotRequest) (polic
 		h.record(policySnapshotMetricPermissionMismatch)
 		req.failed(http.StatusForbidden, apierror.CodeSnapshotSignatureInvalid,
 			"The policy snapshot failed verification.", "")
-		return policysnapshot.Claims{}, nil, false
+		return policysnapshot.Claims{}, false
 	}
-	return claims, verifiedProtoEnvelope(envelope), true
+	return claims, true
 }
 
 // verifiedProtoEnvelope converts a verified envelope to its proto wire form.
