@@ -85,7 +85,7 @@ not exist.
 | Cards for hand-rolled tables (`/`, `/agents`, `/explore`, detail tables) | Card renderer exists on `IxDataTable`; these tables are outside it | Per-table follow-up; the primitive is in place |
 | Preview drawer on `/policies` | Not converted | Policies renders a split view, not a three-column body; `/agents` now uses `PreviewDock` (see §12) |
 | Two `Filters` controls at ≥1280 | Both present | One opens the facet panel, one opens the facet popover; collapsing them is a one-line change in three filter bars |
-| Live-suite coverage of preview surfaces | Not applicable | A preview surface issues no request, so there is nothing for the live suite to exercise |
+| Live-suite coverage of preview surfaces | Covered through labelled fixtures | A preview surface issues no request; `/settings` and `/policies` are still rendered in the live-parity suite through their labelled fixtures, preview banner and preview-state overrides (see §14) |
 
 ## 7. Accepted divergences that are not pinned by a spec
 
@@ -250,3 +250,113 @@ dependency, token, density, breakpoint, mutation, status or `live-stack.mjs` cha
 **Remaining parity work (PR 4–PR 6):** Memories, Evidence, Directives, Policies and remaining list/detail
 surfaces, detail tabs and the run inspector, platform and preview surfaces, broader chart restyling beyond
 the inspection affordances, and refreshed visual baselines across the remaining boards.
+
+## 13. Console-demo parity (PR 4 — Memories, Directives + Evidence)
+
+**Memories (surface-scoped; no default grouping/columns/density changes).**
+`MemoryPreviewPanel.vue` now carries `data-memory-preview`, a served status-explanation line for all six
+contract statuses (`active`, `superseded`, `merged_into` → `merged`, `archived`, `quarantined`,
+`deleted`) derived only from `row.status`, and an `Extracted from` link to `/sessions/:sessionId` when
+`row.sessionId` is present; a null session stays plain text with no fabricated session.
+`MemoryOverviewView.vue` and `MemoryEvidenceView.vue` render a served `session_id` as the same
+`/sessions/:id` link and keep `Not attached` plain text when null. `MemoryTable.vue` adds PR3-style
+roving table rows: the selected row holds `tabindex=0`, focus selects without opening the preview drawer,
+click/Space selects the preview, Enter opens the detail, nested links/buttons are left alone, and the
+focus-visible outline uses the accent token. The card view uses the same key intent with the control
+guard: Enter opens the detail and Space selects the preview. Pure helpers live in `memory-list.ts` (`memoryStatusExplanation`,
+`memorySessionHref`, `memoryRowKeyIntent`, `memoryRowControlTarget`).
+
+**Directives (no contract or default column changes).** New `DirectiveColumnsMenu.vue` mirrors
+`AgentColumnsMenu.vue` (native fieldset, switch buttons, Escape focus return, click-outside close) and
+toggles the existing `DIRECTIVE_OPTIONAL_COLUMNS` (`Sessions, 7 d`, `p95 on live version`) through
+`directiveColumnVisible` / `toggleDirectiveColumn`. Both default on, so the 7-column default and the
+honest not-exposed chips are unchanged. `DirectiveVersionsRail.vue` adds an explicit `Open directive`
+link built by `directiveHref()` with the existing `return` path convention; the list open path uses the
+same helper. Unused `DirectiveStateBadge.vue` was left untouched.
+
+**Evidence (narrow-width fix + accessible table scroll).** `EvidenceAttentionPanel.vue` replaces the
+fixed `w-[22rem] shrink-0` headline with `w-full min-w-0 break-words phone:w-[22rem] phone:shrink-0`, so
+the row wraps inside 390 while keeping the existing fixed width from the `phone` breakpoint up; copy
+and structure are unchanged. `IxDataTable.vue`'s `.ix-table-scroll` wrapper is now a named native
+`<section>` around a `role="grid"` table with `tabindex="0"`, closing the
+`scrollable-region-focusable` axe finding that appeared once the live Evidence erasure-receipts table
+rendered real data.
+
+**Test-only fixtures and coverage.** `e2e/live-stack-parity-fixtures.mjs` (imported by
+`e2e/live-stack.mjs`) provides additive contract-valid fixtures for the operator directives list/detail
+and evidence summary/deletions endpoints, matched only on those paths;
+the default memories page is unchanged, with a session-filtered test-only variant (`session_id=<org
+session>`) carrying two rows so the preview session link and roving rows are exercised without altering
+the pinned live-d1 response. Because the Agents page also reads the directives endpoint, its live-parity
+preview now shows the served pointer (`v2`) instead of `read unavailable`. `e2e/live-parity.spec.ts`
+adds Memories (status explanation, session link, roving selection, focus vs drawer, Enter), Directives
+(list rows, Columns switches + Escape focus, Open directive route) and Evidence (live reads, 390
+overflow, axe) checks with `memories-*`, `directives-*` and `evidence-*` captures at 1600/390 in both
+themes. No `live-d1.spec.ts` or `console-boundaries.spec.ts` assertions were changed. The
+console-boundaries suite has no operator API fixture, so the `/evidence` narrow-width assertion lives in
+the live suite instead.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (102 files, 1177 tests); typecheck passed;
+lint had 0 errors (30 existing warnings); `check:surfaces` passed (16 tests). The live parity spec passed
+(15 tests, 2.4m) and `live-d1.spec.ts` passed (12 tests, 1.8m); status vocabulary and docs checks passed.
+Evidence: `engineering/evidence/console-parity/2026-12-31-memories-directives-evidence/`. No backend,
+shared-contract, generated, dependency, token, density, breakpoint, mutation, status or surface-registry
+changes were made. Proposed completeness chart inspection and the evidence range selector were out of
+scope and left unchanged.
+
+**Remaining parity work (PR 5–PR 6):** Policies and the remaining list/detail surfaces, detail tabs and
+the run inspector, platform and preview surfaces, broader chart restyling beyond the inspection
+affordances, proposed completeness chart inspection and the evidence range selector, and refreshed
+visual baselines across the remaining boards.
+
+## 14. Console-demo parity (PR 5 — Platform, Settings, Policies, Login + Data coverage)
+
+**Platform (live honesty preserved).** `PlatformDependencyPanel.vue` no longer passes a caller
+`tabindex="0"` to `IxDataTable`; the table's own focusable scroll region remains after PR 4.
+`PlatformView.vue` no longer passes the stray `:resolved` attribute to `PlatformQueuePanel.vue`.
+Live parity now covers the live verdict, dependency rows (Redis degraded), re-read issuing another
+`/v1/operator/platform/health` read, the ingestion/outbox and recovery tabs, both themes at 1600/390,
+390 overflow and axe.
+
+**Settings (preview, still labelled).** `SettingsSectionNav.vue` marks the active section with the oxide
+selection annotation (`bg-oxide-tint` + inset `--ix-oxide` edge, `data-active`) without token changes.
+`pages/settings.vue` preserves a string `?state=` preview override when the router query is updated for
+a section/category change; `?section=` and the `[` / `]` keyboard behaviour are unchanged. No fixture
+values or claims were changed. Live-parity coverage uses the preview surface only (no API request):
+preview banner, category/section navigation, `?state=empty|skeleton|error` labelled overrides, `?state=`
+preserved across category navigation, 1600/390 both themes, 390 overflow and axe.
+
+**Policies (preview, still labelled).** `policyCatalogueRows(snapshotId?)` now derives the catalogue from
+that snapshot's rule view (defaulting to the current snapshot); version, state (`audit only` for the
+advisory capture rule) and effective date follow the selected revision, while effective agents come from
+the rule-level fixture `matches` (unchanged across snapshots). The catalogue
+table accepts `snapshotId`/`returnTo`, builds links through `policyRuleDetailHref` with snapshot and
+return, adds `aria-selected` on the selected desktop row and renders a `<lg` card shape below the desktop
+table (`aria-label="Policy catalogue"` kept). `PolicyRulesTable` links also carry snapshot and return,
+and `PolicyListView` wires the existing rule-row `select` event to the rule detail while keeping nested
+links' `@click.stop`. The split preview rail and contract-name labels are unchanged. Live parity covers a
+superseded snapshot's catalogue version/state, snapshot/return link preservation through open and rule
+row click, 390 cards/no overflow, both themes and axe.
+
+**Login.** `lib/login-view.ts` adds a distinct `origin-rejected` failure classification and copy for a
+403 `ORIGIN_REJECTED` from the BFF's login origin check, classified before the generic token-rejected
+401/403 branch. Existing pinned copy and preview states are intact, and a 403 without `ORIGIN_REJECTED`
+still maps to `invalid` (unit-pinned). Live parity covers preview states `empty`, `invalid`,
+`rate-limited`, `unavailable`, `submitting` and `expired` at 1600/390, keeps the input empty and never
+types a token, checks 390 overflow, axe both themes and captures `login-*`.
+
+**Data coverage.** `CoverageTable.vue` no longer passes a caller `tabindex="0"` to `IxDataTable`. Live
+parity checks the summary counts (`9` live / `53%`, `6` not served, `2` preview, `8 of 18` pages fully
+live), all 17 contract rows, 390 card layout/overflow, both themes, axe and `coverage-*` captures. No URL
+filters were added.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1184 tests); typecheck passed;
+lint had 0 errors (30 existing warnings); `check:surfaces` passed (16 tests). The live parity spec passed
+(21 tests, 4.1m) and `live-d1.spec.ts` passed (12 tests, 1.9m); status vocabulary and docs checks passed.
+Evidence: `engineering/evidence/console-parity/2026-12-31-platform-settings-policies-login/`. No backend,
+shared-contract, generated, dependency, token, density, breakpoint, mutation, status or surface-registry
+changes were made; no existing pinned assertion was changed. Platform and Coverage no longer pass a
+duplicate caller `tabindex` to `IxDataTable`; the `resolved` fallthrough on the queue panel is removed.
+
+**Remaining parity work (PR 6):** the remaining platform-preview/design surfaces, refreshed visual
+baselines across the remaining boards, and any broader visual/system polish left from the parity wave.

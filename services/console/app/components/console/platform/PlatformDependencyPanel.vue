@@ -87,7 +87,6 @@ function toneOf(row: never): "ok" | "warn" | "crit" | undefined {
       label="Dependencies"
       :row-key="rowKey"
       :row-tone="toneOf"
-      tabindex="0"
     >
       <template #cell-dependency="{ row }">
         <span class="flex min-w-0 items-center gap-2.5">

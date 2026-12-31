@@ -1,0 +1,7 @@
+docs-check: mode=fast base=origin/main changed=73
+docs-check: markdownlint (2 changed file(s))
+markdownlint-cli2 v0.23.2 (markdownlint v0.41.1)
+Finding: engineering/console-v2/CONFORMANCE.md engineering/evidence/console-parity/2026-12-31-platform-settings-policies-login/README.md !node_modules/** !**/node_modules/** !.git/** !.venv/** !**/.venv/** !**/site-packages/** !site/public/licenses/** !site/.output/** !site/.nuxt/** !site/.data/** !site/test-results/** !site/playwright-report/** !CHANGELOG.md !new findings/** !engineering/research/**
+Linting: 2 files
+Summary: 0 issues in 0 files
+docs-check: OK

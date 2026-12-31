@@ -1,0 +1,31 @@
+{
+  "method": "in_process_context_assembly",
+  "samples": 2000,
+  "warmup": 100,
+  "percentiles": {
+    "p50_ms": 0.376525,
+    "p95_ms": 0.429811,
+    "p99_ms": 1.06686,
+    "mean_ms": 0.39652091749999996,
+    "min_ms": 0.358695,
+    "max_ms": 1.624103
+  },
+  "budget_targets_ms": {
+    "p95": 50.0,
+    "p99": 100.0
+  },
+  "enforced": false,
+  "degradation_level": "L0",
+  "degradation_ok": true,
+  "runtime": {
+    "captured_at": "2026-12-31T12:34:21.637166+00:00",
+    "python": "3.12.14",
+    "implementation": "CPython",
+    "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+    "machine": "x86_64",
+    "cpu_count": 22,
+    "cpu_model": "Intel(R) Core(TM) Ultra 7 155H",
+    "mem_total_mb": 14963.2,
+    "mem_available_mb": 7877.2
+  }
+}

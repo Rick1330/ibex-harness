@@ -275,11 +275,17 @@ function onKeydown(event: KeyboardEvent): void {
       </div>
     </div>
 
-    <div v-else class="ix-table-scroll ix-scroll" :style="maxHeight ? { maxHeight } : undefined">
+    <section
+      v-else
+      class="ix-table-scroll ix-scroll"
+      :style="maxHeight ? { maxHeight } : undefined"
+      :aria-label="`${label}, scrollable`"
+    >
       <table
         class="ix-data-table"
-        :role="selectable ? 'grid' : undefined"
-        :aria-multiselectable="selectable ? 'false' : undefined"
+        role="grid"
+        aria-multiselectable="false"
+        tabindex="0"
         :data-density="density"
       >
         <caption class="sr-only">
@@ -334,7 +340,7 @@ function onKeydown(event: KeyboardEvent): void {
           </tr>
         </tbody>
       </table>
-    </div>
+    </section>
   </div>
 </template>
 

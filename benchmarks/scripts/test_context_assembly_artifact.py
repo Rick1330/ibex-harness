@@ -15,6 +15,9 @@ from benchmark_test_support import ROOT, SCRIPTS, load_module
 from jsonschema import Draft202012Validator
 
 load = load_module("assemble_load", ROOT / "benchmarks/context/assemble_load.py")
+HARNESS = load_module(
+    "assemble_inprocess", ROOT / "benchmarks/context/assemble_inprocess.py"
+)
 VALIDATOR = load_module(
     "validate_published_context_assembly",
     SCRIPTS / "validate_published_context_assembly.py",
@@ -252,3 +255,100 @@ def test_strict_validator_requires_jsonschema(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         validator.main(["--strict", DATA_NAME])
     _CASES.assertNotEqual(exc.value.code, 0)
+
+
+# --- In-process context assembly harness (benchmarks/context/assemble_inprocess.py) ---
+
+
+def test_inprocess_nearest_rank_percentile_fixed_values():
+    ordered = list(range(1, 101))
+    _CASES.assertEqual(HARNESS.nearest_rank_percentile(ordered, 0.50), 50.0)
+    _CASES.assertEqual(HARNESS.nearest_rank_percentile(ordered, 0.95), 95.0)
+    _CASES.assertEqual(HARNESS.nearest_rank_percentile(ordered, 0.99), 99.0)
+    _CASES.assertEqual(HARNESS.nearest_rank_percentile(ordered, 0.0), 1.0)
+    _CASES.assertEqual(HARNESS.nearest_rank_percentile(ordered, 1.0), 100.0)
+
+
+def test_inprocess_nearest_rank_percentile_edges():
+    _CASES.assertEqual(HARNESS.nearest_rank_percentile([], 0.50), 0.0)
+    _CASES.assertEqual(HARNESS.nearest_rank_percentile([7], 0.99), 7.0)
+    summary = HARNESS.summarize_samples_ms([])
+    _CASES.assertTrue(all(value == 0.0 for value in summary.values()))
+
+
+def test_inprocess_summarize_samples_ms_fixed_values():
+    samples = [1_000_000, 2_000_000, 3_000_000, 4_000_000, 10_000_000]
+    summary = HARNESS.summarize_samples_ms(samples)
+    _CASES.assertEqual(summary["p50_ms"], 3.0)
+    _CASES.assertEqual(summary["p95_ms"], 10.0)
+    _CASES.assertEqual(summary["p99_ms"], 10.0)
+    _CASES.assertEqual(summary["min_ms"], 1.0)
+    _CASES.assertEqual(summary["max_ms"], 10.0)
+    _CASES.assertEqual(summary["mean_ms"], 4.0)
+
+
+def test_inprocess_cli_json_shape_and_degradation_level():
+    stdout = io.StringIO()
+    with contextlib.redirect_stdout(stdout):
+        code = HARNESS.main(["--samples", "5", "--warmup", "1", "--json"])
+    _CASES.assertEqual(code, 0)
+    payload = json.loads(stdout.getvalue())
+    _CASES.assertEqual(payload["method"], "in_process_context_assembly")
+    _CASES.assertEqual(payload["samples"], 5)
+    _CASES.assertEqual(payload["warmup"], 1)
+    _CASES.assertEqual(payload["degradation_level"], "L0")
+    _CASES.assertIs(payload["degradation_ok"], True)
+    _CASES.assertIs(payload["enforced"], False)
+    _CASES.assertEqual(payload["budget_targets_ms"], {"p95": 50.0, "p99": 100.0})
+    for key in ("p50_ms", "p95_ms", "p99_ms", "mean_ms", "min_ms", "max_ms"):
+        _CASES.assertIn(key, payload["percentiles"])
+        _CASES.assertGreaterEqual(payload["percentiles"][key], 0.0)
+    runtime = payload["runtime"]
+    for key in (
+        "captured_at",
+        "python",
+        "platform",
+        "cpu_model",
+        "mem_total_mb",
+        "mem_available_mb",
+    ):
+        _CASES.assertIn(key, runtime)
+
+
+def test_inprocess_cli_json_file_target(tmp_path):
+    target = tmp_path / "out.json"
+    stdout = io.StringIO()
+    with contextlib.redirect_stdout(stdout):
+        code = HARNESS.main(
+            ["--samples", "5", "--warmup", "1", "--json", str(target)]
+        )
+    _CASES.assertEqual(code, 0)
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    _CASES.assertEqual(payload["samples"], 5)
+    _CASES.assertIn("context_assemble_inprocess", stdout.getvalue())
+
+
+def test_inprocess_budget_violation_helper():
+    _CASES.assertIsNone(
+        HARNESS._budget_violation(
+            {"percentiles": {"p95_ms": 50.0, "p99_ms": 100.0}}
+        )
+    )
+    p95_failure = HARNESS._budget_violation(
+        {"percentiles": {"p95_ms": 50.01, "p99_ms": 1.0}}
+    )
+    _CASES.assertIn("p95", p95_failure)
+    p99_failure = HARNESS._budget_violation(
+        {"percentiles": {"p95_ms": 1.0, "p99_ms": 100.01}}
+    )
+    _CASES.assertIn("p99", p99_failure)
+
+
+def test_inprocess_enforce_exits_nonzero_on_budget_violation(monkeypatch):
+    monkeypatch.setattr(HARNESS, "P95_BUDGET_MS", 0.0)
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        code = HARNESS.main(["--samples", "5", "--warmup", "1", "--enforce", "--json"])
+    _CASES.assertEqual(code, 1)
+    _CASES.assertIn("FAIL", stderr.getvalue())

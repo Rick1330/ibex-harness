@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue"
+import { computed, nextTick, ref } from "vue"
 import { RefreshCw } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxKpi from "@/components/ix/IxKpi.vue"
@@ -427,20 +427,45 @@ useGovernShortcuts({
   },
 })
 
+function focusRowElement(id: string): void {
+  if (!import.meta.client) return
+  for (const node of document.querySelectorAll<HTMLElement>("[data-memory-row]")) {
+    if (node.dataset.memoryRow === id) {
+      node.focus({ preventScroll: true })
+      return
+    }
+  }
+}
+
 function move(delta: number): void {
   const rows = shownRows.value
   if (rows.length === 0) return
   const index = rows.findIndex((row) => row.id === selectedRowId.value)
   const next = Math.min(rows.length - 1, Math.max(0, (index === -1 ? 0 : index) + delta))
-  selectedId.value = rows[next]!.id
+  const id = rows[next]!.id
+  selectedId.value = id
+  // Keep DOM focus and roving tabindex on the same row, so Enter/Space after
+  // j/k act on the selected record rather than the previously focused one.
+  void nextTick(() => focusRowElement(id))
+}
+
+function openMemory(id: string): void {
+  if (!import.meta.client) return
+  void navigateTo(`/memories/${encodeURIComponent(id)}?return=${encodeURIComponent(props.returnTo)}`)
 }
 
 function openSelected(): void {
   const row = selectedRow.value
-  if (!row || !import.meta.client) return
+  if (!row) return
   const active = document.activeElement
   if (active instanceof HTMLElement && active.closest("a, button, input, select, textarea")) return
-  void navigateTo(`/memories/${encodeURIComponent(row.id)}?return=${encodeURIComponent(props.returnTo)}`)
+  openMemory(row.id)
+}
+
+function onTableFocus(id: string): void {
+  // Focusing a row only selects it; opening the PreviewDock drawer on focus
+  // would trap Tab users and reopen the drawer when focus returns on close.
+  selectedId.value = id
 }
 
 function onTableSelect(id: string): void {
@@ -628,7 +653,9 @@ function copyRequestId(): void {
                   :columns="columns"
                   :return-to="returnTo"
                   :selected-id="selectedRowId"
+                  @focus="onTableFocus"
                   @select="onTableSelect"
+                  @open="openMemory"
                 />
                 <div v-else class="p-4">
                   <MemoryEmptyState

@@ -16,6 +16,7 @@ import { operatorErrorCode, operatorErrorMessage } from "./operator-error"
 export const LOGIN_COPY = {
   empty: "Enter a personal access token.",
   rejected: "That personal access token was not accepted.",
+  originRejected: "Sign-in was rejected because the request came from another site. Open the console at its own address and try again.",
   rateLimited: "Too many sign-in attempts. Wait a moment and try again.",
   unavailable: "The operator API is unavailable right now. Try again shortly.",
   notConnected:
@@ -38,6 +39,7 @@ export type LoginFailureKind =
   | "empty"
   | "invalid"
   | "forbidden"
+  | "origin-rejected"
   | "expired"
   | "rate-limited"
   | "unavailable"
@@ -67,9 +69,11 @@ function statusOf(error: unknown): number | null {
 }
 
 /**
- * The BFF maps 401 and 403 to one message (`loginErrorMessage`), so a 403 never
- * gets a different sentence here. The distinction is only shown in the console
- * on a read that is already authenticated (board 10), where the remedy differs.
+ * The BFF maps 401 and 403 token refusals to one message (`loginErrorMessage`),
+ * so a token 403 keeps the invalid-token sentence. The one exception is the
+ * login route's own origin check, which rejects a cross-origin POST with
+ * `ORIGIN_REJECTED` before the token is read; that is a different condition
+ * and gets its own copy rather than blaming the token.
  */
 export function failureFeedback(error: unknown): LoginFeedback {
   const status = statusOf(error)
@@ -80,6 +84,15 @@ export function failureFeedback(error: unknown): LoginFeedback {
     return {
       kind: "not-connected",
       message: LOGIN_COPY.notConnected,
+      tone: "warn",
+      icon: "alert",
+      invalidField: false,
+    }
+  }
+  if (code === "ORIGIN_REJECTED") {
+    return {
+      kind: "origin-rejected",
+      message: LOGIN_COPY.originRejected,
       tone: "warn",
       icon: "alert",
       invalidField: false,

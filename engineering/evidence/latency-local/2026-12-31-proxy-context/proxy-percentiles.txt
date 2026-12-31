@@ -1,0 +1,11 @@
+goos: linux
+goarch: amd64
+pkg: github.com/Rick1330/ibex-harness/benchmarks/go
+cpu: Intel(R) Core(TM) Ultra 7 155H
+BenchmarkProxyOverheadPercentiles-22    	    2000	    649908 ns/op	   8760518 max-ns	    649643 mean-ns	    169492 min-ns	    383727 p50-ns	   2421844 p95-ns	   3610319 p99-ns	  198338 B/op	     856 allocs/op
+BenchmarkProxyOverheadPercentiles-22    	    2000	    357691 ns/op	   1719308 max-ns	    357556 mean-ns	    177463 min-ns	    256907 p50-ns	    850511 p95-ns	   1038517 p99-ns	  198365 B/op	     856 allocs/op
+BenchmarkProxyOverheadPercentiles-22    	    2000	    352901 ns/op	   2396901 max-ns	    352772 mean-ns	    173109 min-ns	    258249 p50-ns	    844138 p95-ns	    962950 p99-ns	  198348 B/op	     856 allocs/op
+BenchmarkProxyOverheadPercentiles-22    	    2000	    465665 ns/op	   3622527 max-ns	    465476 mean-ns	    175234 min-ns	    377917 p50-ns	    915393 p95-ns	   1069057 p99-ns	  198357 B/op	     856 allocs/op
+BenchmarkProxyOverheadPercentiles-22    	    2000	    316600 ns/op	   2088155 max-ns	    316475 mean-ns	    174443 min-ns	    238111 p50-ns	    808813 p95-ns	   1005743 p99-ns	  198330 B/op	     856 allocs/op
+PASS
+ok  	github.com/Rick1330/ibex-harness/benchmarks/go	4.487s

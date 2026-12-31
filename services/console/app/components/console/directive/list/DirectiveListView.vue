@@ -10,6 +10,7 @@ import IxSavedViews from "@/components/ix/IxSavedViews.vue"
 import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
 import AuthVerdict from "@/components/console/auth/AuthVerdict.vue"
+import DirectiveColumnsMenu from "./DirectiveColumnsMenu.vue"
 import DirectiveEmptyState from "./DirectiveEmptyState.vue"
 import DirectiveFilterBar from "./DirectiveFilterBar.vue"
 import DirectiveFilterPanel from "./DirectiveFilterPanel.vue"
@@ -25,12 +26,14 @@ import {
   buildDirectiveFacets,
   countWithoutClause,
   DIRECTIVE_LIST_CONTRACT,
+  DIRECTIVE_OPTIONAL_COLUMNS,
   DIRECTIVE_RANGE_LABELS,
   DIRECTIVE_SAVED_VIEWS,
   DIRECTIVE_SORT_FIELDS,
   DIRECTIVE_SORT_LABELS,
   directiveAuthStatus,
   directiveFailureMeta,
+  directiveHref,
   directiveKpis,
   directiveRangeLabel,
   describeDirectiveReadFailure,
@@ -45,6 +48,7 @@ import {
   stateFilterValue,
   toDirectiveRows,
   toggleFacetValue,
+  type DirectiveColumnId,
   type DirectivePredicateRows,
   type DirectiveRangePreset,
   type DirectiveReadFailure,
@@ -177,6 +181,9 @@ const views = computed(() =>
 const viewNote = computed(() => savedViewById(activeView.value)?.note ?? null)
 
 const selectedId = ref<string | null>(null)
+const columns = ref<DirectiveColumnId[]>(
+  DIRECTIVE_OPTIONAL_COLUMNS.map((column) => column.id),
+)
 // Derived, not watched: the first visible row is the default selection, so the
 // server and the hydrated client render the same rail on the first pass.
 const selectedRowId = computed(() => {
@@ -389,7 +396,7 @@ function openSelected(): void {
 
 function openDirective(id: string): void {
   if (!import.meta.client) return
-  void navigateTo(`/directives/${encodeURIComponent(id)}?return=${encodeURIComponent(props.returnTo)}`)
+  void navigateTo(directiveHref(id, props.returnTo))
 }
 
 function refresh(): void {
@@ -559,6 +566,7 @@ const sortOptions = DIRECTIVE_SORT_FIELDS.map((field) => ({ value: `-${field}`, 
                   </option>
                 </select>
               </label>
+              <DirectiveColumnsMenu v-model="columns" />
             </template>
 
             <div class="flex flex-col">
@@ -567,6 +575,7 @@ const sortOptions = DIRECTIVE_SORT_FIELDS.map((field) => ({ value: `-${field}`, 
                 :groups="groups"
                 :loading="loading"
                 :selected-id="selectedRowId"
+                :columns="columns"
                 @select="(id) => (selectedId = id || null)"
                 @open="openDirective($event)"
               />
@@ -608,7 +617,7 @@ const sortOptions = DIRECTIVE_SORT_FIELDS.map((field) => ({ value: `-${field}`, 
           </IxPanel>
 
           <div class="min-w-0">
-            <DirectiveVersionsRail v-if="selectedRow" :row="selectedRow" />
+            <DirectiveVersionsRail v-if="selectedRow" :row="selectedRow" :return-to="returnTo" />
             <IxNotExposed
               label="Directive text and diff"
               reason="version applies and its effect is measured; the text is not served"

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   DIRECTIVE_LIST_CONTRACT,
+  DIRECTIVE_OPTIONAL_COLUMNS,
   DIRECTIVE_SAVED_VIEWS,
   DIRECTIVE_SORT_FIELDS,
   activeSavedView,
@@ -9,7 +10,9 @@ import {
   countWithoutClause,
   describeDirectiveReadFailure,
   directiveAuthStatus,
+  directiveColumnVisible,
   directiveFailureMeta,
+  directiveHref,
   directiveKpis,
   directiveRangeLabel,
   filterDirectiveRows,
@@ -22,6 +25,7 @@ import {
   sortDirectiveRows,
   stateClause,
   toDirectiveRows,
+  toggleDirectiveColumn,
   toggleFacetValue,
   unacceptableDirectiveReason,
 } from "../app/lib/directive-view"
@@ -249,6 +253,27 @@ describe("directive rows and figures", () => {
     const parsed = parseQuery("versions:>3")
     expect(filterDirectiveRows(built.rows, built.predicates, { ...parseDirectivesView({}, true).query, ...parsed.state })[0]?.id).toBe(
       DIRECTIVE_A,
+    )
+  })
+})
+
+describe("directive columns and route", () => {
+  it("declares both optional columns visible by default and toggles them", () => {
+    const defaultColumns = DIRECTIVE_OPTIONAL_COLUMNS.map((column) => column.id)
+    expect(defaultColumns).toEqual(["sessions", "latency"])
+    expect(directiveColumnVisible(defaultColumns, "sessions")).toBe(true)
+    expect(directiveColumnVisible(defaultColumns, "latency")).toBe(true)
+
+    const withoutSessions = toggleDirectiveColumn(defaultColumns, "sessions")
+    expect(withoutSessions).toEqual(["latency"])
+    expect(directiveColumnVisible(withoutSessions, "sessions")).toBe(false)
+    expect(directiveColumnVisible(withoutSessions, "latency")).toBe(true)
+    expect(toggleDirectiveColumn(withoutSessions, "sessions")).toEqual(["latency", "sessions"])
+  })
+
+  it("builds the detail route with the list return path", () => {
+    expect(directiveHref(DIRECTIVE_A, "/directives?limit=50")).toBe(
+      `/directives/${DIRECTIVE_A}?return=${encodeURIComponent("/directives?limit=50")}`,
     )
   })
 })

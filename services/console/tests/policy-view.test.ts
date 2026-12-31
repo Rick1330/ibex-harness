@@ -19,7 +19,7 @@ import {
   parsePolicyListQueryV2,
   serializePolicyListQueryV2,
 } from "../app/lib/govern-query"
-import { policyRulesForSnapshot } from "../app/lib/policy-preview"
+import { POLICY_CURRENT_SNAPSHOT, policyRulesForSnapshot } from "../app/lib/policy-preview"
 
 describe("policy view", () => {
   it("derives one catalogue row per rule in the snapshot", () => {
@@ -81,6 +81,26 @@ describe("policy view", () => {
       expect(row.version).toMatch(/^v\d+$/)
       expect(row.effectiveFor.length).toBeGreaterThan(0)
     }
+  })
+
+  it("defaults the catalogue to the current snapshot and derives its state from that revision", () => {
+    expect(policyCatalogueRows()).toEqual(policyCatalogueRows(POLICY_CURRENT_SNAPSHOT))
+    const rows = policyCatalogueRows()
+    expect(rows.find((row) => row.id === "catalogue.tools")?.version).toBe("v5")
+    expect(rows.find((row) => row.id === "catalogue.capture")?.state).toBe("audit only")
+  })
+
+  it("reads the catalogue version, effective date and state from a superseded snapshot", () => {
+    const current = policyCatalogueRows()
+    const superseded = policyCatalogueRows("pol_2026_10_24_01")
+    const currentTools = current.find((row) => row.id === "catalogue.tools")
+    const supersededTools = superseded.find((row) => row.id === "catalogue.tools")
+    expect(currentTools?.version).toBe("v5")
+    expect(supersededTools?.version).toBe("v4")
+    expect(supersededTools?.changedAt).toBe("2026-10-24T03:00:00Z")
+    expect(supersededTools?.state).toBe("enforced")
+    expect(superseded.find((row) => row.id === "catalogue.budget")?.version).toBe("v3")
+    expect(superseded.find((row) => row.id === "catalogue.capture")?.state).toBe("audit only")
   })
 
   it("filters by query, effect, state and area", () => {

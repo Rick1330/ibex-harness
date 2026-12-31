@@ -143,6 +143,11 @@ export function toggleDirectiveColumn(columns: DirectiveColumnId[], id: Directiv
   return columns.includes(id) ? columns.filter((entry) => entry !== id) : [...columns, id]
 }
 
+/** The directive detail route, carrying the list it was opened from. */
+export function directiveHref(id: string, returnTo: string): string {
+  return `/directives/${encodeURIComponent(id)}?return=${encodeURIComponent(returnTo)}`
+}
+
 export type DirectiveRow = {
   id: string
   agentId: string

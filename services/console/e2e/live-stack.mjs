@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { directivePageFixture, directiveDetailFixture, evidenceFixtures, memoryPageWithSession } from "./live-stack-parity-fixtures.mjs"
 
 const consoleDir = dirname(dirname(fileURLToPath(import.meta.url)))
 const tempDir = mkdtempSync(join(tmpdir(), "ibex-console-live-"))
@@ -49,7 +50,9 @@ const ORG_A = {
   agentName: "Support Agent",
   agentDescription: "Answers customer questions from the memory store.",
   memoryId: "44444444-4444-4444-8444-444444444444",
+  memoryIdAlt: "45454545-4545-4545-8545-454545454545",
   sessionId: "88888888-8888-4888-8888-888888888888",
+  directiveId: "66666666-6666-4666-8666-666666666666",
   activeUsers: 7,
   agents: 3,
   activeAgents: 2,
@@ -68,7 +71,9 @@ const ORG_B = {
   agentName: "Billing Agent",
   agentDescription: "Reconciles invoices from the memory store.",
   memoryId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+  memoryIdAlt: "54545454-5454-4545-8545-545454545454",
   sessionId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+  directiveId: "77777777-7777-4777-8777-777777777777",
   activeUsers: 4,
   agents: 1,
   activeAgents: 1,
@@ -1089,12 +1094,34 @@ function resolveFixtureBody(pathname, org, searchParams) {
   if (pathname.startsWith("/v1/operator/sessions/")) {
     return { status: 404, payload: errorEnvelope("NOT_FOUND", "Session not found") }
   }
-  if (pathname === "/v1/operator/memories") return { status: 200, payload: bodies.memories }
+  if (pathname === "/v1/operator/memories") {
+    // Additive test-only variant: the pinned default page keeps its unattached
+    // memory; a session-filtered read exercises the served session link.
+    if (searchParams?.get("session_id") === org.sessionId) {
+      return { status: 200, payload: memoryPageWithSession(org, bodies.memory) }
+    }
+    return { status: 200, payload: bodies.memories }
+  }
   if (pathname === `/v1/operator/memories/${org.memoryId}`) {
     return { status: 200, payload: bodies.memoryDetail }
   }
   if (pathname.startsWith("/v1/operator/memories/")) {
     return { status: 404, payload: errorEnvelope("NOT_FOUND", "Memory not found") }
+  }
+  if (pathname === "/v1/operator/directives") {
+    return { status: 200, payload: directivePageFixture(org) }
+  }
+  if (pathname === `/v1/operator/directives/${org.directiveId}`) {
+    return { status: 200, payload: directiveDetailFixture(org, searchParams?.get("range") ?? "7d") }
+  }
+  if (pathname.startsWith("/v1/operator/directives/")) {
+    return { status: 404, payload: errorEnvelope("NOT_FOUND", "Directive not found") }
+  }
+  if (pathname === "/v1/operator/evidence/summary") {
+    return { status: 200, payload: evidenceFixtures(org, searchParams?.get("range")).summary }
+  }
+  if (pathname === "/v1/operator/evidence/deletions") {
+    return { status: 200, payload: evidenceFixtures(org, searchParams?.get("range")).deletions }
   }
   if (pathname === "/v1/operator/agents") return { status: 200, payload: bodies.agents }
   if (pathname === `/v1/operator/agents/${org.agentId}`) {

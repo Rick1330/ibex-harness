@@ -37,7 +37,7 @@ const message = computed(() => evidenceAttentionMessage(props.state))
         class="flex min-h-[2.75rem] flex-wrap items-center gap-4 border-b border-line-subtle px-4 py-1.5 last:border-b-0"
       >
         <IxDot :tone="item.tone" />
-        <b class="w-[22rem] shrink-0 text-sm font-medium text-fg-1">{{ item.title }}</b>
+        <b class="w-full min-w-0 break-words text-sm font-medium text-fg-1 phone:w-[22rem] phone:shrink-0">{{ item.title }}</b>
         <span class="min-w-0 flex-1 text-xs leading-5 text-fg-3">{{ item.detail }}</span>
         <NuxtLink
           v-if="item.href"
