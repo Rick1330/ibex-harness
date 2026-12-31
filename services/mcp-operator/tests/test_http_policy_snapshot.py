@@ -3,14 +3,25 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
+import pytest
 from authclient.policy_snapshot import (
     PolicySnapshotDeniedError,
     PolicySnapshotUnavailableError,
 )
 from mcp_gateway import GatewayPrincipal
 
+from app.policy_snapshot import (
+    PolicySnapshotEnvelope,
+    PolicySnapshotMalformedError,
+    PolicySnapshotVerifier,
+    PolicySnapshotVerifierConfig,
+    build_policy_snapshot_verifier,
+    parse_policy_key_set_json,
+)
 from app.protocol import MCP_PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION_LATEST
 from tests.fixtures import (
     AGENT,
@@ -29,6 +40,8 @@ from tests.policy_snapshot_support import (
     StaticSnapshotFetcher,
     envelope_for_principal,
     public_keys_json,
+    sign_claims,
+    signed_claims,
 )
 
 
@@ -194,3 +207,40 @@ def test_http_snapshot_revoked_key_is_denied() -> None:
     assert "policy snapshot key revoked" in called.text
     assert any(event.error_code == "permission_denied" for event in sink.events)
     assert str(ORG) not in called.text
+
+
+def test_policy_snapshot_verifier_rejects_bad_public_inputs() -> None:
+    org = str(ORG)
+    wire = sign_claims(signed_claims(org_id=org, subject_id="user-a", agent_id="", permissions=0))
+    envelope = PolicySnapshotEnvelope(wire.algorithm, wire.key_id, wire.payload, wire.signature)
+    params = {"expected_org_id": org, "expected_agent_id": "", "expected_subject_id": "user-a"}
+    keys = parse_policy_key_set_json(public_keys_json())
+    verifier = PolicySnapshotVerifier(PolicySnapshotVerifierConfig(keys=keys))
+
+    for bad in (None, {}, object(), SimpleNamespace()):
+        with pytest.raises(PolicySnapshotMalformedError):
+            verifier.verify(bad, **params)
+
+    mapping = {
+        "algorithm": wire.algorithm,
+        "key_id": wire.key_id,
+        "payload": wire.payload,
+        "signature": wire.signature,
+    }
+    claims = verifier.verify(mapping, **params)
+    assert claims.org_id == org
+
+    for bad_return in (1800000000, None):
+        clock = Mock(return_value=bad_return)
+        bad_clock = PolicySnapshotVerifier(PolicySnapshotVerifierConfig(keys=keys, clock=clock))
+        with pytest.raises(ValueError, match="return a datetime"):
+            bad_clock.verify(envelope, **params)
+
+
+def test_policy_key_set_json_rejects_non_string_inputs() -> None:
+    for bad_raw in (123, ["x"], {"a": "b"}, None):
+        with pytest.raises(TypeError, match="JSON object string"):
+            parse_policy_key_set_json(bad_raw)
+    for bad_json in (123, ["x"]):
+        with pytest.raises(ValueError, match="JSON object string"):
+            build_policy_snapshot_verifier(bad_json)  # type: ignore[arg-type]
