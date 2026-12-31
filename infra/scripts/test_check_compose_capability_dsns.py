@@ -44,10 +44,10 @@ def _load_guard():
 GUARD = _load_guard()
 
 
-def _valid_service(env_var: str, login: str, password_env: str) -> dict[str, object]:
+def _valid_service(env_var: str, login: str, credential_env: str) -> dict[str, object]:
     scheme = "postgresql+asyncpg" if env_var != "POSTGRES_DSN" else "postgres"
     dsn = (
-        f"{scheme}://{login}:${{{password_env}:?required}}@postgres:5432/"
+        f"{scheme}://{login}:${{{credential_env}:?required}}@postgres:5432/"
         "${POSTGRES_DB:-ibex}"
     )
     return {"environment": {env_var: dsn}}
@@ -56,8 +56,8 @@ def _valid_service(env_var: str, login: str, password_env: str) -> dict[str, obj
 def _valid_compose() -> dict[str, object]:
     return {
         "services": {
-            service: _valid_service(env_var, login, password_env)
-            for service, (env_var, login, password_env) in EXPECTED.items()
+            service: _valid_service(env_var, login, credential_env)
+            for service, (env_var, login, credential_env) in EXPECTED.items()
         }
     }
 
@@ -98,7 +98,7 @@ class ComposeCapabilityDsnGuardTests(unittest.TestCase):
         self.assertEqual(_violations(_valid_compose()), [])
 
     def test_wrong_login_is_rejected_per_service(self) -> None:
-        for service, (env_var, login, _password_env) in EXPECTED.items():
+        for service, (env_var, login, _credential_env) in EXPECTED.items():
             with self.subTest(service=service):
                 compose = _valid_compose()
                 environment = compose["services"][service]["environment"]  # type: ignore[index]
@@ -112,7 +112,7 @@ class ComposeCapabilityDsnGuardTests(unittest.TestCase):
                 )
 
     def test_missing_dsn_env_var_is_rejected_per_service(self) -> None:
-        for service, (env_var, _login, _password_env) in EXPECTED.items():
+        for service, (env_var, _login, _credential_env) in EXPECTED.items():
             with self.subTest(service=service):
                 compose = _valid_compose()
                 environment = compose["services"][service]["environment"]  # type: ignore[index]
@@ -147,7 +147,7 @@ class ComposeCapabilityDsnGuardTests(unittest.TestCase):
                     violations,
                 )
 
-    def test_wrong_password_env_var_is_rejected(self) -> None:
+    def test_wrong_credential_env_var_is_rejected(self) -> None:
         compose = _valid_compose()
         environment = compose["services"]["worker"]["environment"]  # type: ignore[index]
         environment["POSTGRES_DSN"] = environment["POSTGRES_DSN"].replace(
@@ -165,7 +165,7 @@ class ComposeCapabilityDsnGuardTests(unittest.TestCase):
         )
 
     def test_malicious_dsn_forms_are_rejected(self) -> None:
-        secret = "supersecret"
+        sentinel = "placeholder-value"
         cases = (
             (
                 "wrong_authority_login_with_runtime_in_query",
@@ -177,11 +177,11 @@ class ComposeCapabilityDsnGuardTests(unittest.TestCase):
             ),
             (
                 "literal_password_not_in_password_field",
-                f"postgres://ibex_runtime:{secret}@postgres:5432/ibex"
+                f"postgres://ibex_runtime:{sentinel}@postgres:5432/ibex"
                 "?x=${IBEX_RUNTIME_DB_PASSWORD}",
-                "password_variable",
+                "credential_env",
                 ("api", "IBEX_RUNTIME_DB_PASSWORD"),
-                secret,
+                sentinel,
             ),
             (
                 "embedded_extra_userinfo",

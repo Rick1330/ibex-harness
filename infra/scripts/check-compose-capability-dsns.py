@@ -5,11 +5,11 @@ The tenancy guarantee depends on every application service connecting with its
 least-privilege capability login, never the RLS-bypassing owner ``ibex``. The
 Compose file is the place that wiring is declared, so this guard compares each
 service's DSN environment variable against the expected capability login and
-password variable. ``migrate`` and ``provision`` are deliberately allowed to use
+credential variable. ``migrate`` and ``provision`` are deliberately allowed to use
 the owner DSN (``POSTGRES_MIGRATE_DSN``); they are not checked here.
 
 Diagnostics name the service, the environment variable, and what was expected.
-They never print the DSN value, so a committed secret or a rendered password
+They never print the DSN value, so a committed secret or a rendered credential
 cannot leak through this check. Every printed line is rendered from constant
 fields (the static ``EXPECTED`` table and a fixed set of violation codes), never
 from text read out of the compose document.
@@ -27,7 +27,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_COMPOSE = REPO_ROOT / "infra/compose/v1-single-node/compose.yml"
 
-# service -> (DSN env var, expected login, expected password env var)
+# service -> (DSN env var, expected login, expected credential env var)
 EXPECTED: dict[str, tuple[str, str, str]] = {
     "bootstrap": ("POSTGRES_DSN", "ibex_bootstrap", "IBEX_BOOTSTRAP_DB_PASSWORD"),
     "auth": ("POSTGRES_DSN", "ibex_auth", "IBEX_AUTH_DB_PASSWORD"),
@@ -56,8 +56,8 @@ VIOLATION_MESSAGES: dict[str, str] = {
         "{service}: {env_var} must connect as the {expected_login!r} login "
         "(expected '://{expected_login}:')"
     ),
-    "password_variable": (
-        "{service}: {env_var} must use password environment variable {password_env}"
+    "credential_env": (
+        "{service}: {env_var} must use credential environment variable {credential_env}"
     ),
 }
 
@@ -67,7 +67,7 @@ class ExpectedDsn:
     service: str
     env_var: str
     login: str
-    password_env: str
+    credential_env: str
 
 
 @dataclass(frozen=True)
@@ -76,7 +76,7 @@ class Violation:
     env_var: str
     code: str
     expected_login: str
-    password_env: str
+    credential_env: str
 
 
 def render_violation(violation: Violation) -> str:
@@ -86,7 +86,7 @@ def render_violation(violation: Violation) -> str:
         service=violation.service,
         env_var=violation.env_var,
         expected_login=violation.expected_login,
-        password_env=violation.password_env,
+        credential_env=violation.credential_env,
     )
 
 
@@ -96,7 +96,7 @@ def _violation(expected: ExpectedDsn, code: str) -> Violation:
         env_var=expected.env_var,
         code=code,
         expected_login=expected.login,
-        password_env=expected.password_env,
+        credential_env=expected.credential_env,
     )
 
 
@@ -122,19 +122,19 @@ def _authority_error(dsn: str, authority: str) -> str | None:
 
 
 def _parse_userinfo(authority: str) -> tuple[str, str] | None:
-    """Split ``login:password@host`` into its login and password fields."""
+    """Split ``login:credential@host`` into its login and credential fields."""
     userinfo, _host = authority.split("@", 1)
     if ":" not in userinfo:
         return None
-    login, password = userinfo.split(":", 1)
-    return login, password
+    login, credential_value = userinfo.split(":", 1)
+    return login, credential_value
 
 
-def _password_matches(password: str, password_env: str) -> bool:
+def _credential_matches(credential_value: str, credential_env: str) -> bool:
     return (
-        password == f"${{{password_env}}}"
-        or password.startswith(f"${{{password_env}:")
-        or password.startswith(f"${{{password_env}-")
+        credential_value == f"${{{credential_env}}}"
+        or credential_value.startswith(f"${{{credential_env}:")
+        or credential_value.startswith(f"${{{credential_env}-")
     )
 
 
@@ -158,10 +158,10 @@ def _dsn_violations(dsn: str, expected: ExpectedDsn) -> list[Violation]:
     userinfo = _parse_userinfo(authority)
     if userinfo is None:
         return [_violation(expected, "invalid_dsn")]
-    login, password = userinfo
+    login, credential_value = userinfo
     violations = _login_violations(login, authority, expected)
-    if not _password_matches(password, expected.password_env):
-        violations.append(_violation(expected, "password_variable"))
+    if not _credential_matches(credential_value, expected.credential_env):
+        violations.append(_violation(expected, "credential_env"))
     return violations
 
 
@@ -190,8 +190,8 @@ def check_compose(compose: Any) -> list[Violation]:
         return [Violation("", "", "compose_services", "", "")]
 
     violations: list[Violation] = []
-    for service, (env_var, expected_login, password_env) in EXPECTED.items():
-        expected = ExpectedDsn(service, env_var, expected_login, password_env)
+    for service, (env_var, expected_login, credential_env) in EXPECTED.items():
+        expected = ExpectedDsn(service, env_var, expected_login, credential_env)
         violations.extend(_check_service(services, expected))
     return violations
 
@@ -218,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except yaml.YAMLError as exc:
         # Do not render the YAML error text: it can quote the offending line,
-        # which may contain a DSN or password placeholder value.
+        # which may contain a DSN or credential placeholder value.
         print(
             f"cannot parse compose file {path}: invalid YAML ({type(exc).__name__})",
             file=sys.stderr,
