@@ -2,7 +2,7 @@
 import { ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import SettingsView from "@/components/console/settings/SettingsView.vue"
-import { parseSettingsQuery, serializeSettingsQuery } from "@/lib/settings-query"
+import { parseSettingsQuery, settingsRouteQuery } from "@/lib/settings-query"
 import { parsePreviewState } from "@/lib/preview-state"
 import type { SettingsSection } from "@/lib/settings-preview"
 
@@ -25,7 +25,7 @@ watch(
   (next) => {
     if (!import.meta.client) return
     if (next === parseSettingsQuery(route.query)) return
-    void router.replace({ query: Object.fromEntries(serializeSettingsQuery(next)) }).catch(() => undefined)
+    void router.replace({ query: settingsRouteQuery(next, route.query) }).catch(() => undefined)
   },
 )
 

@@ -1,11 +1,11 @@
 import {
   POLICY_AREA_ORDER,
+  POLICY_CURRENT_SNAPSHOT,
   POLICY_EFFECT_FILTER_LABELS,
   POLICY_MODE_FILTER_LABELS,
   policyCatalogue,
   policyChanged,
   policyFiredDelta,
-  policyRuleById,
   policyRulesForSnapshot,
   policySessionSnapshot,
   type PolicyArea,
@@ -147,22 +147,31 @@ export type PolicyCatalogueRow = PolicyCatalogueEntry & {
 }
 
 /**
- * The board's catalogue joined to the rule that carries each policy's latest
- * revision. Resolution is derived from that rule's bindings, so a catalogue row
- * cannot claim a state the rule does not support.
+ * The board's catalogue joined to the rule revision in force for the selected
+ * snapshot. Defaults to the current snapshot, so callers/tests that omit the
+ * argument read the same view as the page. Resolution, effective date, version
+ * and state are derived from that snapshot's rule view, so a catalogue row
+ * cannot claim a value the selected snapshot does not carry.
  */
-export function policyCatalogueRows(): PolicyCatalogueRow[] {
+function catalogueState(mode: string | undefined, fallback: PolicyCatalogueRow["state"]): PolicyCatalogueRow["state"] {
+  if (mode === undefined) return fallback
+  return mode === "enforced" ? "enforced" : "audit only"
+}
+
+export function policyCatalogueRows(snapshotId: string = POLICY_CURRENT_SNAPSHOT): PolicyCatalogueRow[] {
+  const rules = new Map(policyRulesForSnapshot(snapshotId).map((rule) => [rule.id, rule]))
   return policyCatalogue.map((entry) => {
-    const rule = policyRuleById(entry.ruleId)
-    const resolution = rule ? policyResolutionOf(rule) : "not_bound"
-    const revision = rule?.revisions[0] ?? null
+    const rule = rules.get(entry.ruleId)
+    const revision = rule?.revision ?? null
     return {
       ...entry,
-      resolution,
+      resolution: rule ? policyResolutionOf(rule) : "not_bound",
       precedence: null,
-      changed: entry.id === "catalogue.capture",
+      changed: rule ? policyChanged(rule) : false,
       effectiveFor: rule ? rule.matches.map((match) => match.agent) : entry.effectiveFor,
       version: revision ? `v${revision.revision}` : entry.version,
+      state: catalogueState(revision?.mode, entry.state),
+      changedAt: revision ? revision.effectiveFrom : entry.changedAt,
     }
   })
 }
