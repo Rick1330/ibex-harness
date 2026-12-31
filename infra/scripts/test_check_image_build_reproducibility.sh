@@ -2,7 +2,7 @@
 # Fixture-based regression tests for check-image-build-reproducibility.sh.
 #
 # The guard passes on the repository tree and fails on targeted mutations:
-#   - missing apt/dpkg-log cleanup in a service Dockerfile
+#   - missing apt/dpkg-log cleanup in a service Dockerfile (including eipp.log.xz)
 #   - missing rewrite-timestamp=true in a build output
 #   - unpinned setup-buildx-action
 #   - missing service in the image-security-refresh matrix
@@ -78,6 +78,12 @@ expect_fail "fails when a service Dockerfile misses apt log cleanup" "$fixture" 
 reset_fixture
 sed -i 's|^\(  && rm -f /var/log/apt/history.log.*\)$|# \1|' "$fixture/services/auth/Dockerfile"
 expect_fail "fails when the cleanup line is commented out" "$fixture" \
+  "runtime apt RUN must clean"
+
+# 1c. Cleanup that omits the apt EIPP log must fail the guard.
+reset_fixture
+sed -i 's| /var/log/apt/eipp\.log\.xz||' "$fixture/services/auth/Dockerfile"
+expect_fail "fails when a Dockerfile cleanup omits the apt EIPP log" "$fixture" \
   "runtime apt RUN must clean"
 
 # 2. Missing rewrite-timestamp=true on a build output.

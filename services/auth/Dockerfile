@@ -29,7 +29,7 @@ RUN apt-get update \
   && apt-get upgrade -y --no-install-recommends \
   && apt-get install -y --no-install-recommends ca-certificates wget \
   && rm -rf /var/lib/apt/lists/* \
-  && rm -f /var/log/apt/history.log /var/log/apt/term.log /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
+  && rm -f /var/log/apt/history.log /var/log/apt/term.log /var/log/apt/eipp.log.xz /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
   && groupadd -g 10001 ibex \
   && useradd -u 10001 -g ibex -r -s /usr/sbin/nologin ibex \
   && find / -xdev -perm /6000 -exec chmod u-s,g-s {} +

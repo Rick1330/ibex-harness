@@ -2,8 +2,9 @@
 # Static guard for P1-10: service image builds must be reproducible.
 #
 # Checks repository files only (no Docker/Podman invocation):
-#   1. Every services/*/Dockerfile removes the wall-clock apt/dpkg logs and the
-#      ldconfig aux-cache in the runtime apt RUN layer.
+#   1. Every services/*/Dockerfile removes the wall-clock apt/dpkg logs, the apt
+#      EIPP log (eipp.log.xz) and the ldconfig aux-cache in the runtime apt RUN
+#      layer.
 #   2. Every docker/setup-buildx-action step in docker-publish.yml and
 #      image-security-refresh.yml pins the Buildx version and BuildKit image.
 #   3. Every build-push-action step sets rewrite-timestamp=true, provenance:
@@ -24,7 +25,7 @@ REFRESH_WORKFLOW="$ROOT/.github/workflows/image-security-refresh.yml"
 
 BUILDX_VERSION="v0.35.0"
 BUILDKIT_IMAGE="moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
-CLEANUP_CMD="rm -f /var/log/apt/history.log /var/log/apt/term.log /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache"
+CLEANUP_CMD="rm -f /var/log/apt/history.log /var/log/apt/term.log /var/log/apt/eipp.log.xz /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache"
 
 fail=0
 bad() {
@@ -178,11 +179,11 @@ check_dockerfiles() {
     fi
     joined="$(printf '%s' "$run" | sed 's/\\//g' | tr -s '[:space:]' ' ')"
     if [[ "$joined" != *"$CLEANUP_CMD"* ]]; then
-      bad "${rel}: runtime apt RUN must clean apt/dpkg logs and ldconfig aux-cache with '${CLEANUP_CMD}'"
+      bad "${rel}: runtime apt RUN must clean apt/dpkg logs, the apt EIPP log and ldconfig aux-cache with '${CLEANUP_CMD}'"
     fi
   done
   if (( ${#dockerfiles[@]} >= 11 )); then
-    pass "all ${#dockerfiles[@]} service Dockerfiles clean apt/dpkg logs and ldconfig aux-cache in the runtime apt RUN"
+    pass "all ${#dockerfiles[@]} service Dockerfiles clean apt/dpkg logs, the apt EIPP log and ldconfig aux-cache in the runtime apt RUN"
   fi
 }
 
