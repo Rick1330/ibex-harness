@@ -1,0 +1,23 @@
+[WebServer] (node:3435984) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  (node:3435995) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use node --trace-warnings ... to show where the warning was created)
+[WebServer] 
+
+Running 10 tests using 1 worker
+
+(node:3436742) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 e2e/live-parity.spec.ts:165:1 › live parity: warm tokens, oxide annotation, shell geometry and brand mark (12.7s)
+  ✓   2 e2e/live-parity.spec.ts:236:1 › live parity: overview chart readouts, bucket selection and chart data use the live timeseries (9.9s)
+  ✓   3 e2e/live-parity.spec.ts:307:1 › live parity: explore renders the live list, served preview duration and both themes (8.5s)
+  ✓   4 e2e/live-parity.spec.ts:349:1 › live parity: explore holds at the mobile width in both themes (5.3s)
+  ✓   5 e2e/live-parity.spec.ts:372:1 › live parity: agents detail stays live and axe-clean in both themes (7.8s)
+  ✓   6 e2e/live-parity.spec.ts:395:1 › live parity: agents list saved views, columns, selection and preview stay live (8.8s)
+  ✓   7 e2e/live-parity.spec.ts:471:1 › live parity: agents list holds at the mobile width in both themes (5.4s)
+  ✓   8 e2e/live-parity.spec.ts:494:1 › live parity: sessions chart inspects buckets without brushing, previews served latency and stays live (9.4s)
+  ✓   9 e2e/live-parity.spec.ts:550:1 › live parity: sessions list holds at the mobile width in both themes (5.4s)
+  ✓  10 e2e/live-parity.spec.ts:573:1 › live parity: warm canvas and shell hold at the mobile width (6.4s)
+
+  10 passed (1.7m)

@@ -11,7 +11,7 @@ import AgentActivityChart from "./AgentActivityChart.vue"
 import AgentBarList from "./AgentBarList.vue"
 import AgentLatencyChart from "./AgentLatencyChart.vue"
 import { useOperatorMemories, useOperatorSessions } from "@/composables/useOperatorData"
-import { useProposedAgentActivity } from "@/lib/agent-content"
+import { proposedActivityForRecord, useProposedAgentActivity } from "@/lib/agent-content"
 import { agentBehaviorKpis, useAgentDetail, useAgentDirectiveList } from "@/lib/agent-detail"
 import { AGENT_EMPTY_SCOPE } from "@/lib/agent-view"
 import { injectionModeLabel } from "@/lib/directive-summary"
@@ -63,7 +63,17 @@ onBeforeUnmount(() => {
   if (clock) clearInterval(clock)
 })
 
-const agentActivity = computed(() => (agent.value ? activity.data.agents[agent.value.slug] ?? null : null))
+const proposedActivity = computed(() => proposedActivityForRecord(activity.data, agent.value?.slug ?? null))
+const agentActivity = computed(() => {
+  const slug = agent.value?.slug
+  return slug && proposedActivity.value ? proposedActivity.value.agents[slug] ?? null : null
+})
+const activityUnavailableReason = computed(() => {
+  const slug = agent.value?.slug
+  if (!slug) return "agent not verified"
+  const fixtureSlug = activity.data.agent_slug
+  return fixtureSlug === slug ? "not in this contract" : `fixture covers ${fixtureSlug}, not this agent`
+})
 const kpis = computed(() =>
   agent.value ? agentBehaviorKpis({ agent: agent.value, activity: agentActivity.value, nowMs: nowMs.value }) : [],
 )
@@ -152,9 +162,9 @@ function refresh(): void {
     <div class="grid min-w-0 items-start gap-4 xl:grid-cols-[1.3fr_1fr]">
       <IxPanel title="Sessions and errors" sub="by 15 min · markers are directive and config changes">
         <template #actions>
-          <IxProposedChip subject="activity series" />
+          <IxProposedChip v-if="proposedActivity" subject="activity series" />
         </template>
-        <div class="flex flex-col gap-3">
+        <div v-if="proposedActivity" class="flex flex-col gap-3">
           <ul class="flex flex-wrap items-center gap-4 text-xs text-fg-2" aria-label="Chart legend">
             <li class="flex items-center gap-1.5">
               <span class="block size-2 rounded-sm bg-viz-1/60" aria-hidden="true" />
@@ -164,33 +174,36 @@ function refresh(): void {
               <span class="block size-2 rounded-sm bg-crit/70" aria-hidden="true" />
               error
             </li>
-            <li v-for="note in activity.data.annotations" :key="note.at" class="flex items-center gap-1.5">
+            <li v-for="note in proposedActivity.annotations" :key="note.at" class="flex items-center gap-1.5">
               <span class="block h-3 w-px border-l border-dashed border-line-strong" aria-hidden="true" />
               {{ note.label }}
             </li>
           </ul>
           <AgentActivityChart
-            :sessions="activity.data.sessions"
-            :errors="activity.data.errors"
-            :from="activity.data.from"
-            :bucket-minutes="activity.data.bucket_minutes"
-            :annotations="activity.data.annotations"
+            :sessions="proposedActivity.sessions"
+            :errors="proposedActivity.errors"
+            :from="proposedActivity.from"
+            :bucket-minutes="proposedActivity.bucket_minutes"
+            :annotations="proposedActivity.annotations"
             label="Sessions and errors"
           />
         </div>
+        <IxNotExposed v-else label="Sessions and errors" :reason="activityUnavailableReason" source="agent.activity.v1" />
       </IxPanel>
 
       <IxPanel title="Latency by directive version" sub="p95">
         <template #actions>
-          <IxProposedChip subject="latency series" />
+          <IxProposedChip v-if="proposedActivity" subject="latency series" />
         </template>
         <AgentLatencyChart
-          :series="activity.data.latency_by_version"
-          :from="activity.data.from"
-          :bucket-minutes="activity.data.bucket_minutes"
-          :budget-ms="activity.data.latency_budget_ms"
+          v-if="proposedActivity"
+          :series="proposedActivity.latency_by_version"
+          :from="proposedActivity.from"
+          :bucket-minutes="proposedActivity.bucket_minutes"
+          :budget-ms="proposedActivity.latency_budget_ms"
           label="p95 latency by directive version"
         />
+        <IxNotExposed v-else label="p95 latency by directive version" :reason="activityUnavailableReason" source="agent.activity.v1" />
       </IxPanel>
     </div>
 

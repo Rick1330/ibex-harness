@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest"
 
-import { sessionSeries, sessionSeriesSummary } from "../app/lib/session-content"
+import {
+  sessionBucketReadout,
+  sessionSeries,
+  sessionSeriesSummary,
+  type SessionBucket,
+} from "../app/lib/session-content"
 import type { OperatorTimeseries } from "../shared/operator/contracts"
 
 const FROM = "2026-11-02T12:00:00Z"
@@ -64,6 +69,26 @@ describe("sessions-over-time summary", () => {
     expect(folded.buckets.every((bucket) => bucket.covered)).toBe(true)
     expect(sessionSeriesSummary(folded)).toContain(
       "Retention begins at 2026-11-02T13:00:00Z; earlier buckets are a gap, not zero sessions.",
+    )
+  })
+
+  it("announces a selected bucket's range, session count and single-series state", () => {
+    const summary = sessionSeries(sessionsWindow())
+    expect(sessionBucketReadout(null, "1h")).toBe("Select a bucket to inspect · use Left and Right arrow keys")
+    expect(sessionBucketReadout(summary.buckets[0]!, "1h")).toBe(
+      "02 Nov 2026, 12:00 UTC–13:00 UTC · 1 session · covered",
+    )
+    const folded = sessionSeries(sessionsWindow("2026-11-02T13:00:00Z"))
+    expect(sessionBucketReadout(folded.buckets[0]!, "1h")).toBe(
+      "02 Nov 2026, 12:00 UTC–13:00 UTC · gap before retention",
+    )
+    expect(sessionBucketReadout(summary.buckets[1]!, "1h")).not.toContain("error")
+    const base = summary.buckets[1]!
+    expect(sessionBucketReadout({ ...base, value: 3, status: "partial" } as SessionBucket, "1h")).toBe(
+      "02 Nov 2026, 13:00 UTC–14:00 UTC · 3 sessions · partial bucket",
+    )
+    expect(sessionBucketReadout({ ...base, value: 2, status: "still-open" } as SessionBucket, "1h")).toBe(
+      "02 Nov 2026, 13:00 UTC–14:00 UTC · 2 sessions · still open",
     )
   })
 

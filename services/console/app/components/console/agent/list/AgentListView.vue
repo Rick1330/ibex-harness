@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import { Filter, Layers, Plus, RefreshCw, Search } from "@lucide/vue"
+import { Eye, Filter, Layers, Plus, RefreshCw, Search } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import IxFilterPopover from "@/components/ix/IxFilterPopover.vue"
 import IxKpi from "@/components/ix/IxKpi.vue"
@@ -8,22 +8,32 @@ import IxKpiRow from "@/components/ix/IxKpiRow.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import IxQueryToken from "@/components/ix/IxQueryToken.vue"
+import IxSavedViews from "@/components/ix/IxSavedViews.vue"
 import IxSourceLabel from "@/components/ix/IxSourceLabel.vue"
 import IxSpark from "@/components/ix/IxSpark.vue"
 import IxVerdict from "@/components/console/IxVerdict.vue"
+import PreviewDock from "@/components/console/preview/PreviewDock.vue"
 import AgentAvatar from "./AgentAvatar.vue"
+import AgentColumnsMenu from "./AgentColumnsMenu.vue"
+import AgentPreviewPanel from "./AgentPreviewPanel.vue"
 import AgentSparkCell from "./AgentSparkCell.vue"
+import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
 import { useOperatorAgents, useOperatorDirectives, useOperatorOverview } from "@/composables/useOperatorData"
 import { useProposedAgentActivity } from "@/lib/agent-content"
 import { operatorRequestId } from "@/lib/agent-read"
 import {
+  activeAgentSavedView,
+  agentColumnVisible,
   agentTagOptions,
   AGENT_LIST_GROUP_LABELS,
   AGENT_LIST_GROUPS,
+  AGENT_SAVED_VIEWS,
   AGENT_STATUS_LABELS,
   buildAgentListKpis,
   buildAgentRows,
+  DEFAULT_AGENT_COLUMNS,
   groupAgentRows,
+  type AgentColumnId,
   type AgentListState,
   type AgentRow,
 } from "@/lib/agent-view"
@@ -77,6 +87,38 @@ const rows = computed(() =>
 const groups = computed(() => groupAgentRows(rows.value, props.state.group))
 const shown = computed(() => groups.value.flatMap((group) => group.rows))
 const activeCount = computed(() => rows.value.filter((row) => row.status === "active").length)
+
+const columns = ref<AgentColumnId[]>([...DEFAULT_AGENT_COLUMNS])
+const showTokens = computed(() => agentColumnVisible(columns.value, "tokens"))
+const showDirective = computed(() => agentColumnVisible(columns.value, "directive"))
+const showProvider = computed(() => agentColumnVisible(columns.value, "provider"))
+const showModel = computed(() => agentColumnVisible(columns.value, "model"))
+const columnCount = computed(
+  () => 7 + [showTokens.value, showDirective.value, showProvider.value, showModel.value].filter(Boolean).length,
+)
+
+const activeView = computed(() => {
+  const declared = activeAgentSavedView(props.state)
+  if (declared) return declared
+  return props.state.live.search === null && props.state.live.status === null && props.state.live.tags.length === 0
+    ? "all"
+    : null
+})
+const views = computed(() =>
+  AGENT_SAVED_VIEWS.map((view) => ({ id: view.id, label: view.label, active: view.id === activeView.value })),
+)
+
+const selectedId = ref<string | null>(null)
+// Derived, not watched: the first visible row is the default selection, so the
+// server and the hydrated client render the same preview on the first pass.
+const selectedRowId = computed(() => {
+  const list = shown.value
+  if (list.length === 0) return null
+  return list.some((row) => row.id === selectedId.value) ? selectedId.value : list[0]!.id
+})
+const selectedRow = computed(() => shown.value.find((row) => row.id === selectedRowId.value) ?? null)
+const previewOpen = ref(false)
+const searchInput = ref<HTMLInputElement | null>(null)
 
 const authStatus = computed<401 | 403 | null>(() => operatorAuthStatus(failure.value))
 const failureDetail = computed(() =>
@@ -159,8 +201,18 @@ watch(
   },
 )
 
-function emitLive(patch: Partial<AgentListState["live"]>): void {
-  emit("update", { ...props.state, live: { ...props.state.live, cursor: null, ...patch } })
+function emitLive(patch: Partial<AgentListState["live"]>, preserveView = false): void {
+  emit("update", {
+    ...props.state,
+    live: { ...props.state.live, cursor: null, ...patch },
+    view: preserveView ? props.state.view : null,
+  })
+}
+
+function onSavedView(id: string): void {
+  const view = AGENT_SAVED_VIEWS.find((entry) => entry.id === id)
+  if (!view) return
+  emit("update", view.apply(props.state))
 }
 
 function onSearchInput(event: Event): void {
@@ -225,12 +277,62 @@ function refresh(): void {
 }
 
 function onFirstPage(): void {
-  emitLive({ cursor: null })
+  emitLive({ cursor: null }, true)
 }
 
 function onNextPage(): void {
-  emitLive({ cursor: pagination.value?.next_cursor ?? null })
+  emitLive({ cursor: pagination.value?.next_cursor ?? null }, true)
 }
+
+/* Selection and shortcuts ----------------------------------------------- */
+
+function focusRow(id: string): void {
+  // Focusing a row only selects it: opening the PreviewDock drawer on focus
+  // would trap Tab users and re-open the drawer when it restores focus on close.
+  selectedId.value = id
+}
+
+function selectRow(id: string): void {
+  selectedId.value = id
+  previewOpen.value = true
+}
+
+function onRowActivate(id: string, event: MouseEvent): void {
+  const target = event.target
+  if (target instanceof HTMLElement && target.closest("a, button, input, select, textarea")) return
+  selectRow(id)
+}
+
+function move(delta: number): void {
+  const list = shown.value
+  if (list.length === 0) return
+  const index = list.findIndex((row) => row.id === selectedRowId.value)
+  const next = Math.min(list.length - 1, Math.max(0, (index === -1 ? 0 : index) + delta))
+  selectRow(list[next]!.id)
+}
+
+function openSelected(): void {
+  const row = selectedRow.value
+  if (!row || !import.meta.client) return
+  const active = document.activeElement
+  if (active instanceof HTMLElement && active.closest("a, button, input, select, textarea")) return
+  void navigateTo(agentHref(row))
+}
+
+useGovernShortcuts({
+  keys: {
+    j: () => move(1),
+    k: () => move(-1),
+    enter: openSelected,
+  },
+  onSearch: () => {
+    searchInput.value?.focus()
+    searchInput.value?.select()
+  },
+  onEscape: () => {
+    selectedId.value = null
+  },
+})
 
 function onRetry(): void {
   refresh()
@@ -303,6 +405,7 @@ function onRetry(): void {
         </ul>
 
         <input
+          ref="searchInput"
           v-model="searchDraft"
           type="search"
           class="min-h-6 min-w-24 flex-1 border-0 bg-transparent text-[0.84375rem] text-fg-1 outline-none placeholder:text-fg-3"
@@ -353,6 +456,8 @@ function onRetry(): void {
           </label>
         </div>
       </div>
+
+      <IxSavedViews :views="views" @select="onSavedView" />
 
       <IxVerdict
         v-if="failure && !authStatus"
@@ -411,186 +516,208 @@ function onRetry(): void {
           </template>
         </IxVerdict>
 
-        <IxPanel v-else title="Agents" :sub="SPARK_SUB" flush title-sr-suffix="table">
-          <template #actions>
-            <IxProposedChip subject="24 h series" />
-          </template>
-
-          <div class="ix-scroll min-w-0 overflow-x-auto" tabindex="0" role="region" aria-label="Agent inventory, scrollable">
-            <table class="agent-table w-full min-w-[78rem] table-fixed border-separate border-spacing-0">
-              <caption class="sr-only">
-                Agent inventory for this organization. Name, status, slug, provider, model and the all-time counters come
-                from operator.agents.read.v1. The 24-hour sparklines and rates are a proposed agent.activity.v1 contract.
-              </caption>
-              <colgroup>
-                <col class="w-[14px]">
-                <col>
-                <col class="w-[150px]">
-                <col class="w-[150px]">
-                <col class="w-[150px]">
-                <col class="w-[90px]">
-                <col class="w-[100px]">
-                <col class="w-[70px]">
-                <col class="w-[90px]">
-                <col class="w-[70px]">
-                <col class="w-[100px]">
-                <col class="w-[70px]">
-              </colgroup>
-              <thead>
-                <tr>
-                  <th scope="col"><span class="sr-only">Status</span></th>
-                  <th scope="col">Agent</th>
-                  <th scope="col">Sessions, 24 h</th>
-                  <th scope="col">Error rate</th>
-                  <th scope="col">Latency p95</th>
-                  <th scope="col" data-align="right">Memories</th>
-                  <th scope="col" data-align="right">Tokens</th>
-                  <th scope="col">Dir.</th>
-                  <th scope="col">Provider</th>
-                  <th scope="col" aria-hidden="true" />
-                  <th scope="col">Model</th>
-                  <th scope="col">Last</th>
-                </tr>
-              </thead>
-              <tbody>
-                <template v-if="loading">
-                  <tr v-for="index in 6" :key="`skeleton-${index}`" aria-hidden="true">
-                    <td><span class="block size-2 animate-pulse rounded-full bg-raised" /></td>
-                    <td>
-                      <span class="mb-1 block h-3 w-40 animate-pulse rounded bg-raised" />
-                      <span class="block h-2.5 w-24 animate-pulse rounded bg-raised" />
-                    </td>
-                    <td><span class="block h-3 w-20 animate-pulse rounded bg-raised" /></td>
-                    <td><span class="block h-3 w-20 animate-pulse rounded bg-raised" /></td>
-                    <td><span class="block h-3 w-20 animate-pulse rounded bg-raised" /></td>
-                    <td data-align="right"><span class="ml-auto block h-3 w-10 animate-pulse rounded bg-raised" /></td>
-                    <td data-align="right"><span class="ml-auto block h-3 w-12 animate-pulse rounded bg-raised" /></td>
-                    <td><span class="block h-3 w-8 animate-pulse rounded bg-raised" /></td>
-                    <td><span class="block h-3 w-16 animate-pulse rounded bg-raised" /></td>
-                    <td><span class="block h-3 w-20 animate-pulse rounded bg-raised" /></td>
-                    <td><span class="block h-3 w-10 animate-pulse rounded bg-raised" /></td>
-                    <td aria-hidden="true" />
-                  </tr>
-                </template>
-
-                <template v-else>
-                  <template v-for="group in groups" :key="group.key">
-                    <tr v-if="groups.length > 1" class="agent-group">
-                      <th scope="colgroup" colspan="12">
-                        <span class="text-xs font-medium text-fg-1">{{ group.label }}</span>
-                        <span class="ml-2 font-mono text-[0.6875rem] text-fg-3">{{ group.rows.length }}</span>
-                      </th>
-                    </tr>
-                    <tr v-for="row in group.rows" :key="row.id" :data-agent-row="row.id">
-                      <td class="!pl-2">
-                        <span class="inline-flex items-center justify-center">
-                          <span
-                            class="block size-[7px] shrink-0 rounded-full"
-                            :class="{
-                              'bg-ok': row.status === 'active',
-                              'bg-warn': row.status === 'paused',
-                              'bg-crit': row.status === 'suspended',
-                              'bg-fg-off': row.status === 'archived',
-                            }"
-                            aria-hidden="true"
-                          />
-                          <span class="sr-only">{{ AGENT_STATUS_LABELS[row.status] }}</span>
-                        </span>
-                      </td>
-
-                      <td>
-                        <span class="flex min-w-0 items-center gap-2">
-                          <AgentAvatar :name="row.name" :size="24" />
-                          <NuxtLink
-                            :to="agentHref(row)"
-                            class="block min-w-0 truncate text-sm font-medium text-fg-1 underline-offset-3 hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                            :title="row.name"
-                          >
-                            {{ row.name }}
-                          </NuxtLink>
-                        </span>
-                        <span class="mt-0.5 block truncate pl-8 font-mono text-[0.6875rem] leading-4 text-fg-3">
-                          {{ row.slug }}
-                        </span>
-                      </td>
-
-                      <td>
-                        <AgentSparkCell
-                          :values="row.activity?.spark.sessions ?? null"
-                          :label="`Sessions for ${row.slug} over 24 hours`"
-                          :value="formatGovernNumber(row.totalSessions)"
-                          tone="accent"
-                        />
-                      </td>
-                      <td>
-                        <AgentSparkCell
-                          :values="row.activity?.spark.errors ?? null"
-                          :label="`Error rate for ${row.slug} over 24 hours`"
-                          :value="row.activity ? `${row.activity.error_rate_pct.toFixed(1)}%` : 'Not exposed'"
-                          tone="crit"
-                        />
-                      </td>
-                      <td>
-                        <AgentSparkCell
-                          :values="row.activity?.spark.latency_ms ?? null"
-                          :label="`p95 latency for ${row.slug} over 24 hours`"
-                          :value="row.activity ? formatSessionLatency(row.activity.p95_ms) : 'Not exposed'"
-                          tone="neutral"
-                        />
-                      </td>
-
-                      <td data-align="right" class="font-mono text-xs tabular-nums">
-                        {{ formatGovernNumber(row.totalMemories) }}
-                      </td>
-                      <td data-align="right" class="font-mono text-xs tabular-nums">
-                        <span :title="`${formatGovernNumber(row.totalTokens)} tokens used`">{{ row.tokensLabel }}</span>
-                      </td>
-
-                      <td>
-                        <span v-if="row.directiveVersion !== null" class="font-mono text-xs text-fg-2">v{{ row.directiveVersion }}</span>
-                        <span
-                          v-else-if="directiveReadFailed"
-                          class="font-mono text-[0.6875rem] text-fg-3"
-                          aria-label="Directive pointer unavailable"
-                        >—</span>
-                        <span v-else class="text-xs text-fg-3">none</span>
-                      </td>
-
-                      <td class="truncate text-xs text-fg-2" :title="row.providerLabel">{{ row.providerLabel }}</td>
-                      <td />
-                      <td class="truncate font-mono text-[0.6875rem] text-fg-3" :title="row.model">{{ row.model }}</td>
-                      <td class="truncate text-xs whitespace-nowrap text-fg-2">
-                        <span :title="formatGovernStamp(row.lastActiveAt)">
-                          {{ formatLiveRelative(row.lastActiveAt, nowMs) }}
-                        </span>
-                      </td>
-                    </tr>
-                  </template>
-                </template>
-              </tbody>
-            </table>
-          </div>
-
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle px-3 py-2">
-            <IxSourceLabel :source="`operator.agents.read.v1 · directive pointer from operator.directives.read.v1 · 24 h series proposed`" />
-            <nav v-if="rows.length > 0 || state.live.cursor" class="flex items-center gap-2" aria-label="Agent pages">
-              <button type="button" class="ix-button-secondary h-7 px-2.5 text-xs" :disabled="!state.live.cursor || refreshing" @click="onFirstPage">
-                First page
-              </button>
+        <div v-else class="grid min-w-0 gap-4 wide:grid-cols-[minmax(0,1fr)_470px]">
+          <IxPanel title="Agents" :sub="SPARK_SUB" flush class="min-w-0" title-sr-suffix="table">
+            <template #actions>
+              <IxProposedChip subject="24 h series" />
+              <AgentColumnsMenu v-model="columns" />
               <button
                 type="button"
-                class="ix-button-secondary h-7 px-2.5 text-xs"
-                :disabled="!pagination?.has_more || !pagination?.next_cursor || refreshing"
-                @click="onNextPage"
+                class="ix-button-secondary inline-flex h-7 items-center gap-1.5 px-2 text-xs wide:hidden"
+                aria-haspopup="dialog"
+                @click="previewOpen = true"
               >
-                Next page
+                <Eye :size="13" :stroke-width="2" aria-hidden="true" />
+                Preview
               </button>
-            </nav>
-          </div>
-        </IxPanel>
+            </template>
+
+            <section class="ix-scroll min-w-0 overflow-x-auto" aria-label="Agent inventory, scrollable">
+              <table class="agent-table w-full min-w-[78rem] table-fixed border-separate border-spacing-0">
+                <caption class="sr-only">
+                  Agent inventory for this organization. Name, status, slug, provider, model and the all-time counters come
+                  from operator.agents.read.v1. The 24-hour sparklines and rates are a proposed agent.activity.v1 contract.
+                </caption>
+                <colgroup>
+                  <col class="w-[14px]">
+                  <col>
+                  <col class="w-[150px]">
+                  <col class="w-[150px]">
+                  <col class="w-[150px]">
+                  <col class="w-[90px]">
+                  <col v-if="showTokens" class="w-[100px]">
+                  <col v-if="showDirective" class="w-[70px]">
+                  <col v-if="showProvider" class="w-[90px]">
+                  <col v-if="showModel" class="w-[100px]">
+                  <col class="w-[70px]">
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th scope="col"><span class="sr-only">Status</span></th>
+                    <th scope="col">Agent</th>
+                    <th scope="col">Sessions, 24 h</th>
+                    <th scope="col">Error rate</th>
+                    <th scope="col">Latency p95</th>
+                    <th scope="col" data-align="right">Memories</th>
+                    <th v-if="showTokens" scope="col" data-align="right">Tokens</th>
+                    <th v-if="showDirective" scope="col">Dir.</th>
+                    <th v-if="showProvider" scope="col">Provider</th>
+                    <th v-if="showModel" scope="col">Model</th>
+                    <th scope="col">Last</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template v-if="loading">
+                    <tr v-for="index in 6" :key="`skeleton-${index}`">
+                      <td><span class="block size-2 animate-pulse rounded-full bg-raised" /></td>
+                      <td>
+                        <span class="mb-1 block h-3 w-40 animate-pulse rounded bg-raised" />
+                        <span class="block h-2.5 w-24 animate-pulse rounded bg-raised" />
+                      </td>
+                      <td><span class="block h-3 w-20 animate-pulse rounded bg-raised" /></td>
+                      <td><span class="block h-3 w-20 animate-pulse rounded bg-raised" /></td>
+                      <td><span class="block h-3 w-20 animate-pulse rounded bg-raised" /></td>
+                      <td data-align="right"><span class="ml-auto block h-3 w-10 animate-pulse rounded bg-raised" /></td>
+                      <td v-if="showTokens" data-align="right"><span class="ml-auto block h-3 w-12 animate-pulse rounded bg-raised" /></td>
+                      <td v-if="showDirective"><span class="block h-3 w-8 animate-pulse rounded bg-raised" /></td>
+                      <td v-if="showProvider"><span class="block h-3 w-16 animate-pulse rounded bg-raised" /></td>
+                      <td v-if="showModel"><span class="block h-3 w-20 animate-pulse rounded bg-raised" /></td>
+                      <td><span class="block h-3 w-10 animate-pulse rounded bg-raised" /></td>
+                    </tr>
+                  </template>
+
+                  <template v-else>
+                    <template v-for="group in groups" :key="group.key">
+                      <tr v-if="groups.length > 1" class="agent-group">
+                        <th scope="colgroup" :colspan="columnCount">
+                          <span class="text-xs font-medium text-fg-1">{{ group.label }}</span>
+                          <span class="ml-2 font-mono text-[0.6875rem] text-fg-3">{{ group.rows.length }}</span>
+                        </th>
+                      </tr>
+                      <tr
+                        v-for="row in group.rows"
+                        :key="row.id"
+                        :data-agent-row="row.id"
+                        :data-selected="selectedRowId === row.id ? 'true' : undefined"
+                        :tabindex="selectedRowId === row.id ? 0 : -1"
+                        @click="onRowActivate(row.id, $event)"
+                        @focus="focusRow(row.id)"
+                        @keydown.space.prevent.stop="selectRow(row.id)"
+                      >
+                        <td class="!pl-2">
+                          <span class="inline-flex items-center justify-center">
+                            <span
+                              class="block size-[7px] shrink-0 rounded-full"
+                              :class="{
+                                'bg-ok': row.status === 'active',
+                                'bg-warn': row.status === 'paused',
+                                'bg-crit': row.status === 'suspended',
+                                'bg-fg-off': row.status === 'archived',
+                              }"
+                              aria-hidden="true"
+                            />
+                            <span class="sr-only">{{ AGENT_STATUS_LABELS[row.status] }}</span>
+                          </span>
+                        </td>
+
+                        <td>
+                          <span class="flex min-w-0 items-center gap-2">
+                            <AgentAvatar :name="row.name" :size="24" />
+                            <NuxtLink
+                              :to="agentHref(row)"
+                              class="block min-w-0 truncate text-sm font-medium text-fg-1 underline-offset-3 hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                              :title="row.name"
+                              :aria-current="selectedRowId === row.id ? 'true' : undefined"
+                            >
+                              {{ row.name }}
+                            </NuxtLink>
+                          </span>
+                          <span class="mt-0.5 block truncate pl-8 font-mono text-[0.6875rem] leading-4 text-fg-3">
+                            {{ row.slug }}
+                          </span>
+                        </td>
+
+                        <td>
+                          <AgentSparkCell
+                            :values="row.activity?.spark.sessions ?? null"
+                            :label="`Sessions for ${row.slug} over 24 hours`"
+                            :value="formatGovernNumber(row.totalSessions)"
+                            tone="accent"
+                          />
+                        </td>
+                        <td>
+                          <AgentSparkCell
+                            :values="row.activity?.spark.errors ?? null"
+                            :label="`Error rate for ${row.slug} over 24 hours`"
+                            :value="row.activity ? `${row.activity.error_rate_pct.toFixed(1)}%` : 'Not exposed'"
+                            tone="crit"
+                          />
+                        </td>
+                        <td>
+                          <AgentSparkCell
+                            :values="row.activity?.spark.latency_ms ?? null"
+                            :label="`p95 latency for ${row.slug} over 24 hours`"
+                            :value="row.activity ? formatSessionLatency(row.activity.p95_ms) : 'Not exposed'"
+                            tone="neutral"
+                          />
+                        </td>
+
+                        <td data-align="right" class="font-mono text-xs tabular-nums">
+                          {{ formatGovernNumber(row.totalMemories) }}
+                        </td>
+                        <td v-if="showTokens" data-align="right" class="font-mono text-xs tabular-nums">
+                          <span :title="`${formatGovernNumber(row.totalTokens)} tokens used`">{{ row.tokensLabel }}</span>
+                        </td>
+
+                        <td v-if="showDirective">
+                          <span v-if="row.directiveVersion !== null" class="font-mono text-xs text-fg-2">v{{ row.directiveVersion }}</span>
+                          <span
+                            v-else-if="directiveReadFailed"
+                            class="font-mono text-[0.6875rem] text-fg-3"
+                            aria-label="Directive pointer unavailable"
+                          >—</span>
+                          <span v-else class="text-xs text-fg-3">none</span>
+                        </td>
+
+                        <td v-if="showProvider" class="truncate text-xs text-fg-2" :title="row.providerLabel">{{ row.providerLabel }}</td>
+                        <td v-if="showModel" class="truncate font-mono text-[0.6875rem] text-fg-3" :title="row.model">{{ row.model }}</td>
+                        <td class="truncate text-xs whitespace-nowrap text-fg-2">
+                          <span :title="formatGovernStamp(row.lastActiveAt)">
+                            {{ formatLiveRelative(row.lastActiveAt, nowMs) }}
+                          </span>
+                        </td>
+                      </tr>
+                    </template>
+                  </template>
+                </tbody>
+              </table>
+            </section>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle px-3 py-2">
+              <IxSourceLabel :source="`operator.agents.read.v1 · directive pointer from operator.directives.read.v1 · 24 h series proposed`" />
+              <nav v-if="rows.length > 0 || state.live.cursor" class="flex items-center gap-2" aria-label="Agent pages">
+                <button type="button" class="ix-button-secondary h-7 px-2.5 text-xs" :disabled="!state.live.cursor || refreshing" @click="onFirstPage">
+                  First page
+                </button>
+                <button
+                  type="button"
+                  class="ix-button-secondary h-7 px-2.5 text-xs"
+                  :disabled="!pagination?.has_more || !pagination?.next_cursor || refreshing"
+                  @click="onNextPage"
+                >
+                  Next page
+                </button>
+              </nav>
+            </div>
+          </IxPanel>
+
+          <PreviewDock v-model:open="previewOpen" title="Preview" sub="j / k to move · Enter to open">
+            <AgentPreviewPanel :row="selectedRow" :return-to="returnTo" :directive-read-failed="directiveReadFailed" />
+          </PreviewDock>
+        </div>
 
         <p class="sr-only" aria-live="polite">
-          {{ loading ? "Reading the agent inventory" : `${shown.length} agents shown` }}
+          {{ loading ? "Reading the agent inventory" : `${shown.length} agents shown${selectedRow ? ` · previewing ${selectedRow.name}` : ""}` }}
         </p>
       </template>
     </template>
@@ -636,11 +763,29 @@ function onRetry(): void {
 }
 
 .agent-table tbody tr[data-agent-row] {
+  cursor: default;
   transition: background-color 120ms ease;
 }
 
 .agent-table tbody tr[data-agent-row]:hover {
   background: var(--ix-raised);
+}
+
+.agent-table tbody tr[data-agent-row]:focus-visible {
+  outline: 2px solid var(--ix-accent);
+  outline-offset: -2px;
+}
+
+.agent-table tbody tr[data-selected="true"] {
+  background: color-mix(in srgb, var(--ix-oxide) 7%, var(--ix-surface));
+}
+
+.agent-table tbody tr[data-selected="true"]:hover {
+  background: color-mix(in srgb, var(--ix-oxide) 10%, var(--ix-surface));
+}
+
+.agent-table tbody tr[data-selected="true"] td:first-child {
+  box-shadow: inset 2px 0 0 var(--ix-oxide);
 }
 
 .agent-table tbody tr.agent-group th {

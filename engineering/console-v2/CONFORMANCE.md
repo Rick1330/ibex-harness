@@ -83,7 +83,7 @@ not exist.
 |---|---|---|
 | `+N` tab overflow (board 94, 390px) | Tab strips scroll instead | Every tab stays reachable; a counter that hides tabs behind a menu is a tab-semantics change needing its own a11y review |
 | Cards for hand-rolled tables (`/`, `/agents`, `/explore`, detail tables) | Card renderer exists on `IxDataTable`; these tables are outside it | Per-table follow-up; the primitive is in place |
-| Preview drawer on `/policies` and `/agents` | Not converted | Agents has no preview column; policies renders a split view, not a three-column body |
+| Preview drawer on `/policies` | Not converted | Policies renders a split view, not a three-column body; `/agents` now uses `PreviewDock` (see §12) |
 | Two `Filters` controls at ≥1280 | Both present | One opens the facet panel, one opens the facet popover; collapsing them is a one-line change in three filter bars |
 | Live-suite coverage of preview surfaces | Not applicable | A preview surface issues no request, so there is nothing for the live suite to exercise |
 
@@ -202,4 +202,51 @@ is not used as a production fallback.
 
 **Remaining parity work (PR 3–PR 6):** list surfaces (Agents, Sessions, Memories, Evidence, Directives,
 Policies), detail tabs and the run inspector, platform and preview surfaces, broader chart restyling beyond
+the inspection affordances, and refreshed visual baselines across the remaining boards.
+
+## 12. Console-demo parity (PR 3 — Agents + Sessions)
+
+**Agents list (surface-scoped; no token, breakpoint, dependency or data-read changes).** The list wires the
+existing live status saved views (`AGENT_SAVED_VIEWS`) through `IxSavedViews`: All agents, Active, Paused and
+Archived update the existing `status` request field and `view` presentation field, manual filter edits clear the
+declared view, and `Clear` returns to the All agents view. No error-rate saved view was added because error rate
+is proposed data. A new `AgentColumnsMenu.vue` toggles the four served optional columns (`Tokens`, `Dir.`,
+`Provider`, `Model`) with switch semantics and Escape focus return; all four default on so the demo's live column
+order and the pinned `openai · gpt-4.1` selector are preserved. The empty `aria-hidden` spacer column/cell from
+the old table is removed (the board defect recorded in §2), and grouped headers use the live column count.
+
+**Agents preview and keyboard selection.** Rows carry `data-selected` with the oxide highlight, click selection
+and `j` / `k` / `Enter` shortcuts through `useGovernShortcuts`. `AgentPreviewPanel.vue` renders in `PreviewDock`
+(a 470px column at `wide`, a drawer below) using only served fields: name, slug, status, provider, model, tags,
+all-time sessions/memories/tokens, `last_active_at`, and the directive pointer (with the same three-way honesty
+for a failed directives read). It links to the agent detail, sessions and memories tabs and fetches no extra
+read. Failed agent reads keep the existing verdict and show no rows or preview; the no-rows state is unchanged.
+
+**Sessions chart inspection.** `SessionOverTimeChart.vue` takes an opt-in `selectable` prop (default off; markup
+unchanged when off). With it on, pointer hover/click and ArrowLeft/ArrowRight/Home/End select a returned bucket,
+keeping selection by timestamp across refreshes, highlighting it in oxide and updating an aria-live readout
+built by `sessionBucketReadout()` from `bucketRangeLabel` plus the session count and covered/gap/partial/still-open
+wording. The chart stays a single sessions series and never invents ok/error splits. A click without more than
+4px of movement selects without brushing; a drag still emits the existing brush window; pointercancel resets
+the drag. `LiveSessionListView.vue` enables it and states the panel subtitle honestly:
+`sessions buckets · drag to set the time range · select a bucket to inspect`.
+
+**Sessions preview latency.** `SessionPreviewPanel.vue` now includes the served `row.latencyLabel` (through the
+pure `sessionLatencyFact()` helper) as a `Latency` fact. The proposed conversation/memory markers and existing
+fields are unchanged.
+
+**Agent detail honesty guard.** `AgentBehaviorView.vue` now gates both proposed charts (and their annotation
+legend) on `proposedActivityForRecord()`, matching `AgentActivityChart`'s existing guard. A live agent other
+than the proposed fixture's agent sees the dashed not-exposed marker instead of another agent's latency or
+activity fixture series.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (102 files, 1172 tests); typecheck passed; lint had
+0 errors (30 existing warnings); `check:surfaces` passed (16 tests). The live parity spec passed (10 tests) with
+bucket keyboard/pointer inspection, click-select vs drag-brush URL checks, Agents saved views/columns/selection/
+preview and both-theme axe/screenshot captures at 1600 and 390; `live-d1.spec.ts` passed (12 tests). Evidence:
+`engineering/evidence/console-parity/2026-12-31-agents-sessions/`. No backend, shared-contract, generated,
+dependency, token, density, breakpoint, mutation, status or `live-stack.mjs` changes were made.
+
+**Remaining parity work (PR 4–PR 6):** Memories, Evidence, Directives, Policies and remaining list/detail
+surfaces, detail tabs and the run inspector, platform and preview surfaces, broader chart restyling beyond
 the inspection affordances, and refreshed visual baselines across the remaining boards.
