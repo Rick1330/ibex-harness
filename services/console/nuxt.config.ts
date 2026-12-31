@@ -3,6 +3,12 @@ import tailwindcss from "@tailwindcss/vite"
 export default defineNuxtConfig({
   compatibilityDate: "2026-10-20",
   devtools: { enabled: false },
+  // Nuxt 4.6's `#syncAllowedHosts` calls `.toLowerCase()` on the dev hostname;
+  // leaving it unset resolves to the template and crashes `nuxt dev`. Default
+  // to loopback explicitly; NUXT_HOST/HOST still override.
+  devServer: {
+    host: process.env.NUXT_HOST || process.env.HOST || "127.0.0.1",
+  },
   ssr: true,
   modules: ["shadcn-nuxt", "@nuxt/eslint", "@nuxtjs/color-mode"],
   vite: {
