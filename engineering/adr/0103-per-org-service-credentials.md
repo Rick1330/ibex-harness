@@ -267,3 +267,24 @@ change the honest scope above: a process still holds the credentials configured 
 not workload isolation. DB-distributed credential lookup, legacy fallback for unmapped pairs,
 zero-overlap/automatic rotation, and the best-effort revocation window remain open; S04, S05,
 and #1148 stay partial.
+
+## DB-distributed credential lookup addendum (2026-12-31)
+
+This dated addendum records the RQ3-C slice from [ADR-0108](0108-db-distributed-agent-memory-credential-lookup.md)
+without rewriting the decisions or notes above. Migration `000103_agent_memory_credential_lookup`
+adds `ibex_core.agent_memory_credentials` (sealed per-`(org, agent)` PATs under the dedicated
+`IBEX_MEMORY_CREDENTIAL_KEY`), the `ibex_context` capability login with EXECUTE only on
+`ibex_core.lookup_agent_memory_credential`, and the bootstrap definers that reconcile, seal, and
+sweep managed `memory-agent-service` rows. Context and worker can set
+`IBEX_CONTEXT_MEMORY_CREDENTIAL_SOURCE=db` / `IBEX_WORKER_MEMORY_CREDENTIAL_SOURCE=db` (the v1
+profile's default) and resolve the exact `(org, agent)` credential from the database with no env
+map and no legacy fallback. Bootstrap seals map entries and auto-mints/seals the default agent
+when the key is configured; archive/delete revokes immediately and the next bootstrap run sweeps
+inactive agents. Served scopes in `db` mode are app-level selection policy, not a confidentiality
+boundary, and the sealed plaintext remains recoverable by any holder of the key.
+
+Remaining residuals (still open, so S04/S05/#1148 stay partial): the legacy env-mode source and
+single-token fallback remain in code for compatibility; no key ring or zero-overlap/automatic
+rotation; a compromised context/worker/bootstrap process can decrypt every active credential;
+the best-effort revocation publish window is unchanged; hosted/HA and status-ledger promotion
+remain out of scope. See the addendum in ADR-0108 and `engineering/runbooks/RUNBOOK-credential-rotation.md`.

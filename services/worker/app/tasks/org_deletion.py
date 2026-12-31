@@ -84,6 +84,7 @@ _PG_PRE_CASCADE: tuple[str, ...] = (
     "DELETE FROM ibex_core.usage_export_outbox WHERE org_id = CAST(:org_id AS uuid)",
     "DELETE FROM ibex_core.service_credentials WHERE org_id = CAST(:org_id AS uuid)",
     "DELETE FROM ibex_core.service_credential_revocations WHERE org_id = CAST(:org_id AS uuid)",
+    "DELETE FROM ibex_core.agent_memory_credentials WHERE org_id = CAST(:org_id AS uuid)",
     "DELETE FROM ibex_core.evidence_outbox WHERE org_id = CAST(:org_id AS uuid)",
     "DELETE FROM ibex_core.evidence_tool_audits WHERE org_id = CAST(:org_id AS uuid)",
     "DELETE FROM ibex_core.evidence_directive_snapshots WHERE org_id = CAST(:org_id AS uuid)",

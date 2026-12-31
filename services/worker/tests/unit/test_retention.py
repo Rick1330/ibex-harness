@@ -473,8 +473,14 @@ def test_terminal_idempotency_retention_hours_is_bounded(
 
 
 def test_config_refuses_a_scrub_window_past_the_retention_window() -> None:
-    with pytest.raises(ValueError, match="failed_tasks_scrub_days"):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValueError, match="failed_tasks_scrub_days") as exc:
         Settings(failed_tasks_scrub_days=30, failed_tasks_retention_days=30)
+    assert not isinstance(exc.value, ValidationError)
+    message = str(exc.value)
+    assert "failed_tasks_scrub_days" in message
+    assert "failed_tasks_retention_days" in message
 
 
 def _task_settings(**overrides: Any) -> SimpleNamespace:

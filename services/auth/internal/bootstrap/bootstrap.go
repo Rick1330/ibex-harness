@@ -83,6 +83,12 @@ type bootstrapConfig struct {
 	// reconciled as its own type=service_token/name=memory-agent-service row
 	// bound to the named agent in the bootstrapped organization.
 	MemoryCredentials string
+	// MemoryCredentialKey is the base64-encoded 32-byte KEK that seals each
+	// per-agent memory credential. It is required only when MemoryCredentials
+	// has entries and is never logged or echoed in an error.
+	MemoryCredentialKey string
+	// MemoryCredentialKeyID identifies the KEK version recorded on sealed rows.
+	MemoryCredentialKeyID string
 	// agentMemoryCredentials holds the validated entries and their precomputed
 	// prefixes/Argon2id hashes. It is a pointer so bootstrapConfig stays
 	// comparable for the unit tests.
@@ -110,7 +116,15 @@ type bootstrapResult struct {
 	PATPath                  string
 	MemoryTokenManaged       bool
 	AgentMemoryTokensManaged int
-	AuthCredsManaged         bool
+	// AgentMemoryTokensSkipped counts map entries whose agent is inactive. An
+	// archived or soft-deleted agent loses its managed rows; a paused or
+	// suspended agent keeps them and the run continues.
+	AgentMemoryTokensSkipped int
+	// AgentMemoryCredentialsRevoked and AgentMemoryCredentialsDeleted are the
+	// org-scoped sweep counts from bootstrap_reconcile_agent_memory_credentials.
+	AgentMemoryCredentialsRevoked int
+	AgentMemoryCredentialsDeleted int
+	AuthCredsManaged              bool
 }
 
 // The input structs keep the SQL helpers below four arguments (including the
@@ -187,9 +201,15 @@ const (
 	upsertServiceCredentialSQL = `
 		SELECT outcome, credential_id::text
 		FROM ibex_core.bootstrap_upsert_service_credential($1::uuid, $2, $3::bytea)`
-	upsertAgentServiceTokenSQL = `
+	upsertAgentMemoryTokenSQL = `
 		SELECT outcome, token_id
-		FROM ibex_core.bootstrap_upsert_agent_service_token($1::uuid, $2::uuid, $3, $4, $5::bigint)`
+		FROM ibex_core.bootstrap_upsert_agent_memory_token($1::uuid, $2::uuid, $3, $4, $5::bigint)`
+	upsertAgentMemoryCredentialSQL = `
+		SELECT outcome, credential_token_id
+		FROM ibex_core.bootstrap_upsert_agent_memory_credential($1::uuid, $2::uuid, $3::uuid, $4, $5::bytea, $6::bytea)`
+	reconcileAgentMemoryCredentialsSQL = `
+		SELECT revoked_count, deleted_credentials
+		FROM ibex_core.bootstrap_reconcile_agent_memory_credentials($1::uuid)`
 )
 
 // The named outcomes bootstrap_upsert_service_credential reports.
@@ -214,11 +234,15 @@ const (
 	outcomeRevokedRefused = "revoked_refused"
 )
 
-// The extra named outcomes bootstrap_upsert_agent_service_token reports for a
-// missing organization or an agent that is not active in it.
+// The extra named outcomes bootstrap_upsert_agent_memory_token and
+// bootstrap_upsert_agent_memory_credential report for a missing organization,
+// an invalid agent, an inactive agent (paused, suspended, archived, deleted),
+// or a token that no longer qualifies.
 const (
-	outcomeOrgMissing   = "org_missing"
-	outcomeAgentInvalid = "agent_invalid"
+	outcomeOrgMissing    = "org_missing"
+	outcomeAgentInvalid  = "agent_invalid"
+	outcomeAgentInactive = "agent_inactive"
+	outcomeTokenInvalid  = "token_invalid"
 )
 
 // Run executes the bootstrap command and returns a process exit code.
@@ -339,17 +363,21 @@ func writeRestrictedFile(path, value string) error {
 // loadBootstrapConfig reads and validates the bootstrap inputs.
 func loadBootstrapConfig(getenv func(string) string) (bootstrapConfig, error) {
 	cfg := bootstrapConfig{
-		PostgresDSN:        strings.TrimSpace(getenv("POSTGRES_DSN")),
-		OrgName:            envOrDefault(getenv, "IBEX_BOOTSTRAP_ORG_NAME", defaultOrgName),
-		OrgSlug:            envOrDefault(getenv, "IBEX_BOOTSTRAP_ORG_SLUG", defaultOrgSlug),
-		UserEmail:          envOrDefault(getenv, "IBEX_BOOTSTRAP_USER_EMAIL", defaultUserEmail),
-		UserName:           envOrDefault(getenv, "IBEX_BOOTSTRAP_USER_NAME", defaultUserName),
-		AgentName:          envOrDefault(getenv, "IBEX_BOOTSTRAP_AGENT_NAME", defaultAgentName),
-		AgentSlug:          envOrDefault(getenv, "IBEX_BOOTSTRAP_AGENT_SLUG", defaultAgentSlug),
-		PATName:            envOrDefault(getenv, "IBEX_BOOTSTRAP_PAT_NAME", defaultPATName),
-		PATFile:            strings.TrimSpace(getenv("IBEX_BOOTSTRAP_PAT_FILE")),
-		MemoryToken:        strings.TrimSpace(getenv("IBEX_MEMORY_API_TOKEN")),
-		MemoryCredentials:  strings.TrimSpace(getenv(memoryCredentialsEnvVar)),
+		PostgresDSN:         strings.TrimSpace(getenv("POSTGRES_DSN")),
+		OrgName:             envOrDefault(getenv, "IBEX_BOOTSTRAP_ORG_NAME", defaultOrgName),
+		OrgSlug:             envOrDefault(getenv, "IBEX_BOOTSTRAP_ORG_SLUG", defaultOrgSlug),
+		UserEmail:           envOrDefault(getenv, "IBEX_BOOTSTRAP_USER_EMAIL", defaultUserEmail),
+		UserName:            envOrDefault(getenv, "IBEX_BOOTSTRAP_USER_NAME", defaultUserName),
+		AgentName:           envOrDefault(getenv, "IBEX_BOOTSTRAP_AGENT_NAME", defaultAgentName),
+		AgentSlug:           envOrDefault(getenv, "IBEX_BOOTSTRAP_AGENT_SLUG", defaultAgentSlug),
+		PATName:             envOrDefault(getenv, "IBEX_BOOTSTRAP_PAT_NAME", defaultPATName),
+		PATFile:             strings.TrimSpace(getenv("IBEX_BOOTSTRAP_PAT_FILE")),
+		MemoryToken:         strings.TrimSpace(getenv("IBEX_MEMORY_API_TOKEN")),
+		MemoryCredentials:   strings.TrimSpace(getenv(memoryCredentialsEnvVar)),
+		MemoryCredentialKey: strings.TrimSpace(getenv(memoryCredentialKeyEnvVar)),
+		MemoryCredentialKeyID: envOrDefault(
+			getenv, memoryCredentialKeyIDEnvVar, defaultMemoryCredentialKeyID,
+		),
 		AuthLifecycleToken: strings.TrimSpace(getenv("IBEX_AUTH_LIFECYCLE_TOKEN")),
 		AuthIssueToken:     strings.TrimSpace(getenv("IBEX_AUTH_ISSUE_TOKEN")),
 
@@ -418,20 +446,44 @@ func validateBootstrapMemoryCredentials(c *bootstrapConfig) error {
 	if err != nil {
 		return err
 	}
+	if err := validateMemoryTokensDifferFromLegacy(entries, c.MemoryToken); err != nil {
+		return err
+	}
+	key, err := resolveMemoryCredentialKey(
+		c.MemoryCredentialKey, c.MemoryCredentialKeyID, len(entries) > 0,
+	)
+	if err != nil {
+		return err
+	}
+	storeAgentMemoryCredentialSet(c, entries, key)
+	return nil
+}
+
+func validateMemoryTokensDifferFromLegacy(
+	entries []memoryCredentialEntry,
+	legacyToken string,
+) error {
 	for index, entry := range entries {
-		if c.MemoryToken != "" && entry.token == c.MemoryToken {
+		if collidesWithLegacyMemoryToken(entry.token, legacyToken) {
 			return fmt.Errorf(
 				"%s entry %d token must differ from IBEX_MEMORY_API_TOKEN",
 				memoryCredentialsEnvVar, index,
 			)
 		}
 	}
-	if len(entries) > 0 {
-		c.agentMemoryCredentials = &memoryCredentialSet{entries: entries}
-	} else {
-		c.agentMemoryCredentials = nil
-	}
 	return nil
+}
+
+func storeAgentMemoryCredentialSet(
+	c *bootstrapConfig,
+	entries []memoryCredentialEntry,
+	key memoryCredentialKey,
+) {
+	if len(entries) > 0 || key.configured {
+		c.agentMemoryCredentials = &memoryCredentialSet{entries: entries, key: key}
+		return
+	}
+	c.agentMemoryCredentials = nil
 }
 
 // validateBootstrapAuthTokens enforces the per-org AuthService credential
@@ -567,7 +619,17 @@ func reconcileExisting(
 	if err != nil {
 		return bootstrapResult{}, err
 	}
-	agentMemoryManaged, err := reconcileOptionalAgentMemoryCredentials(ctx, tx, cfg, result.OrgID)
+	agentMemory, err := reconcileOptionalAgentMemoryCredentials(ctx, tx, cfg, result.OrgID)
+	if err != nil {
+		return bootstrapResult{}, err
+	}
+	autoMinted, err := reconcileAutoMintedDefaultAgentForOrg(ctx, tx, cfg, result.OrgID)
+	if err != nil {
+		return bootstrapResult{}, err
+	}
+	agentMemory.managed += autoMinted.managed
+	agentMemory.skipped += autoMinted.skipped
+	sweep, err := reconcileAgentMemoryCredentialsForOrg(ctx, tx, result.OrgID)
 	if err != nil {
 		return bootstrapResult{}, err
 	}
@@ -576,7 +638,10 @@ func reconcileExisting(
 		return bootstrapResult{}, err
 	}
 	result.MemoryTokenManaged = memoryManaged
-	result.AgentMemoryTokensManaged = agentMemoryManaged
+	result.AgentMemoryTokensManaged = agentMemory.managed
+	result.AgentMemoryTokensSkipped = agentMemory.skipped
+	result.AgentMemoryCredentialsRevoked = sweep.revoked
+	result.AgentMemoryCredentialsDeleted = sweep.deleted
 	result.AuthCredsManaged = authManaged
 	return result, nil
 }
@@ -742,17 +807,66 @@ func createIdentity(
 	if err != nil {
 		return bootstrapResult{}, err
 	}
-	memoryManaged, err := writeOptionalMemoryToken(ctx, tx, cfg, orgID)
-	if err != nil {
-		return bootstrapResult{}, err
-	}
-	authManaged, err := reconcileOptionalAuthCredentials(ctx, tx, cfg, orgID)
+	creds, err := writeIdentityCredentials(ctx, tx, identityCredentialInput{
+		cfg: cfg, orgID: orgID, agentID: agentID,
+	})
 	if err != nil {
 		return bootstrapResult{}, err
 	}
 	return bootstrapResult{
 		OrgID: orgID, UserID: userID, AgentID: agentID,
-		PAT: plaintext, MemoryTokenManaged: memoryManaged, AuthCredsManaged: authManaged,
+		PAT: plaintext, MemoryTokenManaged: creds.memoryManaged,
+		AgentMemoryTokensManaged:      creds.autoMinted.managed,
+		AgentMemoryTokensSkipped:      creds.autoMinted.skipped,
+		AgentMemoryCredentialsRevoked: creds.sweep.revoked,
+		AgentMemoryCredentialsDeleted: creds.sweep.deleted,
+		AuthCredsManaged:              creds.authManaged,
+	}, nil
+}
+
+type identityCredentialInput struct {
+	cfg     bootstrapConfig
+	orgID   uuid.UUID
+	agentID uuid.UUID
+}
+
+type identityCredentialResult struct {
+	memoryManaged bool
+	autoMinted    agentMemoryCounts
+	sweep         agentMemorySweepCounts
+	authManaged   bool
+}
+
+func writeIdentityCredentials(
+	ctx context.Context,
+	tx *sql.Tx,
+	in identityCredentialInput,
+) (identityCredentialResult, error) {
+	memoryManaged, err := writeOptionalMemoryToken(ctx, tx, in.cfg, in.orgID)
+	if err != nil {
+		return identityCredentialResult{}, err
+	}
+	autoMinted, err := reconcileAutoMintedDefaultAgent(
+		agentMemoryReconciler{
+			ctx: ctx, tx: tx, orgID: in.orgID, key: in.cfg.preparedMemoryCredentialKey(),
+		},
+		in.cfg,
+		in.agentID,
+	)
+	if err != nil {
+		return identityCredentialResult{}, err
+	}
+	sweep, err := reconcileAgentMemoryCredentialsForOrg(ctx, tx, in.orgID)
+	if err != nil {
+		return identityCredentialResult{}, err
+	}
+	authManaged, err := reconcileOptionalAuthCredentials(ctx, tx, in.cfg, in.orgID)
+	if err != nil {
+		return identityCredentialResult{}, err
+	}
+	return identityCredentialResult{
+		memoryManaged: memoryManaged, autoMinted: autoMinted,
+		sweep: sweep, authManaged: authManaged,
 	}, nil
 }
 
@@ -1038,8 +1152,22 @@ func writeAlreadyBootstrapped(b *strings.Builder, result bootstrapResult) {
 		writef(b, "agent memory tokens: %d per-agent service_token row(s) updated from %s\n",
 			result.AgentMemoryTokensManaged, memoryCredentialsEnvVar)
 	}
+	writeAgentMemorySkippedAndSweep(b, result)
 	if result.AuthCredsManaged {
 		writef(b, "auth service credentials: per-org lifecycle and issue rows updated\n")
+	}
+}
+
+// writeAgentMemorySkippedAndSweep reports non-fatal skipped entries and the
+// org-scoped sweep counts. It never writes a token, key, or ciphertext.
+func writeAgentMemorySkippedAndSweep(b *strings.Builder, result bootstrapResult) {
+	if result.AgentMemoryTokensSkipped > 0 {
+		writef(b, "agent memory tokens skipped: %d inactive agent entry(ies) from %s\n",
+			result.AgentMemoryTokensSkipped, memoryCredentialsEnvVar)
+	}
+	if result.AgentMemoryCredentialsRevoked > 0 || result.AgentMemoryCredentialsDeleted > 0 {
+		writef(b, "agent memory credentials: %d managed token(s) revoked, %d sealed credential(s) deleted\n",
+			result.AgentMemoryCredentialsRevoked, result.AgentMemoryCredentialsDeleted)
 	}
 }
 
@@ -1058,6 +1186,14 @@ func writeBootstrapComplete(b *strings.Builder, result bootstrapResult) {
 	if result.AgentMemoryTokensManaged > 0 {
 		writef(b, " Agent memory tokens: %d per-agent service_token row(s) updated from %s\n",
 			result.AgentMemoryTokensManaged, memoryCredentialsEnvVar)
+	}
+	if result.AgentMemoryTokensSkipped > 0 {
+		writef(b, " Agent memory tokens skipped: %d inactive agent entry(ies) from %s\n",
+			result.AgentMemoryTokensSkipped, memoryCredentialsEnvVar)
+	}
+	if result.AgentMemoryCredentialsRevoked > 0 || result.AgentMemoryCredentialsDeleted > 0 {
+		writef(b, " Agent memory credentials sweep: %d managed token(s) revoked, %d sealed credential(s) deleted\n",
+			result.AgentMemoryCredentialsRevoked, result.AgentMemoryCredentialsDeleted)
 	}
 	if result.AuthCredsManaged {
 		writef(b, " Auth credentials: per-org service credential rows created or updated\n")

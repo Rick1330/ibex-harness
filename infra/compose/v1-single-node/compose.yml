@@ -253,7 +253,7 @@ services:
   # is the safe half: nothing is serving, and `make v1-provision` retries the
   # credential write without a teardown.
   #
-  # The four secrets are required at start (`:?`) rather than defaulted. A default
+  # The five secrets are required at start (`:?`) rather than defaulted. A default
   # would be a shared credential, and the binary would still refuse it; failing
   # here names the remedy instead of printing provision's redacted error.
   provision:
@@ -269,6 +269,7 @@ services:
       IBEX_AUTH_DB_PASSWORD: ${IBEX_AUTH_DB_PASSWORD:?IBEX_AUTH_DB_PASSWORD is required; run make v1-secrets}
       IBEX_WORKER_DB_PASSWORD: ${IBEX_WORKER_DB_PASSWORD:?IBEX_WORKER_DB_PASSWORD is required; run make v1-secrets}
       IBEX_BOOTSTRAP_DB_PASSWORD: ${IBEX_BOOTSTRAP_DB_PASSWORD:?IBEX_BOOTSTRAP_DB_PASSWORD is required; run make v1-secrets}
+      IBEX_CONTEXT_DB_PASSWORD: ${IBEX_CONTEXT_DB_PASSWORD:?IBEX_CONTEXT_DB_PASSWORD is required; run make v1-secrets}
     # The binary accepts a bare positional command (`migrate provision`), which is
     # what the image entrypoint forwards here.
     command: ["provision"]
@@ -307,9 +308,20 @@ services:
       # intended; it is false (guard armed) by default.
       IBEX_BOOTSTRAP_ALLOW_SECOND_ORG: ${IBEX_BOOTSTRAP_ALLOW_SECOND_ORG:-false}
       # Optional per-agent memory token map; reconciled into service_token rows
-      # named memory-agent-service (one per org/agent pair) on each bootstrap run.
+      # named memory-agent-service (one per org/agent pair) and sealed into
+      # ibex_core.agent_memory_credentials on each bootstrap run (ADR-0108).
+      # When the sealing key below is configured, the default agent with no map
+      # entry gets an auto-minted, sealed per-agent token; archived/deleted
+      # agents are swept. Context and worker resolve the sealed rows in db mode
+      # and no longer receive the token values or these maps.
       IBEX_BOOTSTRAP_MEMORY_CREDENTIALS: ${IBEX_BOOTSTRAP_MEMORY_CREDENTIALS:-}
       IBEX_MEMORY_API_TOKEN: ${IBEX_MEMORY_API_TOKEN:?IBEX_MEMORY_API_TOKEN is required; run make v1-secrets}
+      # Dedicated AES-256-GCM key that seals per-agent memory credentials
+      # (ADR-0108). Separate from IBEX_CREDENTIALS_MASTER_KEY (provider keys,
+      # Auth-only). Held only by bootstrap, context and worker. Losing it makes
+      # the sealed rows undecryptable; --force preserves it.
+      IBEX_MEMORY_CREDENTIAL_KEY: ${IBEX_MEMORY_CREDENTIAL_KEY:?IBEX_MEMORY_CREDENTIAL_KEY is required; run make v1-secrets}
+      IBEX_MEMORY_CREDENTIAL_KEY_ID: ${IBEX_MEMORY_CREDENTIAL_KEY_ID:-v1}
       # Per-org AuthService credentials (ADR-0103): bootstrap stores only their
       # SHA-256 digests, bound to the bootstrapped organization and purpose.
       IBEX_AUTH_LIFECYCLE_TOKEN: ${IBEX_AUTH_LIFECYCLE_TOKEN:?IBEX_AUTH_LIFECYCLE_TOKEN is required; run make v1-secrets}
@@ -619,13 +631,23 @@ services:
       IBEX_WORKER_ENQUEUE_API_TOKEN: ${IBEX_WORKER_ENQUEUE_API_TOKEN:?IBEX_WORKER_ENQUEUE_API_TOKEN is required; run make v1-secrets}
       IBEX_WORKER_ENQUEUE_CLAIM_KEY: ${IBEX_WORKER_ENQUEUE_CLAIM_KEY:?IBEX_WORKER_ENQUEUE_CLAIM_KEY is required; run make v1-secrets}
       IBEX_WORKER_MEMORY_BASE_URL: http://memory:8005
-      IBEX_WORKER_MEMORY_API_TOKEN: ${IBEX_MEMORY_API_TOKEN:?IBEX_MEMORY_API_TOKEN is required; run make v1-secrets}
-      # Optional exact per-org/per-agent memory tokens for extraction writes
-      # (#1148); a non-empty map is exact-key-only and ignores the legacy token
-      # above. Include every served (org, agent) key.
+      # Per-agent memory credentials resolve from the sealed DB rows via the
+      # worker's existing ibex_worker login (ADR-0108). db mode refuses a
+      # non-empty credential map or legacy token; env mode requires the
+      # optional IBEX_WORKER_MEMORY_API_TOKEN/CREDENTIALS values below.
+      IBEX_WORKER_MEMORY_CREDENTIAL_SOURCE: ${IBEX_WORKER_MEMORY_CREDENTIAL_SOURCE:-db}
+      # Env-mode compatibility (source=env): default empty, so db mode still
+      # refuses any non-empty map/legacy token. Operators selecting env set
+      # these explicitly in .env.
+      IBEX_WORKER_MEMORY_API_TOKEN: ${IBEX_WORKER_MEMORY_API_TOKEN:-}
       IBEX_WORKER_MEMORY_CREDENTIALS: ${IBEX_WORKER_MEMORY_CREDENTIALS:-}
+      IBEX_MEMORY_CREDENTIAL_KEY: ${IBEX_MEMORY_CREDENTIAL_KEY:?IBEX_MEMORY_CREDENTIAL_KEY is required; run make v1-secrets}
+      IBEX_MEMORY_CREDENTIAL_KEY_ID: ${IBEX_MEMORY_CREDENTIAL_KEY_ID:-v1}
+      IBEX_WORKER_MEMORY_CREDENTIAL_LOOKUP_TIMEOUT_MS: ${IBEX_WORKER_MEMORY_CREDENTIAL_LOOKUP_TIMEOUT_MS:-250}
       # Optional JSON list of served scope objects for worker extraction:
-      # [{"org_id":"<uuid>","agent_id":"<uuid>"}]. Unset defaults to map keys.
+      # [{"org_id":"<uuid>","agent_id":"<uuid>"}]. In db mode unset is
+      # unrestricted over active DB rows (normal-operation policy, not a
+      # confidentiality boundary); an explicit list restricts selection.
       IBEX_WORKER_SERVED_SCOPES: ${IBEX_WORKER_SERVED_SCOPES:-}
       IBEX_ORG_DELETION_DEPLOYED_STORES: postgres,redis
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -673,13 +695,25 @@ services:
       IBEX_CONTEXT_POLICY_MIN_EPOCH: "1"
       IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS: ${IBEX_CONTEXT_POLICY_REVOKED_KEY_IDS:-}
       IBEX_CONTEXT_MEMORY_BASE_URL: http://memory:8005
-      IBEX_CONTEXT_MEMORY_API_TOKEN: ${IBEX_MEMORY_API_TOKEN:?IBEX_MEMORY_API_TOKEN is required; run make v1-secrets}
-      # Optional JSON list of per-org/per-agent memory credentials (#1148).
-      # A non-empty map is exact-key-only and ignores the legacy token above;
-      # include every served (org, agent) key.
+      # Per-(org, agent) memory credential lookup connects as its own least-
+      # privilege login and reads only through lookup_agent_memory_credential;
+      # the sealed row is opened with IBEX_MEMORY_CREDENTIAL_KEY (ADR-0108).
+      # db mode refuses a non-empty credential map or legacy token; env mode
+      # requires the optional IBEX_CONTEXT_MEMORY_API_TOKEN/CREDENTIALS below.
+      IBEX_CONTEXT_MEMORY_CREDENTIAL_SOURCE: ${IBEX_CONTEXT_MEMORY_CREDENTIAL_SOURCE:-db}
+      # Env-mode compatibility (source=env): default empty, so db mode still
+      # refuses any non-empty map/legacy token. Operators selecting env set
+      # these explicitly in .env.
+      IBEX_CONTEXT_MEMORY_API_TOKEN: ${IBEX_CONTEXT_MEMORY_API_TOKEN:-}
       IBEX_CONTEXT_MEMORY_CREDENTIALS: ${IBEX_CONTEXT_MEMORY_CREDENTIALS:-}
+      IBEX_CONTEXT_DATABASE_URL: postgres://ibex_context:${IBEX_CONTEXT_DB_PASSWORD:?IBEX_CONTEXT_DB_PASSWORD is required; run make v1-secrets}@postgres:5432/${POSTGRES_DB:-ibex}?sslmode=disable
+      IBEX_MEMORY_CREDENTIAL_KEY: ${IBEX_MEMORY_CREDENTIAL_KEY:?IBEX_MEMORY_CREDENTIAL_KEY is required; run make v1-secrets}
+      IBEX_MEMORY_CREDENTIAL_KEY_ID: ${IBEX_MEMORY_CREDENTIAL_KEY_ID:-v1}
+      IBEX_CONTEXT_MEMORY_CREDENTIAL_LOOKUP_TIMEOUT_MS: ${IBEX_CONTEXT_MEMORY_CREDENTIAL_LOOKUP_TIMEOUT_MS:-250}
       # Optional JSON list of served scope objects for retrieval:
-      # [{"org_id":"<uuid>","agent_id":"<uuid>"}]. Unset defaults to map keys.
+      # [{"org_id":"<uuid>","agent_id":"<uuid>"}]. In db mode unset is
+      # unrestricted over active DB rows (normal-operation policy, not a
+      # confidentiality boundary); an explicit list restricts selection.
       IBEX_CONTEXT_SERVED_SCOPES: ${IBEX_CONTEXT_SERVED_SCOPES:-}
       IBEX_CONTEXT_GRPC_SERVICE_TOKEN: ${IBEX_CONTEXT_GRPC_SERVICE_TOKEN:?IBEX_CONTEXT_GRPC_SERVICE_TOKEN is required; run make v1-secrets}
       # Keep server-side retrieval inside the proxy's 2 s client budget. The

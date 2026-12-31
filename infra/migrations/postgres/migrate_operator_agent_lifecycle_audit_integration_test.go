@@ -121,13 +121,19 @@ func (f *operatorAuditFixture) assertGrants(t *testing.T, ctx context.Context) {
 		t.Fatal("PUBLIC must not execute operator_agent_audit_append")
 	}
 	for _, role := range capabilityRoles {
+		want := role == "ibex_app"
+		if !roleExists(t, f.db, role) {
+			if want {
+				t.Fatalf("capability role %s is missing", role)
+			}
+			continue
+		}
 		var allowed bool
 		if err := f.db.QueryRowContext(ctx,
 			`SELECT has_function_privilege($1, $2, 'EXECUTE')`,
 			role, operatorAuditSignature).Scan(&allowed); err != nil {
 			t.Fatalf("has_function_privilege(%s): %v", role, err)
 		}
-		want := role == "ibex_app"
 		if allowed != want {
 			t.Fatalf("%s EXECUTE on %s = %v, want %v", role, operatorAuditSignature, allowed, want)
 		}

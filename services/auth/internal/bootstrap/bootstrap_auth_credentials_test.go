@@ -259,6 +259,7 @@ func TestCreateIdentityReconcilesAuthCredentials(t *testing.T) {
 	db := openFaultDB(t, faultConfig{rows: []faultRow{
 		identityRow(),
 		serviceTokenRow(outcomeInserted, uuid.NewString()),
+		agentMemorySweepRow(0, 0),
 		serviceCredentialRow(credentialOutcomeInserted, uuid.NewString()),
 		serviceCredentialRow(credentialOutcomeInserted, uuid.NewString()),
 	}})
@@ -270,8 +271,8 @@ func TestCreateIdentityReconcilesAuthCredentials(t *testing.T) {
 	if !result.AuthCredsManaged || !result.MemoryTokenManaged {
 		t.Fatalf("managed flags: auth=%v memory=%v", result.AuthCredsManaged, result.MemoryTokenManaged)
 	}
-	if queryCalls != 4 {
-		t.Fatalf("queries = %d, want 4 (identity, memory token, two credentials)", queryCalls)
+	if queryCalls != 5 {
+		t.Fatalf("queries = %d, want 5 (identity, memory token, sweep, two credentials)", queryCalls)
 	}
 }
 

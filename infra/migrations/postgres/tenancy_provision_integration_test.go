@@ -33,13 +33,16 @@ func TestProvisionSetsScramAndAllowsLogin(t *testing.T) {
 	assertScramVerifier(t, f, provisionCredential{
 		target: provisionTarget{role: "ibex_runtime"}, password: testcreds.RuntimeLoginTestPassword,
 	})
+	assertScramVerifier(t, f, provisionCredential{
+		target: provisionTarget{role: "ibex_context"}, password: testcreds.ContextLoginTestPassword,
+	})
 	assertRuntimeLogin(t, f, ctx, testcreds.RuntimeLoginTestPassword)
 }
 
-// assertCapabilityConnLimits checks all four login limits.
+// assertCapabilityConnLimits checks all five login limits.
 func assertCapabilityConnLimits(f *tenancyFixture, ctx context.Context, want int) {
 	f.t.Helper()
-	for _, name := range []string{"ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth"} {
+	for _, name := range []string{"ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth", "ibex_context"} {
 		f.assertConnLimit(ctx, connLimitCheck{spec: role(name), want: want})
 	}
 }
@@ -163,7 +166,7 @@ func TestTenancyDownUpCycle(t *testing.T) {
 	assertIndex(f, ctx, true)
 	assertUniquePrefixIndex(f, ctx, true)
 	assertServiceBypass(f, ctx, false)
-	assertCapabilityRoles(f, ctx, 5)
+	assertCapabilityRoles(f, ctx, 6)
 }
 
 // preServiceModelVersion is the last migration before the service-role wave:
@@ -229,7 +232,7 @@ func assertServiceBypass(f *tenancyFixture, ctx context.Context, want bool) {
 // assertCapabilityRoles checks how many capability roles exist.
 func assertCapabilityRoles(f *tenancyFixture, ctx context.Context, want int) {
 	f.t.Helper()
-	got := f.roleCount(ctx, roleSet{names: []string{"ibex_purge", "ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth"}})
+	got := f.roleCount(ctx, roleSet{names: []string{"ibex_purge", "ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth", "ibex_context"}})
 	if got != want {
 		f.t.Fatalf("capability roles = %d, want %d", got, want)
 	}
@@ -588,6 +591,30 @@ func driftCases() []driftCase {
 			f.exec(ctx, `GRANT ibex_evidence_relay TO ibex_auth`)
 			undoOnCleanup(f, `REVOKE ibex_evidence_relay FROM ibex_auth`)
 		}},
+		{"context reaching unlisted role", func(ctx context.Context, f *tenancyFixture) {
+			// ibex_context must hold no membership at all: a grant to a role
+			// outside the denylist is still refused.
+			f.exec(ctx, `CREATE ROLE drift_unlisted NOLOGIN`)
+			f.exec(ctx, `GRANT drift_unlisted TO ibex_context`)
+			undoOnCleanup(f,
+				`REVOKE drift_unlisted FROM ibex_context`,
+				`DROP ROLE IF EXISTS drift_unlisted`,
+			)
+		}},
+		{"context reaching app", func(ctx context.Context, f *tenancyFixture) {
+			// The context login reads only through its lookup definer. A
+			// membership in ibex_app would hand it tenant table access without
+			// the lookup guard.
+			f.exec(ctx, `GRANT ibex_app TO ibex_context`)
+			undoOnCleanup(f, `REVOKE ibex_app FROM ibex_context`)
+		}},
+		{"worker reaching context", func(ctx context.Context, f *tenancyFixture) {
+			// Both logins execute the lookup definer, but they are separate
+			// identities; a worker membership would let the worker connect as
+			// the context login.
+			f.exec(ctx, `GRANT ibex_context TO ibex_worker`)
+			undoOnCleanup(f, `REVOKE ibex_context FROM ibex_worker`)
+		}},
 	}
 }
 
@@ -602,7 +629,7 @@ func (f *tenancyFixture) exec(ctx context.Context, query string) {
 // assertRolesUnprovisioned proves the rollback left every role inert.
 func assertRolesUnprovisioned(t *testing.T, f *tenancyFixture, ctx context.Context) {
 	t.Helper()
-	for _, name := range []string{"ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth"} {
+	for _, name := range []string{"ibex_runtime", "ibex_worker", "ibex_bootstrap", "ibex_auth", "ibex_context"} {
 		var hasPassword bool
 		if err := f.db.QueryRowContext(ctx,
 			`SELECT rolpassword IS NOT NULL FROM pg_authid WHERE rolname = $1`, name).Scan(&hasPassword); err != nil {

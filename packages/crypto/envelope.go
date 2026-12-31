@@ -15,6 +15,9 @@ const (
 	DEKSize = 32
 	// MasterKeySize is the local KEK length.
 	MasterKeySize = 32
+
+	// gcmTagSize is the AES-GCM authentication tag length in bytes.
+	gcmTagSize = 16
 )
 
 var (
@@ -60,47 +63,18 @@ func ParseMasterKeyBase64(encoded string) (MasterKey, error) {
 }
 
 // Seal encrypts plaintext with a fresh DEK and wraps the DEK with master.
+// It is equivalent to SealWithAAD with a nil additional authenticated data.
 func Seal(master MasterKey, keyID string, plaintext []byte) (SealedBlob, error) {
-	if keyID == "" {
-		return SealedBlob{}, fmt.Errorf("crypto: encryption key id required")
-	}
-	dek := GenerateRandomBytes(DEKSize)
-	ct, err := gcmSeal(dek, plaintext)
-	if err != nil {
-		return SealedBlob{}, err
-	}
-	wrapped, err := gcmSeal(master[:], dek)
-	if err != nil {
-		return SealedBlob{}, err
-	}
-	return SealedBlob{
-		Ciphertext: ct,
-		WrappedDEK: wrapped,
-		KeyID:      keyID,
-	}, nil
+	return SealWithAAD(SealRequest{Master: master, KeyID: keyID, Plaintext: plaintext})
 }
 
-// Open unwraps the DEK with master and decrypts the ciphertext.
+// Open unwraps the DEK with master and decrypts the ciphertext with a nil AAD.
 func Open(master MasterKey, blob SealedBlob) ([]byte, error) {
-	if len(blob.Ciphertext) < NonceSizeGCM+aes.BlockSize || len(blob.WrappedDEK) < NonceSizeGCM+aes.BlockSize {
-		return nil, ErrInvalidSealedBlob
-	}
-	dek, err := gcmOpen(master[:], blob.WrappedDEK)
-	if err != nil {
-		return nil, ErrOpenFailed
-	}
-	if len(dek) != DEKSize {
-		return nil, ErrInvalidSealedBlob
-	}
-	plain, err := gcmOpen(dek, blob.Ciphertext)
-	if err != nil {
-		return nil, ErrOpenFailed
-	}
-	return plain, nil
+	return OpenWithAAD(OpenRequest{Master: master, Blob: blob})
 }
 
-func gcmSeal(key, plaintext []byte) ([]byte, error) {
-	block, err := aes.NewCipher(key)
+func gcmSeal(input gcmSealInput) ([]byte, error) {
+	block, err := aes.NewCipher(input.key)
 	if err != nil {
 		return nil, err
 	}
@@ -112,16 +86,16 @@ func gcmSeal(key, plaintext []byte) ([]byte, error) {
 		return nil, fmt.Errorf("crypto: unexpected GCM nonce size %d", aead.NonceSize())
 	}
 	nonce := GenerateRandomBytes(NonceSizeGCM)
-	out := make([]byte, 0, NonceSizeGCM+len(plaintext)+aead.Overhead())
+	out := make([]byte, 0, NonceSizeGCM+len(input.plaintext)+aead.Overhead())
 	out = append(out, nonce...)
-	return aead.Seal(out, nonce, plaintext, nil), nil
+	return aead.Seal(out, nonce, input.plaintext, input.aad), nil
 }
 
-func gcmOpen(key, blob []byte) ([]byte, error) {
-	if len(blob) < NonceSizeGCM {
+func gcmOpen(input gcmOpenInput) ([]byte, error) {
+	if len(input.blob) < NonceSizeGCM {
 		return nil, ErrInvalidSealedBlob
 	}
-	block, err := aes.NewCipher(key)
+	block, err := aes.NewCipher(input.key)
 	if err != nil {
 		return nil, err
 	}
@@ -129,6 +103,6 @@ func gcmOpen(key, blob []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	nonce := blob[:NonceSizeGCM]
-	return aead.Open(nil, nonce, blob[NonceSizeGCM:], nil)
+	nonce := input.blob[:NonceSizeGCM]
+	return aead.Open(nil, nonce, input.blob[NonceSizeGCM:], input.aad)
 }

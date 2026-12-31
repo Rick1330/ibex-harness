@@ -59,6 +59,7 @@ var (
 	execCalls       int
 	queryCalls      int
 	lastQueryValues []driver.NamedValue
+	queryLog        [][]driver.NamedValue
 )
 
 func init() { sql.Register("ibex-fault", faultDriver{}) }
@@ -100,6 +101,7 @@ func (faultConn) ExecContext(context.Context, string, []driver.NamedValue) (driv
 func (faultConn) QueryContext(_ context.Context, _ string, args []driver.NamedValue) (driver.Rows, error) {
 	queryCalls++
 	lastQueryValues = append([]driver.NamedValue(nil), args...)
+	queryLog = append(queryLog, append([]driver.NamedValue(nil), args...))
 	if fault.query != nil && queryCalls > fault.queryAfter {
 		return nil, fault.query
 	}
@@ -160,11 +162,13 @@ func openFaultDB(t *testing.T, cfg faultConfig) *sql.DB {
 	execCalls = 0
 	queryCalls = 0
 	lastQueryValues = nil
+	queryLog = nil
 	t.Cleanup(func() {
 		fault = faultConfig{}
 		execCalls = 0
 		queryCalls = 0
 		lastQueryValues = nil
+		queryLog = nil
 	})
 
 	db, err := sql.Open("ibex-fault", "")
@@ -226,6 +230,7 @@ func firstRunCreationRows() []faultRow {
 		organizationRow(true, nil),
 		identityRow(),
 		serviceTokenRow(outcomeInserted, uuid.NewString()),
+		agentMemorySweepRow(0, 0),
 	}
 }
 
@@ -307,5 +312,25 @@ func serviceCredentialRow(outcome, credentialID string) faultRow {
 	return faultRow{
 		columns: []string{"outcome", "credential_id"},
 		values:  []driver.Value{outcome, id},
+	}
+}
+
+// agentMemoryCredentialRow is the bootstrap_upsert_agent_memory_credential result.
+func agentMemoryCredentialRow(outcome, credentialTokenID string) faultRow {
+	var id driver.Value
+	if credentialTokenID != "" {
+		id = credentialTokenID
+	}
+	return faultRow{
+		columns: []string{"outcome", "credential_token_id"},
+		values:  []driver.Value{outcome, id},
+	}
+}
+
+// agentMemorySweepRow is the bootstrap_reconcile_agent_memory_credentials result.
+func agentMemorySweepRow(revoked, deleted int) faultRow {
+	return faultRow{
+		columns: []string{"revoked_count", "deleted_credentials"},
+		values:  []driver.Value{int64(revoked), int64(deleted)},
 	}
 }

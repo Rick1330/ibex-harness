@@ -15,7 +15,7 @@ Exact/near-dedup in services/memory is defense-in-depth for that residual case.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Protocol
 from uuid import UUID, uuid5
@@ -69,10 +69,10 @@ _MEMORY_CREDENTIAL_UNAVAILABLE = (
 @dataclass(frozen=True, slots=True)
 class MemoryHttpConfig:
     base_url: str
-    token: str
+    token: str = field(repr=False)
     timeout_seconds: float = 30.0
-    credentials: MemoryCredentialLookup | None = None
-    scope: ServedScope | None = None
+    credentials: MemoryCredentialLookup | None = field(default=None, repr=False)
+    scope: ServedScope | None = field(default=None, repr=False)
 
     def token_for(self, org_id: UUID, agent_id: UUID) -> str:
         """Exact scoped token; legacy only when the credential map is empty.

@@ -64,17 +64,20 @@ COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app/services/context
 
 COPY services/context/pyproject.toml services/context/uv.lock ./
+COPY packages/ibex_async_db /app/packages/ibex_async_db
 COPY packages/ibex_credentials /app/packages/ibex_credentials
 COPY packages/ibex_jcs /app/packages/ibex_jcs
 
 RUN mkdir -p /wheels \
+    && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_async_db \
     && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_credentials \
     && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_jcs \
     && uv sync --frozen --extra stubs --no-install-project --find-links /wheels \
+      --no-install-package ibex-async-db \
       --no-install-package ibex-credentials \
       --no-install-package ibex-jcs \
     && uv pip install --no-deps --no-index --find-links /wheels \
-      "ibex-credentials==0.1.0" "ibex-jcs==0.1.0"
+      "ibex-async-db==0.1.0" "ibex-credentials==0.1.0" "ibex-jcs==0.1.0"
 
 COPY packages/proto/proto /src/packages/proto/proto
 
@@ -105,18 +108,21 @@ WORKDIR /app/services/context
 
 # Copy only lockfile + project manifest first for layer cache efficiency.
 COPY services/context/pyproject.toml services/context/uv.lock ./
+COPY packages/ibex_async_db /app/packages/ibex_async_db
 COPY packages/ibex_credentials /app/packages/ibex_credentials
 COPY packages/ibex_jcs /app/packages/ibex_jcs
 
 # Install third-party dependencies from lockfile (wheels only — Sonar S8541).
 RUN mkdir -p /wheels \
+    && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_async_db \
     && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_credentials \
     && UV_NO_BUILD=0 uv build --wheel --out-dir /wheels /app/packages/ibex_jcs \
     && uv sync --frozen --no-build --no-install-project --find-links /wheels \
+      --no-install-package ibex-async-db \
       --no-install-package ibex-credentials \
       --no-install-package ibex-jcs \
     && uv pip install --no-deps --no-index --find-links /wheels \
-      "ibex-credentials==0.1.0" "ibex-jcs==0.1.0"
+      "ibex-async-db==0.1.0" "ibex-credentials==0.1.0" "ibex-jcs==0.1.0"
 
 # --------------------------------------------------------------------------- #
 # Stage 4 — runtime image                                                      #

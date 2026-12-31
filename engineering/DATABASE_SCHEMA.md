@@ -2135,6 +2135,25 @@ A memory forget tombstones PostgreSQL and writes a `memory_lifecycle_outbox` row
 
 ---
 
+#### Per-agent memory credentials (migrations `000103`, `000104`)
+
+##### `ibex_core.agent_memory_credentials` (migration `000103`)
+
+**Purpose.** Sealed per-`(org_id, agent_id)` memory service credentials (ADR-0108, issue #1148): one row per managed `memory-agent-service` token. The database stores only a wrapped DEK and ciphertext, never the plaintext token or a raw key; bootstrap seals the token and context/worker open it with `IBEX_MEMORY_CREDENTIAL_KEY`.
+
+**Key columns.** `token_id` (UUID PK, FK `ibex_core.tokens(id)` `ON DELETE CASCADE`), `org_id` (FK `organizations` `ON DELETE CASCADE`), `agent_id` (FK `(agent_id, org_id)` to `agents` `ON DELETE CASCADE`), `key_id` (1–64 chars matching `^[a-z0-9][a-z0-9._-]*$`), `wrapped_dek` (`bytea`, 60 bytes: nonce‖AES-GCM(KEK,DEK) over the canonical AAD), `ciphertext` (`bytea`, 29–512 bytes: nonce‖AES-GCM(DEK,token) over the same AAD), `created_at`, `updated_at` (trigger `set_updated_at()`). `UNIQUE (org_id, agent_id)` gives one sealed credential per agent and an org_id-leading index for purge; `token_id` is the primary key.
+
+**Tenancy.** RLS enabled and forced; policy `agent_memory_credentials_isolation` uses `ibex_core.rls_org_visible(org_id)` with `USING` and `WITH CHECK`. Only `ibex_service` holds table privileges (`SELECT, INSERT, UPDATE, DELETE`); `ibex_purge` holds `SELECT (org_id), DELETE` for the org-deletion purge; `PUBLIC` and every capability login have no table grant. Capability logins reach the table only through the `SECURITY DEFINER` functions below, owned by `ibex_service` with `SET search_path = ibex_core, pg_temp`:
+
+- `bootstrap_upsert_agent_memory_token(org, agent, hash, prefix, permissions)` (EXECUTE `ibex_bootstrap`): reconciles one active `service_token` / `memory-agent-service` row per `(org, agent)` (permissions must be 3, `user_id` NULL); outcomes `inserted`, `updated`, `org_missing`, `agent_invalid`, `agent_inactive`, `prefix_conflict`, `revoked_refused`. On `agent_inactive` it revokes the active managed row and deletes its sealed rows; on `revoked_refused` it deletes the sealed row for the revoked token. It never reactivates a revoked managed row.
+- `bootstrap_upsert_agent_memory_credential(token_id, org, agent, key_id, wrapped_dek, ciphertext)` (EXECUTE `ibex_bootstrap`): writes the sealed row only for the exact active managed token of an active, non-deleted agent in a non-deleted organization; deletes any stale sealed row for that `(org, agent)` with another token id; outcomes `inserted`, `updated`, `token_invalid`, `org_missing`, `agent_inactive`.
+- `bootstrap_reconcile_agent_memory_credentials(org)` (EXECUTE `ibex_bootstrap`): idempotent org-scoped sweep, run every bootstrap run. Revokes active managed tokens whose agent is missing/inactive/deleted and deletes sealed rows not backed by an active managed token for an active agent in an active organization; returns `(revoked_count, deleted_credentials)`.
+- `lookup_agent_memory_credential(org, agent)` (EXECUTE `ibex_context`, `ibex_worker`): exact active-credential reader returning `token_id, token_prefix, key_id, wrapped_dek, ciphertext`; NULL input returns zero rows; every token-model predicate (active org, active non-deleted agent, exact type/name/permissions, `user_id IS NULL`, not revoked, not expired) is enforced inside; more than one matching row raises `cardinality_violation` with a constant message.
+
+`ibex_context` is a capability login with `LOGIN`, no memberships, no table grants, `USAGE` on schema `ibex_core`, and `EXECUTE` only on `lookup_agent_memory_credential`. The partial index `idx_tokens_agent_memory_managed (org_id, agent_id) WHERE type = 'service_token' AND name = 'memory-agent-service' AND is_revoked = false` serves the managed-row lookup and sweep.
+
+---
+
 #### Usage export outbox (migration `000081`)
 
 ##### `ibex_core.usage_export_outbox` (migration `000081`)

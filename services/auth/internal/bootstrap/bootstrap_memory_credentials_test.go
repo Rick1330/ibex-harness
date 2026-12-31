@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"testing"
@@ -8,17 +9,35 @@ import (
 	"github.com/google/uuid"
 )
 
+// deterministicMemoryCredentialKey is 32 deterministic bytes (0..31),
+// shared by unit and integration tests. Production keys are random.
+func deterministicMemoryCredentialKey() string {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	return base64.StdEncoding.EncodeToString(key)
+}
+
+var testMemoryCredentialKeyBase64 = deterministicMemoryCredentialKey()
+
+func directCredentialConfig(bearer string) bootstrapConfig {
+	return bootstrapConfig{
+		MemoryCredentials:   rawEntry(testMemCredOrg, testMemCredAgent, bearer),
+		MemoryCredentialKey: testMemoryCredentialKeyBase64,
+	}
+}
+
 func TestLoadBootstrapConfigMemoryCredentialsValid(t *testing.T) {
-	org := "11111111-1111-4111-8111-111111111111"
-	agent := "22222222-2222-4222-8222-222222222222"
-	bearer := "ibex_pat_33333333-3333-4333-8333-333333333333_abcdefghijklmnop"
 	cfg, err := loadBootstrapConfig(mapGetenv(patFileEnv(t, map[string]string{
-		memoryCredentialsEnvVar: rawEntry(org, agent, bearer),
+		memoryCredentialsEnvVar:     rawEntry(testMemCredOrg, testMemCredAgent, testMemCredBearer),
+		memoryCredentialKeyEnvVar:   testMemoryCredentialKeyBase64,
+		memoryCredentialKeyIDEnvVar: "v1",
 	})))
 	if err != nil {
 		t.Fatalf("loadBootstrapConfig: %v", err)
 	}
-	assertConfigSingleMemoryCredential(t, cfg, bearer)
+	assertConfigSingleMemoryCredential(t, cfg, testMemCredBearer)
 }
 
 func assertConfigSingleMemoryCredential(t *testing.T, cfg bootstrapConfig, bearer string) {
@@ -50,12 +69,9 @@ func TestLoadBootstrapConfigMemoryCredentialsRejectsInvalid(t *testing.T) {
 }
 
 func TestLoadBootstrapConfigMemoryCredentialsRejectsLegacyCollision(t *testing.T) {
-	org := "11111111-1111-4111-8111-111111111111"
-	agent := "22222222-2222-4222-8222-222222222222"
-	bearer := "ibex_pat_33333333-3333-4333-8333-333333333333_abcdefghijklmnop"
 	_, err := loadBootstrapConfig(mapGetenv(patFileEnv(t, map[string]string{
-		"IBEX_MEMORY_API_TOKEN": bearer,
-		memoryCredentialsEnvVar: rawEntry(org, agent, bearer),
+		"IBEX_MEMORY_API_TOKEN": testMemCredBearer,
+		memoryCredentialsEnvVar: rawEntry(testMemCredOrg, testMemCredAgent, testMemCredBearer),
 	})))
 	if err == nil {
 		t.Fatal("legacy token collision accepted")
@@ -63,19 +79,15 @@ func TestLoadBootstrapConfigMemoryCredentialsRejectsLegacyCollision(t *testing.T
 	if !strings.Contains(err.Error(), "must differ from IBEX_MEMORY_API_TOKEN") {
 		t.Fatalf("collision error = %v", err)
 	}
-	assertNoSecretEcho(t, err, bearer)
+	assertNoSecretEcho(t, err, testMemCredBearer)
 }
 
 func TestPrepareAgentMemoryCredentialsDirectConfig(t *testing.T) {
-	org := "11111111-1111-4111-8111-111111111111"
-	agent := "22222222-2222-4222-8222-222222222222"
-	bearer := "ibex_pat_33333333-3333-4333-8333-333333333333_abcdefghijklmnop"
-	cfg := bootstrapConfig{MemoryCredentials: rawEntry(org, agent, bearer)}
-	prepared, err := prepareAgentMemoryCredentials(cfg)
+	prepared, err := prepareAgentMemoryCredentials(directCredentialConfig(testMemCredBearer))
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	assertPreparedSingleCredential(t, prepared, bearer)
+	assertPreparedSingleCredential(t, prepared, testMemCredBearer)
 }
 
 func assertPreparedSingleCredential(t *testing.T, prepared *memoryCredentialSet, bearer string) {
@@ -135,31 +147,26 @@ func TestPrepareAgentMemoryCredentialsRejectsInvalidRaw(t *testing.T) {
 }
 
 func TestPrepareAgentMemoryCredentialsRejectsLegacyCollision(t *testing.T) {
-	org := "11111111-1111-4111-8111-111111111111"
-	agent := "22222222-2222-4222-8222-222222222222"
-	bearer := "ibex_pat_33333333-3333-4333-8333-333333333333_abcdefghijklmnop"
-	cfg := bootstrapConfig{
-		MemoryCredentials: rawEntry(org, agent, bearer),
-		MemoryToken:       bearer,
-	}
+	cfg := directCredentialConfig(testMemCredBearer)
+	cfg.MemoryToken = testMemCredBearer
 	_, err := prepareAgentMemoryCredentials(cfg)
 	assertCredentialErrorContains(t, err, "must differ from IBEX_MEMORY_API_TOKEN")
-	assertNoSecretEcho(t, err, bearer)
+	assertNoSecretEcho(t, err, testMemCredBearer)
 }
 
 func TestPrepareAgentMemoryCredentialsUsesParsedSet(t *testing.T) {
-	orgID := uuid.MustParse("11111111-1111-4111-8111-111111111111")
-	agentID := uuid.MustParse("22222222-2222-4222-8222-222222222222")
-	bearer := "ibex_pat_33333333-3333-4333-8333-333333333333_abcdefghijklmnop"
+	orgID := uuid.MustParse(testMemCredOrg)
+	agentID := uuid.MustParse(testMemCredAgent)
 	cfg := bootstrapConfig{
-		MemoryCredentials: "not json",
+		MemoryCredentials:   "not json",
+		MemoryCredentialKey: testMemoryCredentialKeyBase64,
 		agentMemoryCredentials: &memoryCredentialSet{entries: []memoryCredentialEntry{{
-			orgID: orgID, agentID: agentID, token: bearer, prefix: "ibex_pat_33333333-3333-4333-8333-333333333333",
+			orgID: orgID, agentID: agentID, token: testMemCredBearer, prefix: testMemCredPrefix,
 		}}},
 	}
 	prepared, err := prepareAgentMemoryCredentials(cfg)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	assertPreparedSingleCredential(t, prepared, bearer)
+	assertPreparedSingleCredential(t, prepared, testMemCredBearer)
 }

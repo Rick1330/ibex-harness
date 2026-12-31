@@ -111,6 +111,7 @@ func ResetCapabilityRoles(ctx context.Context, db *sql.DB) {
 		`DROP ROLE IF EXISTS ibex_worker`,
 		`DROP ROLE IF EXISTS ibex_bootstrap`,
 		`DROP ROLE IF EXISTS ibex_auth`,
+		`DROP ROLE IF EXISTS ibex_context`,
 	} {
 		// nosemgrep: go_sql_rule-concat-sqli -- the statement is a compile-time literal from a fixed allowlist; no caller input reaches the SQL text.
 		_, _ = db.ExecContext(ctx, statement)

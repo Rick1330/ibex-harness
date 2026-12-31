@@ -107,8 +107,10 @@ file the running server may never have read. `make v1-secrets` alone rewrites th
 server keeps the previous password until `make v1-up` applies the digest. If the engine bind-mounts the file secret
 (a live view), a rotation before `make v1-up` can mark `redis` unhealthy until the recreate; if it copies the secret at
 create time, the container keeps the old copy. The `.env` also carries the
-four capability-login passwords `IBEX_RUNTIME_DB_PASSWORD`, `IBEX_AUTH_DB_PASSWORD`, `IBEX_WORKER_DB_PASSWORD` and
-`IBEX_BOOTSTRAP_DB_PASSWORD`; `migrate provision` is their only writer. `make v1-up` rebuilds the
+five capability-login passwords `IBEX_RUNTIME_DB_PASSWORD`, `IBEX_AUTH_DB_PASSWORD`, `IBEX_WORKER_DB_PASSWORD`,
+`IBEX_BOOTSTRAP_DB_PASSWORD` and `IBEX_CONTEXT_DB_PASSWORD`, plus the dedicated per-agent memory credential sealing
+key `IBEX_MEMORY_CREDENTIAL_KEY` (ADR-0108); `migrate provision` is the capability passwords' only writer, and
+`bash infra/scripts/gen-v1-secrets.sh --force` preserves the sealing key. `make v1-up` rebuilds the
 application images, starts the profile, waits until every required service reports healthy (up to TEI's two-hour
 first-start window; override with `IBEX_V1_HEALTH_ATTEMPTS`), and prints the URL plus the PAT hint. `make v1-down` stops it without deleting volumes; `make v1-migrate` re-runs the one-shot migration
 service and `make v1-provision` re-runs the one-shot capability-login provisioning service; `make v1-logs` and
@@ -140,34 +142,40 @@ Over-limit responses are 429 `RATE_LIMITED` with `Retry-After`.
 
 **Three one-shots, in start order: `migrate`, `provision`, `bootstrap`.** `provision` runs `migrate provision` from the
 same `infra/migrations/Dockerfile` and the same owner DSN as `migrate`. In one transaction it writes one SCRAM verifier
-per capability login — `ibex_runtime`, `ibex_auth`, `ibex_worker` and `ibex_bootstrap`, which the migrations create
-inert with no password and `CONNECTION LIMIT 0` — and lifts that connection limit. It reads the four secrets from the
-profile `.env` and fails the transaction when one is missing, not printable ASCII without spaces, not pairwise
-distinct, or equal to the owner credential, because credential reuse would silently collapse two roles into one. It
-then asserts the postcondition before committing: every one of the four is a non-superuser login with `NOBYPASSRLS`,
-`NOINHERIT`, `NO CREATEDB`, `NO CREATEROLE`, `CONNECTION LIMIT -1` and no expired validity; `ibex_runtime` and
-`ibex_auth` reach `ibex_app`, `ibex_worker` reaches `ibex_app`, `ibex_purge` and the NOLOGIN `ibex_usage_export`
-delivery capability, `ibex_bootstrap` reaches nothing, and every login is refused any role it does not require
-(`ibex_service`, `ibex_purge`, `ibex_bootstrap`, `ibex_auth`, `ibex_usage_export`). A stray `GRANT` fails
+per capability login — `ibex_runtime`, `ibex_auth`, `ibex_worker`, `ibex_bootstrap` and `ibex_context`, which the
+migrations create inert with no password and `CONNECTION LIMIT 0` — and lifts that connection limit. It reads the five
+secrets from the profile `.env` and fails the transaction when one is missing, not printable ASCII without spaces, not
+pairwise distinct, or equal to the owner credential, because credential reuse would silently collapse two roles into
+one. It then asserts the postcondition before committing: every one of the five is a non-superuser login with
+`NOBYPASSRLS`, `NOINHERIT`, `NO CREATEDB`, `NO CREATEROLE`, `CONNECTION LIMIT -1` and no expired validity;
+`ibex_runtime` and `ibex_auth` reach `ibex_app`, `ibex_worker` reaches `ibex_app`, `ibex_purge` and the NOLOGIN
+`ibex_usage_export` delivery capability, `ibex_bootstrap` reaches nothing, `ibex_context` has no table grant (its only
+read path is EXECUTE on `ibex_core.lookup_agent_memory_credential`), and every login is refused any role it does not
+require (`ibex_service`, `ibex_purge`, `ibex_bootstrap`, `ibex_auth`, `ibex_usage_export`). A stray `GRANT` fails
 provisioning instead of widening a login. `bootstrap` (the identity one-shot) runs last.
 
 **A failed `provision` is a half-up profile, by design.** `bootstrap`, `auth`, `proxy`, `api`, `memory` and `worker`
 wait on `provision` completing rather than on `migrate` alone, so a non-zero exit leaves Postgres, Redis, the edge, the
 `migrate` one-shot and the console up — the published port is listening and the console has no upstream — while none
-of the six gated services started. That is the safe half: no request is answered and there is no partial identity. It
+of the gated services started and context gates transitively through proxy/memory/bootstrap. That is the safe half:
+no request is answered and there is no partial identity. It
 is also the confusing half, because the datastores report healthy while the profile does nothing; read `make v1-ps`
 for the `provision` exit code before reading any other service's state. `make v1-provision` rebuilds the one-shot's
 image and re-runs it, honouring `depends_on`, so the credential write is repaired without a teardown.
 
-**Every application service connects on its capability login.** The profile's six application DSNs name the login
-directly: `bootstrap` uses `ibex_bootstrap` (`:268`), `auth` uses `ibex_auth` (`:306`), `proxy`, `api` and `memory` use
-`ibex_runtime` (`:349`, `:405`, `:452`), and `worker` uses `ibex_worker` (`:548`). Each long-running service asserts the connection
-login at startup and refuses to run on the owner or a superuser, so a DSN that authenticates successfully on the wrong
-identity fails the start rather than opening an unfiltered read: `services/proxy/internal/bootstrap/postgres.go`:280-306,
-`services/auth/cmd/auth/login.go`:57-84, `services/api/app/db.py`:46-80,
-`services/memory/app/capability_login.py`:41-72, `services/worker/app/db.py`:112-148. Only `migrate` (`:209`) and
-`provision` (`:239`) keep the owner DSN, because provision writes each capability role's password and migrations create
-cluster-global roles. Row-level security therefore applies to every application statement.
+**Every application service connects on its capability login.** The profile's seven application DSNs name the login
+directly: `bootstrap` uses `ibex_bootstrap` (`POSTGRES_DSN`), `auth` uses `ibex_auth` (`POSTGRES_DSN`), `proxy` uses
+`ibex_runtime` (`POSTGRES_DSN`), `api` and `memory` use `ibex_runtime` (`IBEX_API_DATABASE_URL`,
+`IBEX_MEMORY_DATABASE_URL`), `worker` uses `ibex_worker` (`POSTGRES_DSN`, also the DB credential lookup login), and
+`context` uses `ibex_context` (`IBEX_CONTEXT_DATABASE_URL`, credential lookup only, ADR-0108). Each long-running
+service asserts the connection login at startup and refuses to run on the owner or a superuser, so a DSN that
+authenticates successfully on the wrong identity fails the start rather than opening an unfiltered read:
+`services/proxy/internal/bootstrap/postgres.go`:280-306, `services/auth/cmd/auth/login.go`:57-84,
+`services/api/app/db.py`:46-80, `services/memory/app/capability_login.py`:41-72,
+`services/worker/app/db.py`:112-148, and the context DB credential store's login assertion at pool start. Only
+`migrate` and `provision` (`POSTGRES_MIGRATE_DSN`) keep the owner DSN, because provision writes each capability role's
+password and migrations create cluster-global roles. Row-level security therefore applies to every application
+statement.
 
 Live-proven on 2026-11-15: all 13 health-checked containers came up healthy, no application connection is `ibex`, an
 unpinned cross-tenant read on `ibex_runtime` raises SQLSTATE `42501`, and a route-level cross-tenant request returns
@@ -229,9 +237,16 @@ scoped `service_token` (`MemoryRead|MemoryWrite`) used by context and worker; re
 owner and agent and fails closed when either is missing. The committed `seed_dev.sql` token is **not** used. The
 optional `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` list reconciles one additional `service_token` row per `(org, agent)`
 named `memory-agent-service` (permissions 3, `user_id` NULL, active-agent-only; a first run with entries is refused
-until the organization exists). Mint entries with `infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID` and put
-the same token values in `IBEX_CONTEXT_MEMORY_CREDENTIALS` and `IBEX_WORKER_MEMORY_CREDENTIALS`; removing an entry from
-the bootstrap map does not revoke its row, and a revoked row is refused until explicitly deleted.
+until the organization exists) and seals each token into `ibex_core.agent_memory_credentials` under
+`IBEX_MEMORY_CREDENTIAL_KEY` (ADR-0108, migration `000103`). When the key is configured, bootstrap also auto-mints and
+seals a token for the default agent if the map has no entry for it, and each run sweeps inactive/deleted agents. Mint
+entries with `infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID`. In the v1 profile context and worker use
+`IBEX_CONTEXT_MEMORY_CREDENTIAL_SOURCE=db` / `IBEX_WORKER_MEMORY_CREDENTIAL_SOURCE=db` and resolve the exact
+`(org, agent)` sealed row from the database, so no token values are placed in context/worker env maps; those maps
+(`IBEX_CONTEXT_MEMORY_CREDENTIALS`, `IBEX_WORKER_MEMORY_CREDENTIALS`) are legacy `env`-mode only and are refused in
+`db` mode. Removing an entry for an active agent from the bootstrap map does not revoke its row; archive/delete
+revokes immediately and the next bootstrap reconcile sweeps inactive agents, and a revoked row is refused until
+explicitly deleted.
 
 **A second consumer sets its own bootstrap directory.** The mount above is `${IBEX_V1_BOOTSTRAP_DIR:-./bootstrap}`. The
 one-shot writes the installation's only admin PAT there, so a second consumer of the same profile in the same checkout —
@@ -1232,7 +1247,7 @@ Deployments are paused if:
 
 The supported v1 model is **one active credential value at a time** with no overlap window. Rotation is a coordinated recreation of every holder container with the updated configuration; the old value is invalid immediately. In the v1-single-node profile, run `make v1-up` after changing the env file so Compose recreates changed containers; plain `docker compose restart` does not apply env changes. Other deployments must recreate affected containers through their deployment tooling. See [runbooks/RUNBOOK-credential-rotation.md](runbooks/RUNBOOK-credential-rotation.md).
 
-- Service-to-service tokens (`IBEX_AUTH_LIFECYCLE_TOKEN`, `IBEX_AUTH_ISSUE_TOKEN`, `IBEX_CONTEXT_GRPC_SERVICE_TOKEN`, `IBEX_WORKER_ENQUEUE_API_TOKEN` / `IBEX_WORKER_ENQUEUE_CLAIM_KEY`, `IBEX_MEMORY_API_TOKEN`) are single active values; update all consumers and recreate their containers together with the updated configuration, and plan for rejected requests while the recreation is incomplete. Per-org AuthService credentials are stored only as SHA-256 digests in `ibex_core.service_credentials` (one active row per `(org, purpose)`; `IBEX_AUTH_*_TOKEN` is held by bootstrap and API, never Auth); rotate by updating the pair, rerunning bootstrap for that org, and recreating API/Auth together, and add per-org entries through `IBEX_API_AUTH_CREDENTIALS` when serving more than the bootstrap org (a non-empty map is exact-org-only and ignores the legacy pair, so include every served org; the legacy pair is used only when the map is empty). Per-agent context credentials in `IBEX_CONTEXT_MEMORY_CREDENTIALS` are looked up by exact `(org, agent)`: a non-empty map is exact-key-only and ignores `IBEX_CONTEXT_MEMORY_API_TOKEN`, so include every served key and a missing key fails closed with `memory_credential_unavailable`; the legacy token is used only when the map is empty or absent. Rotate by minting a fresh agent-bound token, updating the map and recreating context, then revoking the old token. Worker extraction writes use the same exact-key model through `IBEX_WORKER_MEMORY_CREDENTIALS` (a non-empty map is exact-key-only and ignores the legacy `IBEX_WORKER_MEMORY_API_TOKEN`; the legacy token is used only when the map is empty or absent, and a miss fails with `MemoryCredentialUnavailable` before HTTP), so rotate and recreate the worker alongside context. Agent archive/delete revokes tokens bound to that agent in the same transaction. See `runbooks/RUNBOOK-credential-rotation.md`.
+- Service-to-service tokens (`IBEX_AUTH_LIFECYCLE_TOKEN`, `IBEX_AUTH_ISSUE_TOKEN`, `IBEX_CONTEXT_GRPC_SERVICE_TOKEN`, `IBEX_WORKER_ENQUEUE_API_TOKEN` / `IBEX_WORKER_ENQUEUE_CLAIM_KEY`, `IBEX_MEMORY_API_TOKEN`) are single active values; update all consumers and recreate their containers together with the updated configuration, and plan for rejected requests while the recreation is incomplete. Per-org AuthService credentials are stored only as SHA-256 digests in `ibex_core.service_credentials` (one active row per `(org, purpose)`; `IBEX_AUTH_*_TOKEN` is held by bootstrap and API, never Auth); rotate by updating the pair, rerunning bootstrap for that org, and recreating API/Auth together, and add per-org entries through `IBEX_API_AUTH_CREDENTIALS` when serving more than the bootstrap org (a non-empty map is exact-org-only and ignores the legacy pair, so include every served org; the legacy pair is used only when the map is empty). Per-agent context and worker memory credentials resolve in the default `db` mode through `ibex_core.lookup_agent_memory_credential` (ADR-0108): bootstrap reconciles the managed `memory-agent-service` row and seals the token into `ibex_core.agent_memory_credentials` under the dedicated `IBEX_MEMORY_CREDENTIAL_KEY` (separate from `IBEX_CREDENTIALS_MASTER_KEY`; held only by bootstrap, context, and worker). Context and worker select the exact `(org, agent)` row with no env map and no env/legacy fallback, and a missing/unreadable/tampered row fails closed with `memory_credential_unavailable` / `MemoryCredentialUnavailable`. Rotate an agent credential by generating a fresh entry with `infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID`, replacing its entry in `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS`, and rerunning bootstrap (`make v1-up`): bootstrap updates the row's hash/prefix and re-seals, so the old token stops validating immediately. Agent archive/delete revokes tokens bound to that agent in the same transaction and the next bootstrap sweep deletes the sealed row; paused/suspended agents keep their managed token and sealed row (lookups return zero rows until reactivation). To rotate `IBEX_MEMORY_CREDENTIAL_KEY`, first compare the active rows in `ibex_core.agent_memory_credentials` (`SELECT org_id, agent_id, key_id FROM ibex_core.agent_memory_credentials ORDER BY org_id, agent_id;`) with `IBEX_BOOTSTRAP_MEMORY_CREDENTIALS` and generate a fresh map entry with `infra/scripts/gen-v1-memory-credential.sh ORG_ID AGENT_ID` for every active agent missing one (non-default active agents otherwise keep sealed rows under the old key); then set the new key/key-id, rerun bootstrap to re-seal all managed entries and the auto-minted default agent, then recreate context and worker with the new key; `bash infra/scripts/gen-v1-secrets.sh --force` preserves the key, and losing it makes every sealed row undecryptable (fail closed). Legacy `env` mode (`IBEX_CONTEXT_MEMORY_CREDENTIALS` / `IBEX_WORKER_MEMORY_CREDENTIALS` plus the single tokens) remains available in code for compatibility with its exact-key-only rule. See `runbooks/RUNBOOK-credential-rotation.md`.
 - JWT signing keys: Auth has one active signing key and emits `kid=v1` today; Auth verifies only its single active public key. The API-local RS256 verifier checks `kid == JWT_KEY_ID` and accepts any matching key in a concatenated PEM, so **replace** the API public PEM with the single new public key and do **not append old keys** as a grace mechanism. There is no supported previous-key grace window or keyset; a coordinated Auth+API container recreation with the updated configuration is required, old tokens fail at Auth outside development, and existing sessions/refresh tokens require re-authentication. The supported v1-single-node profile configures JWT keys only as mounted file secrets (`infra/compose/v1-single-node/secrets/jwt_private.pem` and `jwt_public.pem`); its `.env` sets no inline JWT PEM variables. Mounted JWT key files need explicit recreation: `make v1-up` alone does not recreate on file-content changes; stop with `make v1-down` (volumes preserved), replace both files, then run `make v1-up` to create fresh containers. Other deployments whose container environment sets inline `JWT_PRIVATE_KEY_PEM`/`DASHBOARD_JWT_PUBLIC_KEYS_PEM` must update env/deployment config and recreate Auth and API through their own tooling; other deployments using file mounts must explicitly force-recreate after replacing files.
 - Automatic 24h rotation, overlapping rotation, and zero-downtime keyset grace are **not implemented**; treat them as future work, not current deployment behavior.
 

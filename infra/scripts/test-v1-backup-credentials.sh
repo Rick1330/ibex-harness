@@ -2,7 +2,7 @@
 # test-v1-backup-credentials.sh — regression tests for the v1 backup-repository
 # credential chain.
 #
-# Eleven properties are guarded here because each protects a secret the profile
+# Twelve properties are guarded here because each protects a secret the profile
 # cannot regenerate on its own:
 #
 #   1. gen-v1-secrets.sh never loses or silently replaces
@@ -46,6 +46,9 @@
 #      data loss the operator discovers when a provider call fails.
 #  11. --rotate-master-key rotates it, warns that every affected org must
 #      re-submit its provider key, and prints neither the old nor the new value.
+#  12. --force preserves IBEX_MEMORY_CREDENTIAL_KEY (ADR-0108). It seals the
+#      per-agent memory credential rows, so a regenerated value makes every
+#      sealed row undecryptable and the DB lookup fails closed.
 #
 # The render guard runs on every supported provider. Compose v2 renders JSON;
 # standalone podman-compose renders YAML only, so its output is converted with
@@ -192,7 +195,10 @@ fi
 cipher="$(env_read PGBACKREST_REPO1_CIPHER_PASS)"
 [[ "$cipher" =~ ^[0-9a-f]{64}$ ]] || fail "fresh install: no 64-hex repository passphrase was generated"
 [[ "$(stat -c %a "$IBEX_V1_ENV_FILE")" == "600" ]] || fail "fresh install: .env is not mode 600"
-pass "fresh install generates a repository passphrase"
+memory_key="$(env_read IBEX_MEMORY_CREDENTIAL_KEY)"
+[[ "$(printf '%s' "$memory_key" | base64 -d | wc -c | tr -d ' ')" == "32" ]] \
+  || fail "fresh install: IBEX_MEMORY_CREDENTIAL_KEY is not 32 raw bytes"
+pass "fresh install generates a repository passphrase and memory credential key"
 
 # --- case 2: --force preserves the existing passphrase ---------------------
 
@@ -1013,6 +1019,51 @@ if grep -qF -- "$master" "$dir/out.log" || grep -qF -- "$rotated" "$dir/out.log"
   fail "master key rotation: a key value was printed"
 fi
 pass "--rotate-master-key rotates explicitly, warns, and never prints the key"
+
+# --- case 2f: --force preserves the memory credential key ------------------
+#
+# IBEX_MEMORY_CREDENTIAL_KEY seals ibex_core.agent_memory_credentials
+# (ADR-0108). Regenerating it under --force would leave every sealed row
+# undecryptable and make the context/worker DB lookup fail closed.
+
+dir="$WORK/memory-credential-key"
+gen_env "$dir"
+cipher="$(new_cipher)"
+memory_key="$(openssl rand -base64 32 | tr -d '\n')"
+printf 'PGBACKREST_REPO1_CIPHER_PASS=%s\nIBEX_MEMORY_CREDENTIAL_KEY=%s\n' \
+  "$cipher" "$memory_key" >"$IBEX_V1_ENV_FILE"
+chmod 0600 "$IBEX_V1_ENV_FILE"
+if ! bash "$GEN" --force >"$dir/out.log" 2>&1; then
+  cat "$dir/out.log" >&2
+  fail "memory credential key: --force exited non-zero"
+fi
+[[ "$(env_read IBEX_MEMORY_CREDENTIAL_KEY)" == "$memory_key" ]] \
+  || fail "memory credential key: --force rotated IBEX_MEMORY_CREDENTIAL_KEY"
+grep -q 'memory credential key preserved' "$dir/out.log" \
+  || fail "memory credential key: --force did not say the key was preserved"
+if grep -qF -- "$memory_key" "$dir/out.log"; then
+  fail "memory credential key: --force printed the key value"
+fi
+pass "--force keeps the memory credential key"
+
+# --- case 2g: --force preserves a custom memory credential key id -----------
+
+dir="$WORK/memory-credential-key-id"
+gen_env "$dir"
+cipher="$(new_cipher)"
+memory_key="$(openssl rand -base64 32 | tr -d '\n')"
+printf 'PGBACKREST_REPO1_CIPHER_PASS=%s\nIBEX_MEMORY_CREDENTIAL_KEY=%s\nIBEX_MEMORY_CREDENTIAL_KEY_ID=custom-v2\n' \
+  "$cipher" "$memory_key" >"$IBEX_V1_ENV_FILE"
+chmod 0600 "$IBEX_V1_ENV_FILE"
+if ! bash "$GEN" --force >"$dir/out.log" 2>&1; then
+  cat "$dir/out.log" >&2
+  fail "memory credential key id: --force exited non-zero"
+fi
+[[ "$(env_read IBEX_MEMORY_CREDENTIAL_KEY_ID)" == "custom-v2" ]] \
+  || fail "memory credential key id: --force reset IBEX_MEMORY_CREDENTIAL_KEY_ID"
+grep -q 'memory credential key id preserved' "$dir/out.log" \
+  || fail "memory credential key id: --force did not say the key id was preserved"
+pass "--force keeps a custom memory credential key id"
 
 # --- case 3: explicit rotation without the override is refused -------------
 
