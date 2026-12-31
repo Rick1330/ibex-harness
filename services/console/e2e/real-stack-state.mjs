@@ -8,7 +8,8 @@
  * resolves the same id while a new launcher always publishes a new one.
  *
  * Nothing here holds a secret: the PAT is published as the 0600 file path the
- * bootstrap wrote, never as the token itself.
+ * bootstrap wrote, and the TOTP enrollment URI as its 0600 file path, never as
+ * the token or secret itself.
  */
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -94,7 +95,8 @@ export function deleteLauncherMarkerIfUnchanged(path, expectedContent) {
  * written. The create is exclusive, and an existing marker is ownership held by
  * someone else until its pid + start time prove that launcher is gone: the same
  * guard the Auth freeze marker uses. Without this, a second nondev launcher
- * sharing `--state-dir` would overwrite the live run's lifecycle token.
+ * sharing `--state-dir` would overwrite the live run's per-tenant lifecycle
+ * token files.
  *
  * On a host without /proc the start time is unavailable, so the marker records
  * `launcherStartTime: null` and the claim proceeds on pid liveness instead of
@@ -205,6 +207,10 @@ function tenantState(tenant) {
     sessionId: tenant.sessionId,
     sessionExternalId: tenant.sessionExternalId,
     patFile: tenant.patFile,
+    // The nondev launcher enrolls each owner and publishes the 0600 URI file
+    // path only; the URI itself (and its shared secret) stays in that file.
+    ...(tenant.totpUriFile ? { totpUriFile: tenant.totpUriFile } : {}),
+    ...(tenant.totpEnrolled === true ? { totpEnrolled: true } : {}),
   }
 }
 
@@ -231,6 +237,7 @@ export function writeState(file, { runId, baseURL, apiOrigin, profile, authPid, 
       ? {
           profile,
           environment: NONDEV_ENVIRONMENT,
+          totpEnabled: true,
           authPid,
           // The freeze marker records these so another launcher can tell a live
           // run that owns its freeze from a hard-killed one that abandoned it.

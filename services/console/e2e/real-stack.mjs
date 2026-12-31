@@ -27,7 +27,9 @@
  *
  * `IBEX_REAL_PROFILE=nondev` switches the same fixture to the Auth-owned session
  * profile: staging AuthService and API, RS256 session issuance over TLS gRPC to
- * AuthService, and a real Redis. The default `development` profile is unchanged.
+ * AuthService, TOTP step-up enabled with both owner accounts enrolled through
+ * the internal `totp-enroll` CLI before the API starts, and a real Redis. The
+ * default `development` profile is unchanged.
  *
  * Prerequisites: `pnpm install` at the repository root (the Console needs its
  * node_modules), `go`, `buf`, `uv`, `openssl`, and either Podman + Compose or a
@@ -71,6 +73,8 @@ import {
   discardRedisOwnerMarker,
   frozenAuthMismatch,
   generateNonDevMaterial,
+  generateTenantAuthCredentials,
+  apiAuthCredentialsJson as buildApiAuthCredentialsJson,
   isAuthServerCommandLine,
   pidIsAlive,
   processIdentity,
@@ -88,6 +92,7 @@ import {
   sleep,
   waitForProcessGone,
   writeRedisOwnerMarker,
+  writeTenantLifecycleTokenFiles,
 } from "./real-stack-nondev.mjs"
 import {
   assertRedisLoopback,
@@ -108,6 +113,7 @@ import {
   writeState,
 } from "./real-stack-state.mjs"
 import { bootstrapTenant, buildTenants, seedTenants } from "./real-stack-tenants.mjs"
+import { enrollTotpForTenants } from "./real-stack-totp.mjs"
 
 // Re-exported so the unit test and the freeze proofs keep one import surface.
 export {
@@ -192,8 +198,8 @@ let keepAlive
 // IBEX_REAL_PROFILE selects the session profile. `development` keeps the
 // historical HMAC-provisional stack; `nondev` boots the Auth-owned RS256 path.
 let profile = "development"
-let authIssueToken = ""
-let authLifecycleToken = ""
+let apiAuthCredentialsJson = ""
+let credentialsMasterKey = ""
 let dashboardCsrfSecret = ""
 let operatorCursorSecret = ""
 let redisUrl = ""
@@ -707,8 +713,7 @@ function nonDevAuthEnv(authDsn) {
     policySigningKeyFile,
     grpcCertFile,
     grpcKeyFile,
-    authIssueToken,
-    authLifecycleToken,
+    credentialsMasterKey,
   })
 }
 
@@ -758,8 +763,7 @@ function nonDevApiEnv(runtimeDsn) {
     runtimeDatabaseUrl: asyncDsn(runtimeDsn),
     authGrpcPort: AUTH_GRPC_PORT,
     tlsCert,
-    authIssueToken,
-    authLifecycleToken,
+    authCredentialsJson: apiAuthCredentialsJson,
     operatorCursorSecret,
     dashboardCsrfSecret,
     sessionPublicKeyFile,
@@ -934,12 +938,11 @@ async function main() {
         tlsKey,
       },
     })
-    authIssueToken = material.authIssueToken
-    authLifecycleToken = material.authLifecycleToken
+    credentialsMasterKey = material.credentialsMasterKey
     dashboardCsrfSecret = material.dashboardCsrfSecret
     operatorCursorSecret = material.operatorCursorSecret
     log(
-      "nondev: generated RS256 session key, policy signing key, gRPC leaf, and distinct service tokens",
+      "nondev: generated RS256 session key, policy signing key, gRPC leaf, TOTP master key, and per-org Auth service credentials",
     )
   }
   await migrateAndProvision(ownerDsn)
@@ -951,16 +954,48 @@ async function main() {
 
   const suffix = `${Date.now().toString(36)}${process.pid.toString(36)}`.replace(/[^a-z0-9]/g, "")
   const bootstrapDsn = withLogin(ownerDsn, "ibex_bootstrap", BOOTSTRAP_LOGIN_PASSWORD)
-  const tenants = buildTenants(suffix, stateDir).map((tenant) =>
-    bootstrapTenant(tenant, bootstrapDsn, { run, fail, log, repoRoot }),
+  const tenantDefinitions = buildTenants(suffix, stateDir)
+  // Per-org Auth service credentials are minted only for nondev; development
+  // supplies no pair so bootstrap skips credential reconciliation.
+  const tenantAuth =
+    profile === "nondev" ? generateTenantAuthCredentials(tenantDefinitions) : {}
+  if (profile === "nondev") {
+    // Per-tenant lifecycle credentials for the real-auth-session org-fence
+    // probe; written 0600 and never published to state or logs.
+    writeTenantLifecycleTokenFiles(stateDir, tenantDefinitions, tenantAuth)
+  }
+  const tenants = tenantDefinitions.map((tenant) =>
+    bootstrapTenant(tenant, bootstrapDsn, {
+      run,
+      fail,
+      log,
+      repoRoot,
+      auth: profile === "nondev" ? tenantAuth[tenant.key] : undefined,
+    }),
   )
   seedTenants(ownerDsn, tenants, { run, stateDir, apiDir, seedHelper })
+  if (profile === "nondev") {
+    apiAuthCredentialsJson = buildApiAuthCredentialsJson(tenants, tenantAuth)
+  }
   publishState(tenants)
   log(`tenants: seeded sessions and memories for ${tenants.map((t) => t.key).join(", ")}`)
 
   await startAuth(withLogin(ownerDsn, "ibex_auth", AUTH_LOGIN_PASSWORD))
   if (shuttingDown) return
-  if (profile === "nondev") publishState(tenants)
+  if (profile === "nondev") {
+    const enrolled = enrollTotpForTenants({
+      run,
+      fail,
+      log,
+      repoRoot,
+      stateDir,
+      authGrpcAddr: `127.0.0.1:${AUTH_GRPC_PORT}`,
+      caFile: tlsCert,
+      tenants,
+    })
+    if (shuttingDown) return
+    publishState(enrolled)
+  }
   await startApi(withLogin(ownerDsn, "ibex_runtime", RUNTIME_LOGIN_PASSWORD))
   if (shuttingDown) return
   await startConsole()
