@@ -5,6 +5,7 @@ import {
   MEMORY_SOURCE_LABELS,
   MEMORY_STATUS_LABELS,
   MEMORY_VISIBILITY_LABELS,
+  memorySessionHref,
 } from "@/lib/memory-list"
 import type { ProposedMemoryEvent, ProposedMemoryLineage } from "@/lib/v2-contracts"
 import type { MemoryRetrievalRow } from "@/lib/memory-content"
@@ -43,7 +44,7 @@ import type {
 export type MemoryTabId = "overview" | "history" | "retrievals" | "lineage" | "evidence"
 
 export const MEMORY_TABS: { id: MemoryTabId; label: string; segment: string }[] = [
-  { id: "overview", label: "Overview", segment: "" },
+  { id: "overview", label: "Summary", segment: "" },
   { id: "history", label: "History", segment: "history" },
   { id: "retrievals", label: "Retrievals", segment: "retrievals" },
   { id: "lineage", label: "Lineage", segment: "lineage" },
@@ -453,6 +454,158 @@ export const LINEAGE_RELATIONSHIP_LABELS: Record<OperatorMemoryLineageEdge["rela
   generalizes: "Generalizes",
   merged_from: "Merged from",
   derived_from: "Derived from",
+}
+
+export type MemoryLineageRelation = {
+  id: string
+  /** Short display id for the target record. */
+  label: string
+  role: "Supersedes" | "Superseded by"
+  status: OperatorMemoryLineageTarget["status"]
+  state: string
+  linkable: boolean
+}
+
+function relationState(status: OperatorMemoryLineageTarget["status"], tombstoned: boolean): string {
+  return tombstoned ? `${status} · tombstoned` : status
+}
+
+/**
+ * The primary supersession links the lineage map and lifecycle chain show.
+ *
+ * One link per direction: the `Supersedes / superseded by` and `Related`
+ * panels below carry every edge with its relationship type and confidence, so
+ * the diagram stays readable while the full edge list stays one panel down.
+ */
+export function memoryLineageRelations(lineage: OperatorMemoryLineage): MemoryLineageRelation[] {
+  const summary = memoryLineageSummary(lineage)
+  const relations: MemoryLineageRelation[] = []
+  let replacedBy: { id: string; status: OperatorMemoryLineageTarget["status"]; tombstoned: boolean } | null = null
+  if (summary.supersededBy) {
+    replacedBy = {
+      id: summary.supersededBy.id,
+      status: summary.supersededBy.status,
+      tombstoned: summary.supersededBy.tombstoned,
+    }
+  } else {
+    const incomingSupersedes = summary.replacedBy.find((edge) => edge.relationship_type === "supersedes")
+    if (incomingSupersedes) {
+      replacedBy = {
+        id: incomingSupersedes.memory_id,
+        status: incomingSupersedes.status,
+        tombstoned: incomingSupersedes.tombstoned,
+      }
+    }
+  }
+  if (replacedBy) {
+    relations.push({
+      id: replacedBy.id,
+      label: shortId(replacedBy.id),
+      role: "Superseded by",
+      status: replacedBy.status,
+      state: relationState(replacedBy.status, replacedBy.tombstoned),
+      linkable: lineageTargetLinkable(replacedBy),
+    })
+  }
+  const supersedes = summary.replaces.find((edge) => edge.relationship_type === "supersedes")
+  if (supersedes) {
+    relations.push({
+      id: supersedes.memory_id,
+      label: shortId(supersedes.memory_id),
+      role: "Supersedes",
+      status: supersedes.status,
+      state: relationState(supersedes.status, supersedes.tombstoned),
+      linkable: lineageTargetLinkable(supersedes),
+    })
+  }
+  return relations
+}
+
+export type MemoryLineageOrigin = {
+  sessionId: string | null
+  sessionHref: string | null
+  sessionLabel: string
+  /** The proposed session id, only when the live record carries no session. */
+  proposedSessionId: string | null
+  proposedSessionLabel: string | null
+  relations: MemoryLineageRelation[]
+}
+
+/** The origin column of the lineage map: source session plus supersession links. */
+export function memoryLineageOrigin(
+  memory: OperatorMemoryDetail,
+  proposedSessionId: string | null,
+): MemoryLineageOrigin {
+  const proposedOnly = memory.session_id === null && proposedSessionId !== null
+  const proposedSessionLabel = proposedSessionId ? `session ${shortId(proposedSessionId)}` : null
+  return {
+    sessionId: memory.session_id,
+    sessionHref: memorySessionHref(memory.session_id),
+    sessionLabel: memory.session_id ? `session ${shortId(memory.session_id)}` : "No source session recorded",
+    proposedSessionId: proposedOnly ? proposedSessionId : null,
+    proposedSessionLabel: proposedOnly ? proposedSessionLabel : null,
+    relations: memoryLineageRelations(memory.lineage),
+  }
+}
+
+export type MemoryLineageUse = {
+  count: number
+  label: string
+  lastRetrievedLabel: string | null
+  retrievalsHref: string | null
+}
+
+/** The uses column of the lineage map: the served retrieval counter only. */
+export function memoryLineageUse(memory: OperatorMemoryDetail, returnTo: string): MemoryLineageUse {
+  const count = memory.retrieval_count
+  const unit = count === 1 ? "retrieval" : "retrievals"
+  return {
+    count,
+    label: count === 0 ? "No retrievals recorded" : `${formatGovernNumber(count)} recorded ${unit}`,
+    lastRetrievedLabel: memory.last_retrieved_at ? `Last ${formatGovernStamp(memory.last_retrieved_at)}` : null,
+    retrievalsHref: count > 0 ? memoryTabHrefs(memory.id, returnTo).retrievals : null,
+  }
+}
+
+export type MemoryLifecycleSteps = {
+  extraction: {
+    createdAtLabel: string
+    title: string
+    sessionLabel: string
+    sessionHref: string | null
+    proposedSessionLabel: string | null
+  }
+  relations: MemoryLineageRelation[]
+  record: {
+    eyebrow: string
+    title: string
+    createdLabel: string
+    updatedLabel: string
+  }
+}
+
+/** The lifecycle chain above the edge panels: source/extraction, change, record. */
+export function memoryLifecycleSteps(
+  memory: OperatorMemoryDetail,
+  proposedSessionId: string | null,
+): MemoryLifecycleSteps {
+  const origin = memoryLineageOrigin(memory, proposedSessionId)
+  return {
+    extraction: {
+      createdAtLabel: formatGovernStamp(memory.created_at),
+      title: `${MEMORY_SOURCE_LABELS[memory.source]} · confidence ${memory.confidence.toFixed(2)}`,
+      sessionLabel: origin.sessionLabel,
+      sessionHref: origin.sessionHref,
+      proposedSessionLabel: origin.proposedSessionLabel,
+    },
+    relations: origin.relations,
+    record: {
+      eyebrow: `${memory.id} · ${MEMORY_STATUS_LABELS[memory.status]}`,
+      title: `${MEMORY_CATEGORY_LABELS[memory.category]} memory`,
+      createdLabel: formatGovernStamp(memory.created_at),
+      updatedLabel: formatGovernStamp(memory.updated_at),
+    },
+  }
 }
 
 /** The proposed lineage for this memory, when the proposed contract covers it. */

@@ -153,7 +153,10 @@ defineExpose({ focus })
 
 .ix-query-actions {
   display: flex;
-  flex: none;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
 }

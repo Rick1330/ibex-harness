@@ -100,6 +100,8 @@ const props = withDefaults(
      * puts the title first at every width.
      */
     titleKey?: string
+    /** Wrap j/k at the ends instead of clamping (the trace triage behaviour). */
+    wrapNavigation?: boolean
   }>(),
   {
     selectable: false,
@@ -108,6 +110,7 @@ const props = withDefaults(
     maxHeight: undefined,
     emptyLabel: "No rows",
     titleKey: undefined,
+    wrapNavigation: false,
   },
 )
 
@@ -190,16 +193,26 @@ function focusRow(index: number): void {
 
 function onKeydown(event: KeyboardEvent): void {
   if (!props.selectable || isTypingTarget(event.target)) return
+  // Modified chords belong to the browser/page, not the row shortcuts.
+  if (event.metaKey || event.ctrlKey || event.altKey) return
   // A link or button inside the row owns its own keys: `Enter` there must
   // activate that control, not the row that happens to be active.
   if (isRowControlTarget(event.target)) return
   const current = activeIndex.value
-  if (event.key === "j" || event.key === "ArrowDown") {
+  const count = props.rows.length
+  const move = (delta: number) => {
+    if (count === 0) return
+    const next = props.wrapNavigation
+      ? (current + delta + count) % count
+      : Math.max(0, Math.min(current + delta, count - 1))
+    focusRow(next)
+  }
+  if (event.key === "j" || event.key === "J" || event.key === "ArrowDown") {
     event.preventDefault()
-    focusRow(Math.min(current + 1, props.rows.length - 1))
-  } else if (event.key === "k" || event.key === "ArrowUp") {
+    move(1)
+  } else if (event.key === "k" || event.key === "K" || event.key === "ArrowUp") {
     event.preventDefault()
-    focusRow(Math.max(current - 1, 0))
+    move(-1)
   } else if (event.key === "Enter") {
     const row = props.rows[current]
     if (row === undefined) return
@@ -284,6 +297,7 @@ function onKeydown(event: KeyboardEvent): void {
       <table
         class="ix-data-table"
         role="grid"
+        :aria-label="label"
         aria-multiselectable="false"
         tabindex="0"
         :data-density="density"

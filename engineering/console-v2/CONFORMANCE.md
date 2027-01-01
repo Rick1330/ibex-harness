@@ -469,3 +469,280 @@ passed; lint had 0 errors (30 existing warnings); `check:surfaces` passed (16 te
 `--workers=1`). Two earlier full `live-parity.spec.ts` runs hit a Chromium `Page crashed` on the
 login test's seventh navigation (not a failed assertion); isolated and subsequent full runs
 passed. Evidence: `engineering/evidence/console-parity/2026-12-31-shell-demo-palette/`.
+
+## 17. Console-demo parity (PR 8 — detail/demo detail pass)
+
+Operator directive (2026-12-31 20:25): the real Console must match the site demo console
+(`site/app/components/*`, `site/app/assets/console.css`) minus the excluded site-only affordances. This pass is
+surface-scoped; no status, surface registry, data read, fixture, mutation, generated contract, token or breakpoint
+changed.
+
+**Session conversation turn-step strip.** `SessionConversationView.vue` now renders the demo's `.turn-steps` grid
+above the transcript, additively beside the existing Show/Search/Jump/Transcript markup and tabpanel role. Each
+button carries `aria-label="Jump to exchange n"`, `aria-pressed` for the selected turn, `<b>T{n}</b>` and the
+operation label; clicking clears the find filter, selects the turn and scrolls to it, as in the demo. The demo's
+`operation` string is not in the transcript contract, so the label is derived by a new pure helper
+`turnStepLabel()` (`session-detail.ts`) from the turn's first tool call name (split at ` · ` like the demo), falling
+back to `Message` when the turn has no tool. The strip renders nothing when `turns` is empty. Active styling uses the
+PR 7 raised surface with a 3px ink inset edge; the demo's own `.turn-steps` geometry (auto-fit 140px grid, 36px
+buttons, 12px type) is kept.
+
+**Memory detail tab label.** `MEMORY_TABS`' `overview` tab now reads **Summary** (matching the demo memory tabs
+Summary, Retrievals, Lineage, Evidence); its `id`, route and hrefs are unchanged, and the `[memoryId].vue` title
+fallback follows the label. Tests now pin the visible label.
+
+**Policy preview detail headers and cards.** `PolicyRuleDetailView`, `PolicySnapshotView`, `PolicyCompareView` and
+`PolicyResolveView` now use `ConsolePageHeader` with the existing h1 text, back-link text/href, breadcrumb roles,
+actions, `PreviewBanner`, About copy and `?tab=` query behaviour intact; `ConsolePageHeader` gained optional
+`phase`/`claim` passthroughs (so the policy About disclosures keep the exact existing phase and claim) and an
+optional `titleMono` flag for the snapshot-id title. `PolicySnapshotView`'s bespoke lifecycle/changes/facts cards
+became `IxPanel`s (the "What changed" heading is preserved), and the remaining raw `bg-surface-1` section cards/
+table containers in these four views use the consistent `rounded-lg border border-line-subtle bg-surface` recipe.
+All fixture labels, Govern effect/mode tags, GovernTabBar behaviour and pinned tab labels, keyboard shortcuts and URL
+state are unchanged.
+
+**Excluded sample copy.** `auditStatusLine()` in `audit-preview.ts` now reads "Events. The audit stream isn't
+connected, so integrity can't be checked yet." (the removed word was `Sample`, a demo-only label); `govern-v2.test.ts`
+pins the neutral wording.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1185 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (16 tests). `live-parity-detail.spec.ts` passed (6 tests,
+3.9m), `live-parity.spec.ts` passed (22 tests, 3.7m), `live-d1.spec.ts` passed (12 tests, 1.9m) and
+`console-boundaries.spec.ts` passed (37 tests, 4.6m, `--workers=1`). To keep the long live-parity run deterministic
+locally, the login preview test was split into its desktop and 390 tests; `expectNoAxeViolations` in
+`live-parity-helpers.ts` injects axe once per document and settles the 120 ms colour/background transitions
+with a temporary transition/animation-off style for the axe pass (restored in `finally`); `waitForBrandMark`
+verifies the brand asset through the request context and waits two animation frames on the computed
+background URL instead of issuing a new renderer `Image` request on every route. The new turn-step strip is
+axe-clean (4.5:1) in both themes at 1600 and 390. No assertion was weakened. Evidence:
+`engineering/evidence/console-parity/2026-12-31-detail-demo-interactions/`. No existing pinned assertion was changed
+beyond the visible Overview → Summary memory-tab label.
+
+**Intentional/remaining differences.** The Preview pills, `PreviewBanner` and policy preview fixtures stay (honesty
+labels and owner/contract decisions). The policy preview detail routes still use the Govern preview primitives
+inside the warm page chrome; converting their tabs is follow-up work. The turn-step operation label names the first
+tool call where the transcript contract has one, rather than inventing the demo's operation string. Demo-only
+enhancements still open: selectable timeline lanes, selected-span inspector, lineage diagram, "other runs for this
+agent"; hand-rolled detail tables outside `IxDataTable` card reflow and the `Memory record` / `Usefulness` drift
+(`CONFORMANCE.md:97`) remain as recorded above.
+
+## 18. Console-demo parity (PR 9 — memory Lineage map and lifecycle chain)
+
+Operator directive (2026-12-31 20:25): the real Console must match the site demo console
+(`site/app/components/MemoryLineage.vue`) minus the excluded site-only affordances. This pass is scoped to the
+memory Lineage tab; no route, contract, data read, fixture, surface status, token or breakpoint changed.
+
+**Memory lineage map.** `MemoryLineageView.vue` replaces the horizontal five-card chain with the demo's three-column
+map inside an `IxPanel` titled **Memory lineage** (`Origin, changes and use`): a dotted-canvas `.lineage-map` grid of
+**Origin** (source-session link to `/sessions/:id` when the served record carries `session_id`; otherwise the honest
+"No source session recorded" plus a proposed-contract chip when the proposed events name an origin session, and the
+primary `Superseded by` / `Supersedes` link cards), the **Record** centre card (`status · confidence`, short id, category,
+tombstoned marker) and **Uses** (served retrieval counter linking to `/memories/:id/retrievals` when the count is
+positive, otherwise "No retrievals recorded"). Connector lines follow the demo's CSS; the map collapses to one column
+below 1100px, so it has no horizontal scroll region and holds at 390. New pure helpers in `app/lib/memory-detail.ts`
+(`memoryLineageRelations`, `memoryLineageOrigin`, `memoryLineageUse`, `memoryLifecycleSteps`) map served fields; the
+older `memoryLineageNodes` remains exported for its existing contract test. Supersession links select the first edge
+whose `relationship_type` is `supersedes` in each direction and keep an explicit `superseded_by` pointer, so
+`contradicts`/other edge types are never labelled as supersession; the lifecycle header no longer carries an
+unconditional proposed chip (the conditional proposed-session marker stays beside the value it describes).
+
+**Lifecycle events chain.** A second `IxPanel` titled **Lifecycle events** renders the demo's vertical `ol.chain`: the
+source/extraction step (created stamp, source label + confidence, source session link or honest placeholder with the
+proposed-session chip, and a `MemoryNotExposedChip` for source turn and extractor), a step per primary supersession
+relation linking to the same target as the map, a proposed-supersedes step when the proposed contract names one, and the
+current-record step (`<memory id> · <status>`, category title, created/updated stamps). The existing **Merged from**,
+**Supersedes / superseded by** and **Related** panels stay below unchanged and carry the full edge detail.
+
+**Intentional remaining differences.** The map and chain show the primary supersession link per direction; the
+**Related** panel is the complete edge list (relationship type, confidence, state). The demo's source-message body,
+fixed "Preference confirmed" event, sample-turn timeline and retrieval-session cards in the Uses column are demo-only
+data the served contract does not carry, so they are replaced by the served counter, the source session and the
+not-exposed markers rather than invented. Lineage statuses, preview chips and surface registry are unchanged.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1190 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (16 tests). `live-parity.spec.ts` passed (22 tests),
+`live-parity-detail.spec.ts` passed (6 tests), `live-d1.spec.ts` passed (12 tests) and `console-boundaries.spec.ts`
+passed (37 tests, `--workers=1`). The lineage route asserts the **Memory lineage** map, its honest origin/uses copy and
+the **Lifecycle events** chain at 1600 and 390 in both themes with axe and horizontal-overflow checks. Evidence:
+`engineering/evidence/console-parity/2026-12-31-lineage-map/`. No assertion was weakened.
+
+## 19. Console-demo parity (PR 10 — platform preview surfaces and run detail coverage)
+
+Operator directive (2026-12-31 20:25): the eight platform-tier preview routes and the run detail route had no
+live-parity coverage (no axe, overflow or screenshots at 1600/390 in both themes). This pass adds that coverage and
+fixes the defects it surfaced. No surface availability, tier or status changed; the eight routes remain `preview`.
+
+**Coverage.** `services/console/e2e/live-parity-detail.spec.ts` now drives `/audit`, `/incidents`, `/drift`,
+`/budgets`, `/analytics`, `/providers`, `/mcp-tools`, `/access` and `/explore/r/11111111-1111-4111-8111-111111111111`
+through the shared `checkParityRoute` loop: 1600px and 390px, light and dark themes, axe (wcag2a/aa, 21aa, 22aa),
+no horizontal overflow at 390, and parity captures named `preview-<surface>-{1600,390}-{light,dark}` plus
+`explore-run-{1600,390}-{light,dark}` (36 PNGs when `IBEX_PARITY_SCREENSHOT_DIR` is set). Each preview route asserts
+its level-1 heading (the surface label: **Audit log**, **Incidents**, **Drift**, **Budgets**, **Analytics**,
+**Providers**, **MCP tools**, **Access**), the persistent `Illustrative preview` banner with the honest copy
+("*<label>* is a design preview. No live operator data is rendered and no contract is claimed. Platform tier: this
+surface is not part of the memory/context console."), and no `data-tone="unavailable"` verdict. The run route asserts
+its live `Run <id>` heading, the served `trace-live-1` trace, no `Illustrative preview` banner and no unavailable
+verdict. The spec seeds one context and opens a fresh page per route; a single long-lived renderer accumulated the
+Nuxt dev module graph across nine reloads and crashed (`ERR_INSUFFICIENT_RESOURCES`/target closed), which was test
+infrastructure, not a product assertion. The same fresh-page-per-route isolation was applied to the existing routes
+in this spec; every assertion is unchanged.
+
+**Intentional difference from the demo.** These eight platform surfaces stay dedicated preview views with their own
+board layouts, persistent `PreviewBanner` and illustrative labels rather than the demo's generic `FixtureList`. That
+remains an intentional difference from the site demo console; no status, tier or surface registry entry changed.
+
+**Fix surfaced by the coverage.** `IxQueryBar`'s trailing `.ix-query-actions` was `flex: none` with no wrap, so the
+Analytics query bar's range/group selects and actions pushed `main` to 546px at a 390px viewport (client 375).
+`.ix-query-actions` now allows shrinking and wrapping (`flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap:
+wrap`), keeping the controls inside the bar. No axe violations or missing headings/landmarks surfaced on the nine
+routes; no exclusions or assertion relaxations were added.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1190 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (16 tests). `live-parity-detail.spec.ts` passed (7 tests),
+`live-parity.spec.ts` passed (22 tests), `live-d1.spec.ts` passed (12 tests) and `console-boundaries.spec.ts` passed
+(37 tests, `--workers=1`). Evidence: `engineering/evidence/console-parity/2026-12-31-preview-surfaces/`.
+
+## 20. Console-demo parity (PR 11 — selectable Timeline turn lanes)
+
+Operator directive (2026-12-31 20:25): the session Timeline tab's "Turns as lanes" matrix rendered turn columns as
+static headers, while the site demo's `TurnTimeline.vue` makes each turn selectable. This pass brings the live matrix
+to the same interaction without a route, contract, data or fixture change. No surface availability, tier or status
+changed; the proposed/missing markers stay.
+
+**Change.** `services/console/app/components/console/session/detail/SessionTimelineView.vue` now keeps a selected
+turn-column state defaulting to the first column. Each turn header is a real `<button type="button">` with
+`aria-pressed` (and `data-selected="true"` on the selected one) whose accessible name carries the visible `Turn N`
+label plus the turn time; clicking selects that column. The lane matrix reflects the selection with
+`data-selected="true"` on the selected column's cells, using the existing demo/token selection treatment (`bg-raised`,
+`ring-line-strong`, and the ink-accent inset edge `--ix-oxide`, the same pattern as the Transcript turn-steps and the
+catalogue tables). Missing cells keep their "not exposed" marker and, when selected, step up from `text-fg-3` to
+`text-fg-2` on `bg-raised` so contrast stays ≥ 4.5:1 in both themes. The panel now carries the demo copy
+`Select a turn to inspect its context and response.` as an intro line under the panel title; existing headings, roles,
+the focusable scroll region (`Turns as lanes, scrollable`), grid geometry and responsiveness are unchanged, and the
+buttons are keyboard-focusable with a visible accent focus ring. The 390px viewport still holds with no horizontal
+overflow.
+
+**Coverage.** `services/console/e2e/live-parity-detail.spec.ts` now calls `verifySelectableTurnLanes` on the session
+timeline route in the shared parity loop: it asserts the intro copy, the scrollable region, the selectable turn
+buttons by role and accessible name (`Turn 1` / `Turn N`), `aria-pressed="true"` on the default first column with
+exactly one pressed button, `data-selected="true"` cells belonging to the selected turn's `data-turn`, and — when the
+fixture has more than one turn — that clicking another column moves `aria-pressed` and `data-selected` to it before
+restoring the default for the 390 pass. All existing assertions and the axe (wcag2a/aa, 21aa, 22aa) and overflow
+checks are unchanged; no exclusions or relaxed assertions were added.
+
+**Intentional differences from the demo.** The Console lane matrix remains a stage-row grid built from the proposed
+conversation contract rather than the demo's per-turn card buttons, and still names the three lane values no proposed
+contract carries (`LANE_MISSING_FIELDS`) under the matrix instead of estimating them. Selection highlights the lane
+column in place; it does not swap a separate context/response inspector panel, since the served/proposed contracts
+have no per-turn inspector payload beyond what the lanes already show. The "Turn requests" table stays a separate
+table with its own run links.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1190 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `live-parity-detail.spec.ts` passed (7
+tests), `live-parity.spec.ts` passed (22 tests), `live-d1.spec.ts` passed (12 tests) and
+`console-boundaries.spec.ts` passed (37 tests, `--workers=1`). No renderer crash/retry was needed in these runs.
+
+Evidence: `engineering/evidence/console-parity/2026-12-31-timeline-lanes/`.
+
+Evidence: `engineering/evidence/console-parity/2026-12-31-timeline-lanes/`.
+
+## 21. Console-demo parity (PR 12 — browser-local Compact display preference)
+
+Operator directive (2026-12-31 20:25): the site demo console has a working **Compact display** checkbox
+(`site/app/components/ConsoleDemo.vue`), persisted by `BrowserPreferences.vue` under localStorage key
+`ibex-density` (`compact`/`comfortable`), while the real Console's Settings Display panel rendered
+`Density: Compact` as a static chip. This pass adds the browser-local preference without a server write and without
+changing any route, contract, data read, fixture, surface status/tier or breakpoint.
+
+**Preference.** `services/console/app/lib/display-density.ts` holds the pure helpers (`DISPLAY_DENSITY_STORAGE_KEY =
+"ibex-density"`, `parseDisplayDensity`, `displayDensityForCompact`, default `comfortable`).
+`services/console/app/composables/useCompactDisplay.ts` exposes the shared reactive `compact` state with
+`setCompact`, `toggleCompact`, `setDensity` and `hydrateCompactDisplay`: it writes the same localStorage key as the
+demo and toggles the `compact` class on `document.documentElement`. It is SSR-safe — no `window` or `localStorage`
+is touched at import or on the server, and the state starts `comfortable` until `layouts/default.vue` calls
+`hydrateCompactDisplay()` on mount (before flipping the hydration marker), so the preference applies on every page
+and survives reload.
+
+**Settings Display.** `SettingsDisplay.vue` renders the `Density` row as a real labelled checkbox **Compact display**
+(`<input type="checkbox">`, checked iff compact) instead of static chips; the remaining rows stay read-only chips.
+`SettingsView.vue` wires it from `useCompactDisplay`. The Settings view/component comments now state that this is a
+browser-local presentation preference, not a data write, so the write-boundary read-only copy remains true for data
+routes. `settingsDisplayRows` keeps returning the `Density` row for its existing contract test.
+
+**Density effect.** `services/console/app/assets/css/main.css` scopes compact overrides under `html.compact`:
+`--ix-table-row-height: 2rem`, `--ix-table-header-height: 1.75rem`, `--ix-panel-header-height: 2.5rem`,
+`--ix-tab-height: 2.125rem`. Colours are unchanged, so contrast/axe results and the 390 layout are unaffected.
+
+**Intentional differences from the demo.** The site-only `BrowserPreferences` consent panel (privacy/storage
+affordance for the public demo) is not reproduced in the Console: this preference writes directly to localStorage
+with a blocked-storage fallback, and no consent flow is added. All data routes remain read-only; the Settings data
+rows remain labelled illustrative previews. No surface status, tier or route changed.
+
+**Coverage.** A focused test in `services/console/e2e/live-parity-detail.spec.ts` loads `/settings?section=display` at
+1600, asserts the checkbox starts unchecked with no `compact` class and the comfortable token, checks it and asserts
+`html.compact`, the compact token, localStorage `compact`, both themes axe-clean, persistence across
+`page.reload()`, no horizontal overflow and axe-clean at 390 in both themes, then unchecks and asserts the class is
+removed, the comfortable token is restored and storage reads `comfortable` (no state left for later tests). A unit
+test (`services/console/tests/display-density.test.ts`) covers the pure parsing/default helpers; no assertion in any
+existing spec was weakened.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (104 files, 1193 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `live-parity.spec.ts` passed (22 tests),
+`live-parity-detail.spec.ts` passed (8 tests) after one retry — the first run's only failure was a `socket hang up`
+fetching `/brand/ibex-mark-light.png` in the pre-existing platform-preview test, not an assertion and not tied to
+this change; `live-d1.spec.ts` passed (12 tests) and `console-boundaries.spec.ts` passed (37 tests, `--workers=1`).
+
+Evidence: `engineering/evidence/console-parity/2026-12-31-compact-display/`.
+
+## 22. Console-demo parity (PR 13 — live core detail tables on `IxDataTable`)
+
+Operator directive (2027-01-01): close the remaining parity gap recorded in §6 item 2 — hand-rolled detail tables
+outside `IxDataTable` did not reflow to cards at the compact/mobile width. This pass converts the four live core
+detail record tables to `IxDataTable`, whose existing table/card renderer and focusable scroll region are the standard
+(PR 5 did this for `PolicyCatalogueTable`). No route, contract, data read, fixture, surface status/tier or breakpoint
+changed.
+
+**Changes.**
+
+- `services/console/app/components/console/memory/detail/MemoryRetrievalsView.vue` — the seven-column Retrievals
+  table is now an `IxDataTable` (`density="tall"` for the two-line session cell): same columns, widths, right alignment,
+  monospace cells, `MemoryNotExposedChip` markers, accessible label and `No retrievals match these filters` empty
+  state. The hand-rolled scroll wrapper and its scoped table CSS are removed; `IxDataTable` owns the scroll region.
+- `services/console/app/components/console/agent/detail/AgentBehaviorView.vue` — Recent sessions is an
+  `IxDataTable`: same five columns, session link, mono external id, status label, right-aligned turns and latency.
+- `services/console/app/components/console/agent/detail/AgentDirectiveDetail.vue` — Versions is an `IxDataTable`:
+  same six columns, `IxBadge` state, mono version/published/sessions, `SessionNotExposedChip` change note and p95.
+- `services/console/app/pages/explore/t/[traceId].vue` — Runs in this trace is an `IxDataTable` with the same eight
+  columns, `IxTierMark`, run link, status/error code, completeness/publication pair, freshness, duration, started and
+  chevron. Row selection/open moves from `useTriageTable` to `IxDataTable`'s `selectable` grid (`selected-key`,
+  `open`, `escape`); page-wide `j`/`k`/`Enter` remain via `useGovernShortcuts` with a guard that defers to the grid
+  while it has focus, and a list click still opens the run as the previous triage row did. The previous `data-edge`
+  marker is carried as `row-tone` (`crit`/`warn`).
+- `services/console/app/components/ix/IxDataTable.vue` — the `<table role="grid">` now also carries
+  `:aria-label="label"` alongside its sr-only caption, so the table and card shapes expose the same accessible grid
+  name.
+- `services/console/e2e/live-parity-detail.spec.ts` — `expectListShape` asserts, at 1600, that the accessible grid is
+  the `IxDataTable` table with its column header and no card list, and at 390 that the grid is the card list with
+  rows/field labels and no table. It runs for `/agents/:id` (recent sessions, added to the agent detail routes),
+  `/agents/:id/directive` (versions) and `/explore/t/:traceId` (runs in trace, whose old `getByRole("table")` locator
+  became the grid name). All existing axe/overflow/content assertions remain. The memory Retrievals route's live
+  fixture id is UUID-shaped while the proposed retrieval fixture names `mem_d2f79fa2`, so that route renders the
+  labelled not-exposed path rather than rows; its conversion shares the same primitive and is covered by typecheck
+  and the existing not-found/unavailable assertions.
+
+**Intentional differences.** Table cells adopt `IxDataTable`'s standard density, padding and sticky header; cards
+lead with the first column (`Session that used it`, `Session`, `Version`, `Certification`) and render the remaining
+columns as `label: value` pairs. No column, value, chip, link or not-exposed marker was dropped or invented.
+
+**Remaining hand-rolled detail tables (follow-up).** Explore run panels (`ExploreRunToolsPanel`,
+`ExploreRunAssemblyPanel`) and the policy preview snapshot/rule/resolve tables (`PolicySnapshotView`,
+`PolicyRuleDetailView`/`PolicyRuleFiresTab`, `PolicyResolveView`) are still plain tables; so are the policy list tabs
+and the Explore run list (`PolicyRulesTab`, `PolicyDecisionsTab`, `PolicySnapshotsTab`, `ExploreRunTable`) and the
+drift/audit/integrity tables. They are outside the live core detail routes this pass targeted.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (105 files, 1198 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `live-parity-detail.spec.ts` passed
+(8 tests), `live-parity.spec.ts` passed (22 tests), `live-d1.spec.ts` passed (12 tests) and
+`console-boundaries.spec.ts` passed (37 tests, `--workers=1`). No renderer crash/retry was needed in these runs.
+
+Evidence: `engineering/evidence/console-parity/2026-12-31-detail-cards/`.

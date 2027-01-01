@@ -1,13 +1,20 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import { X } from "@lucide/vue"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import IxFacetPanel from "@/components/ix/IxFacetPanel.vue"
 import IxHisto from "@/components/ix/IxHisto.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxProposedChip from "@/components/ix/IxProposedChip.vue"
 import MemoryNotExposedChip from "@/components/console/memory/list/MemoryNotExposedChip.vue"
-import { memoryRetrievalRows, proposedMemoryForRecord, retrievalSeries, useProposedMemory } from "@/lib/memory-content"
+import {
+  memoryRetrievalRows,
+  proposedMemoryForRecord,
+  retrievalSeries,
+  useProposedMemory,
+  type MemoryRetrievalRow,
+} from "@/lib/memory-content"
 import {
   DEFAULT_RETRIEVAL_FILTERS,
   buildRetrievalFacets,
@@ -56,6 +63,26 @@ const filtered = computed(() => filterRetrievalRows(rows.value, filters.value))
 const resultText = computed(
   () => `${formatGovernNumber(filtered.value.length)} in ${formatGovernNumber(series.value.days)} d`,
 )
+
+/**
+ * The board's seven columns, in its order. `Session that used it` and `Agent`
+ * are the two the proposed retrieval contract does not carry: the row holds a
+ * session id and no agent, so both cells say so rather than guessing a title
+ * from the id. `Turn`, `Score`, `Packed`, `Rank` and `When` are served.
+ */
+const retrievalColumns: IxTableColumn<never>[] = [
+  { key: "session", header: "Session that used it", value: (row) => (row as MemoryRetrievalRow).sessionShort },
+  { key: "agent", header: "Agent", width: "9rem" },
+  { key: "turn", header: "Turn", width: "4.5rem", align: "right", value: (row) => (row as MemoryRetrievalRow).turnLabel },
+  { key: "score", header: "Score", width: "5rem", align: "right", value: (row) => (row as MemoryRetrievalRow).scoreLabel },
+  { key: "packed", header: "Packed", width: "7rem", value: (row) => (row as MemoryRetrievalRow).packedLabel },
+  { key: "rank", header: "Rank", width: "4.5rem", align: "right", value: (row) => (row as MemoryRetrievalRow).rankLabel },
+  { key: "when", header: "When", width: "5.5rem", value: (row) => (row as MemoryRetrievalRow).whenLabel },
+]
+
+function retrievalKey(row: never): string {
+  return (row as MemoryRetrievalRow).id
+}
 
 function onFacetToggle(field: string, value: string, selected: boolean): void {
   if (field === "packed") {
@@ -147,97 +174,44 @@ function clearFilters(): void {
           <IxProposedChip subject="retrieval list" />
         </template>
 
-        <!-- A scroll container is a tab stop of its own: without one, a keyboard
-             reader at 390 cannot reach the columns that overflow, and axe reports
-             `scrollable-region-focusable`. The table keeps its own semantics, so
-             the wrapper is a named region rather than a second table role. -->
-        <div class="ix-scroll min-w-0 overflow-auto" tabindex="0" role="region" aria-label="Retrievals table, scrollable">
-          <table class="retrieval-table w-full min-w-[52rem] table-fixed border-separate border-spacing-0">
-            <caption class="sr-only">
-              Retrievals of this memory from the proposed retrieval contract. Session title and agent are not in that
-              contract and are marked not exposed.
-            </caption>
-            <colgroup>
-              <col>
-              <col class="w-[9rem]">
-              <col class="w-[4.5rem]">
-              <col class="w-[5rem]">
-              <col class="w-[7rem]">
-              <col class="w-[4.5rem]">
-              <col class="w-[5.5rem]">
-            </colgroup>
-            <thead>
-              <tr>
-                <th scope="col">Session that used it</th>
-                <th scope="col">Agent</th>
-                <th scope="col" data-align="right">Turn</th>
-                <th scope="col" data-align="right">Score</th>
-                <th scope="col">Packed</th>
-                <th scope="col" data-align="right">Rank</th>
-                <th scope="col">When</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in filtered" :key="row.id">
-                <td class="!whitespace-normal">
-                  <span class="flex min-w-0 flex-col gap-0.5">
-                    <span class="font-mono text-xs text-fg-1">{{ row.sessionShort }}</span>
-                    <MemoryNotExposedChip label="title" reason="not in the proposed retrieval contract" source="v2-contracts/memory" />
-                  </span>
-                </td>
-                <td>
-                  <MemoryNotExposedChip label="agent" reason="not in the proposed retrieval contract" source="v2-contracts/memory" />
-                </td>
-                <td data-align="right" class="font-mono text-xs tabular-nums">{{ row.turnLabel }}</td>
-                <td data-align="right" class="font-mono text-xs tabular-nums">{{ row.scoreLabel }}</td>
-                <td class="text-xs text-fg-2">{{ row.packedLabel }}</td>
-                <td data-align="right" class="font-mono text-xs tabular-nums">{{ row.rankLabel }}</td>
-                <td class="font-mono text-xs whitespace-nowrap">{{ row.whenLabel }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <div v-if="filtered.length === 0" class="px-4 py-8 text-center">
+        <IxDataTable
+          :columns="retrievalColumns"
+          :rows="filtered"
+          label="Retrievals of this memory from the proposed retrieval contract. Session title and agent are not in that contract and are marked not exposed."
+          :row-key="retrievalKey"
+          density="tall"
+        >
+          <template #cell-session="{ row }">
+            <span class="flex min-w-0 flex-col gap-0.5">
+              <span class="font-mono text-xs text-fg-1">{{ (row as MemoryRetrievalRow).sessionShort }}</span>
+              <MemoryNotExposedChip label="title" reason="not in the proposed retrieval contract" source="v2-contracts/memory" />
+            </span>
+          </template>
+          <template #cell-agent>
+            <MemoryNotExposedChip label="agent" reason="not in the proposed retrieval contract" source="v2-contracts/memory" />
+          </template>
+          <template #cell-turn="{ row }">
+            <span class="font-mono text-xs tabular-nums">{{ (row as MemoryRetrievalRow).turnLabel }}</span>
+          </template>
+          <template #cell-score="{ row }">
+            <span class="font-mono text-xs tabular-nums">{{ (row as MemoryRetrievalRow).scoreLabel }}</span>
+          </template>
+          <template #cell-packed="{ row }">
+            <span class="text-xs text-fg-2">{{ (row as MemoryRetrievalRow).packedLabel }}</span>
+          </template>
+          <template #cell-rank="{ row }">
+            <span class="font-mono text-xs tabular-nums">{{ (row as MemoryRetrievalRow).rankLabel }}</span>
+          </template>
+          <template #cell-when="{ row }">
+            <span class="font-mono text-xs whitespace-nowrap">{{ (row as MemoryRetrievalRow).whenLabel }}</span>
+          </template>
+          <template #empty>
             <p class="text-sm font-medium text-fg-1">No retrievals match these filters</p>
-          </div>
-        </div>
+          </template>
+        </IxDataTable>
       </IxPanel>
     </div>
 
     <IxNotExposed v-if="!covered" label="Retrievals" reason="not in this contract" source="v2-contracts/memory" />
   </div>
 </template>
-
-<style scoped>
-.retrieval-table {
-  font-size: 0.84375rem;
-}
-.retrieval-table thead th {
-  position: sticky;
-  top: 0;
-  z-index: 10;
-  height: var(--ix-table-header-height);
-  border-bottom: 1px solid var(--ix-line);
-  padding: 0 0.5rem;
-  background: var(--ix-surface);
-  color: var(--ix-fg-3);
-  font-size: 0.75rem;
-  font-weight: 500;
-  text-align: left;
-  white-space: nowrap;
-}
-.retrieval-table thead th[data-align="right"],
-.retrieval-table tbody td[data-align="right"] {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-.retrieval-table tbody td {
-  height: 2.75rem;
-  border-bottom: 1px solid var(--ix-line-subtle);
-  padding: 0.25rem 0.5rem;
-  vertical-align: middle;
-  color: var(--ix-fg-2);
-}
-.retrieval-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-</style>

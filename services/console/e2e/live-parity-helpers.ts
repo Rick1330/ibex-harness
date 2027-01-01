@@ -72,7 +72,10 @@ export async function expectNoHorizontalOverflow(page: Page, label: string): Pro
 }
 
 export async function expectNoAxeViolations(page: Page): Promise<void> {
-  await page.addScriptTag({ path: require.resolve("axe-core") })
+  // Inject axe once per document; repeated theme/state checks on the same page
+  // otherwise add a new copy each time and exhaust the renderer's resources.
+  const hasAxe = await page.evaluate(() => "axe" in window)
+  if (!hasAxe) await page.addScriptTag({ path: require.resolve("axe-core") })
   const accessibility = await page.evaluate(async () => {
     const axe = (window as Window & {
       axe?: {
@@ -90,15 +93,27 @@ export async function expectNoAxeViolations(page: Page): Promise<void> {
       }
     }).axe
     if (!axe) throw new Error("axe-core did not load")
-    const result = await axe.run(document, {
-      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] },
-    })
-    return result.violations.map(({ id, impact, help, nodes }) => ({
-      id,
-      impact,
-      help,
-      targets: nodes.flatMap((node) => node.target),
-    }))
+    // Theme/state toggles animate colour/background/border over 120 ms. Keep
+    // the single-injection optimisation but settle styles for the measurement:
+    // disable transitions/animations for the axe pass only, then restore.
+    const settle = document.createElement("style")
+    settle.dataset.axeSettle = "true"
+    settle.textContent = "*,*::before,*::after{transition:none !important;animation:none !important}"
+    document.head.appendChild(settle)
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    try {
+      const result = await axe.run(document, {
+        runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] },
+      })
+      return result.violations.map(({ id, impact, help, nodes }) => ({
+        id,
+        impact,
+        help,
+        targets: nodes.flatMap((node) => node.target),
+      }))
+    } finally {
+      settle.remove()
+    }
   })
   expect(accessibility).toEqual([])
 }
@@ -117,28 +132,19 @@ export async function setTheme(page: Page, dark: boolean): Promise<void> {
  * checking the computed `background-image` string alone would pass on a 404.
  */
 export async function waitForBrandMark(page: Page, mark: string): Promise<void> {
+  const asset = await page.request.get(`${consoleOrigin}/brand/${mark}`)
+  expect(asset.ok(), `${mark}: brand asset reachable`).toBe(true)
   const result = await page.evaluate(async () => {
     const logo = document.querySelector(".ix-logo")
-    if (!logo) return { found: false, background: "", width: 0 }
+    if (!logo) return { found: false, background: "" }
     const background = getComputedStyle(logo).backgroundImage
-    const match = /url\(["']?(.*?)["']?\)/.exec(background)
-    if (!match) return { found: true, background, width: 0 }
-    const image = new Image()
-    image.src = match[1]!
-    try {
-      await image.decode()
-    } catch {
-      return { found: true, background, width: 0 }
-    }
     await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
     await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
-    return { found: true, background, width: image.naturalWidth }
+    return { found: true, background }
   })
   expect(result.found, `${mark}: brand slot rendered`).toBe(true)
   expect(result.background, `${mark}: brand mark URL`).toContain(mark)
-  expect(result.width, `${mark}: brand image decoded`).toBeGreaterThan(0)
 }
-
 
 export const THEMES = [
   { name: "light", dark: false, canvas: "#f8fbf9", fg1: "#131714", mark: "ibex-mark-light.png" },

@@ -45,7 +45,7 @@ const title = computed(() =>
 const historyCount = computed(() => memoryEventRows(proposed.events, proposed.content.memory_id).length)
 
 
-const tabLabel = computed(() => MEMORY_TABS.find((tab) => tab.id === read.tab)?.label ?? "Overview")
+const tabLabel = computed(() => MEMORY_TABS.find((tab) => tab.id === read.tab)?.label ?? "Summary")
 const failureDetail = computed(() => operatorFailureDetail(read.error))
 
 useHead(() => ({

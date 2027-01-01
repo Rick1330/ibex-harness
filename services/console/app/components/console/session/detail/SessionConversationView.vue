@@ -14,12 +14,14 @@ import {
   transcriptTotals,
   transcriptTurns,
   turnMatches,
+  turnStepLabel,
   turnTraceHref,
   useProposedSessionMemory,
   useSessionDetail,
 } from "@/lib/session-detail"
 import { formatGovernNumber } from "@/lib/govern-format"
 import { SESSION_EXTRACTION_NOTE, formatSessionLatency, sessionExtraction } from "@/lib/session-list"
+import type { TranscriptTurn } from "@/lib/session-detail"
 import type { OperatorSessionTurn } from "~~/shared/operator/contracts"
 
 /**
@@ -110,6 +112,11 @@ async function onJump(value: string): Promise<void> {
     .querySelector(`[data-turn="${CSS.escape(turn.id)}"]`)
     ?.scrollIntoView({ block: "center", behavior: "smooth" })
 }
+
+async function onStep(turn: TranscriptTurn): Promise<void> {
+  find.value = ""
+  await onJump(String(turn.number))
+}
 </script>
 
 <template>
@@ -190,6 +197,19 @@ async function onJump(value: string): Promise<void> {
         </template>
 
         <div class="flex flex-col gap-3">
+          <div v-if="turns.length" class="turn-steps">
+            <button
+              v-for="turn in turns"
+              :key="turn.id"
+              type="button"
+              :aria-label="`Jump to exchange ${turn.number}`"
+              :aria-pressed="selectedTurn?.id === turn.id"
+              @click="onStep(turn)"
+            >
+              <b>T{{ turn.number }}</b>
+              <span class="turn-step-label">{{ turnStepLabel(turn) }}</span>
+            </button>
+          </div>
           <p v-if="visibleTurns.length === 0 && find.trim()" class="py-6 text-center text-sm text-fg-3">
             No turn matches “{{ find }}”. {{ turns.length }} turns are loaded.
           </p>
@@ -274,3 +294,59 @@ async function onJump(value: string): Promise<void> {
     </div>
   </div>
 </template>
+
+<style scoped>
+.turn-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+  gap: 6px;
+  padding-bottom: 3px;
+}
+
+.turn-steps button {
+  display: flex;
+  min-width: 0;
+  min-height: 36px;
+  align-items: center;
+  border: 1px solid var(--ix-line);
+  border-radius: 6px;
+  padding: 0.375rem 0.625rem;
+  background: transparent;
+  color: var(--ix-fg-2);
+  font-size: 12px;
+  line-height: 1.25rem;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.turn-steps button:hover {
+  border-color: var(--ix-line-strong);
+  background: var(--ix-raised);
+  color: var(--ix-fg-1);
+}
+
+.turn-steps button[aria-pressed="true"] {
+  border-color: var(--ix-line-strong);
+  background: var(--ix-raised);
+  color: var(--ix-fg-1);
+  box-shadow: inset 3px 0 0 var(--ix-oxide);
+}
+
+.turn-steps button:focus-visible {
+  outline: 2px solid var(--ix-accent);
+  outline-offset: 2px;
+}
+
+.turn-steps b {
+  margin-right: 6px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--ix-fg-1);
+}
+
+.turn-step-label {
+  min-width: 0;
+}
+</style>

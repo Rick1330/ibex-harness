@@ -1,0 +1,16 @@
+
+> @ibex/console@0.1.0 test /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console
+> vitest run
+
+
+ RUN  v5.1.2 /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console
+
+
+ Test Files  105 passed (105)
+      Tests  1198 passed (1198)
+   Start at  10:38:25
+   Duration  6.29s (import 40%, tests 26%, transform 24%, environment 7%, worker 4%)
+
+    Isolate  105 workers spawned · ~393ms startup each (spawn + environment, per file)
+             at least ~1.57s faster with isolate: false — reuses workers across files instead of one per file
+

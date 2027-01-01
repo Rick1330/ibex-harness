@@ -1,0 +1,68 @@
+[WebServer] (node:1556950) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  (node:1556967) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use node --trace-warnings ... to show where the warning was created)
+[WebServer] 
+
+Running 21 tests using 1 worker, shard 1 of 2
+
+(node:1557344) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 e2e/live-parity.spec.ts:59:1 › live parity: demo tokens, ink selection, shell geometry and brand mark (11.3s)
+  ✓   2 e2e/live-parity.spec.ts:129:1 › live parity: overview chart readouts, bucket selection and chart data use the live timeseries (7.9s)
+  ✓   3 e2e/live-parity.spec.ts:200:1 › live parity: explore renders the live list, served preview duration and both themes (8.0s)
+  ✓   4 e2e/live-parity.spec.ts:242:1 › live parity: explore holds at the mobile width in both themes (4.9s)
+  ✓   5 e2e/live-parity.spec.ts:265:1 › live parity: agents detail stays live and axe-clean in both themes (7.3s)
+  ✓   6 e2e/live-parity.spec.ts:288:1 › live parity: agents list saved views, columns, selection and preview stay live (8.3s)
+  ✓   7 e2e/live-parity.spec.ts:364:1 › live parity: agents list holds at the mobile width in both themes (5.2s)
+  ✓   8 e2e/live-parity.spec.ts:387:1 › live parity: sessions chart inspects buckets without brushing, previews served latency and stays live (8.8s)
+  ✓   9 e2e/live-parity.spec.ts:443:1 › live parity: sessions list holds at the mobile width in both themes (5.3s)
+  ✓  10 e2e/live-parity.spec.ts:466:1 › live parity: warm canvas and shell hold at the mobile width (6.0s)
+  ✓  11 e2e/live-parity.spec.ts:492:1 › live parity: memories explain served status, link the session and rove row selection (8.6s)
+  ✓  12 e2e/live-parity.spec.ts:556:1 › live parity: memories cards hold at the mobile width in both themes (5.3s)
+  ✓  13 e2e/live-parity.spec.ts:585:1 › live parity: directives show rows, column switches and an open-directive route (8.2s)
+  ✓  14 e2e/live-parity.spec.ts:632:1 › live parity: directives hold at the mobile width in both themes (4.8s)
+  ✓  15 e2e/live-parity.spec.ts:654:1 › live parity: evidence renders live summary reads, holds at 390 and stays axe-clean (8.4s)
+  ✓  16 e2e/live-parity.spec.ts:688:1 › live parity: platform renders live verdict, dependencies, tabs and re-read in both themes (9.1s)
+  ✓  17 e2e/live-parity.spec.ts:741:1 › live parity: settings preview keeps state overrides, section navigation and mobile layout (34.4s)
+  ✓  18 e2e/live-parity.spec.ts:811:1 › live parity: policies catalogue is snapshot-aware and preserves snapshot/return links (12.7s)
+  ✓  19 e2e/live-parity.spec.ts:867:1 › live parity: policies catalogue cards hold at the mobile width in both themes (5.3s)
+  ✘  20 e2e/live-parity.spec.ts:893:1 › live parity: login preview states stay read-only, axe-clean and hold at 390 (13.2s)
+(node:1563078) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  21 e2e/live-parity.spec.ts:977:1 › live parity: coverage reports all contracts, summary counts and mobile layout in both themes (8.0s)
+
+
+  1) e2e/live-parity.spec.ts:893:1 › live parity: login preview states stay read-only, axe-clean and hold at 390 
+
+    Error: page.goto: Page crashed
+    Call log:
+      - navigating to "https://127.0.0.1:3282/login?state=invalid", waiting until "load"
+
+
+      966 |     await expectNoHorizontalOverflow(page, `login 390 ${entry.state}`)
+      967 |   }
+    > 968 |   await page.goto("/login?state=invalid")
+          |              ^
+      969 |   await expect(page.getByRole("heading", { name: "Sign in to IBEX Console", exact: true })).toBeVisible()
+      970 |   for (const theme of THEMES) {
+      971 |     await setTheme(page, theme.dark)
+        at /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/e2e/live-parity.spec.ts:968:14
+
+    Error Context: test-results/live-parity-live-parity-lo-f6e3d-y-axe-clean-and-hold-at-390/error-context.md
+
+    attachment #2: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/live-parity-live-parity-lo-f6e3d-y-axe-clean-and-hold-at-390/trace.zip
+    Usage:
+
+        pnpm exec playwright show-trace test-results/live-parity-live-parity-lo-f6e3d-y-axe-clean-and-hold-at-390/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  1 failed
+    e2e/live-parity.spec.ts:893:1 › live parity: login preview states stay read-only, axe-clean and hold at 390 
+  20 passed (3.7m)
+undefined
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console:
+ ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL  Command failed with exit code 1: playwright test -c playwright.live.config.ts --shard=1/2 live-parity.spec.ts

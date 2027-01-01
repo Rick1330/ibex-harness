@@ -6,6 +6,7 @@ import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
 import GovernEmptyState from "@/components/console/govern/primitives/GovernEmptyState.vue"
 import GovernIdChip from "@/components/console/govern/primitives/GovernIdChip.vue"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import { useConsoleDemo } from "@/composables/useConsoleDemo"
 import { demoTraceRuns } from "@/lib/console-demo"
 import GovernLockedAction from "@/components/console/govern/primitives/GovernLockedAction.vue"
@@ -13,11 +14,11 @@ import GovernShortcutsDialog from "@/components/console/govern/primitives/Govern
 import IxVerdict from "@/components/console/IxVerdict.vue"
 import IxTierMark from "@/components/console/IxTierMark.vue"
 import { useGovernShortcuts } from "@/composables/useGovernShortcuts"
-import { useTriageTable } from "@/composables/useTriageTable"
 import { formatDuration, shortenId } from "@/lib/format"
 import { formatGovernNumber, formatGovernRelative, formatGovernStamp } from "@/lib/govern-format"
 import { tierForTrace } from "@/lib/certification"
 import { safeExploreReturn } from "@/lib/return-to"
+import { focusInsideRunList, nextTriageRunId, runIdFromClickTarget } from "@/lib/explore-trace-triage"
 import {
   EXPLORE_TRACE_STATUSES,
   EXPLORE_TRACE_STATUS_LABELS,
@@ -140,7 +141,66 @@ function openRun(row: TraceRow): void {
   void navigateTo(`/explore/r/${encodeURIComponent(row.trace.run_id)}?return=${encodeURIComponent(currentHref.value)}`)
 }
 
-const triage = useTriageTable({ rows: triageRows, onOpen: openRun })
+const selectedRunId = ref<string | null>(null)
+
+/** The board's eight run columns, in its order; `Open` labels the row chevron. */
+const runColumns: IxTableColumn<never>[] = [
+  { key: "certification", header: "Certification", width: "150px" },
+  { key: "run", header: "Run", width: "156px" },
+  { key: "status", header: "Status", width: "158px" },
+  { key: "completeness", header: "Completeness", width: "168px" },
+  { key: "freshness", header: "Freshness", width: "106px" },
+  { key: "duration", header: "Duration", width: "112px", align: "right" },
+  { key: "started", header: "Started", width: "88px" },
+  { key: "open", header: "Open", width: "30px", align: "right", srOnlyHeader: true },
+]
+
+function runKey(row: never): string {
+  return (row as TraceRow).id
+}
+
+function runTrace(row: unknown): PublicOperatorTrace {
+  return (row as TraceRow).trace
+}
+
+function runTone(row: never): "crit" | "warn" | undefined {
+  const trace = (row as TraceRow).trace
+  if (trace.status === "error" || BROKEN_PUBLICATION.includes(trace.evidence.publication_state)) return "crit"
+  return trace.evidence.completeness === "complete" ? undefined : "warn"
+}
+
+function rowElement(id: string): HTMLElement | null {
+  if (!import.meta.client) return null
+  return document.querySelector<HTMLElement>(`[data-key="${CSS.escape(id)}"]`)
+}
+
+/** The grid owns j/k/Enter while it has focus; the page-level shortcuts fill in otherwise. */
+function gridHasFocus(): boolean {
+  if (!import.meta.client) return false
+  return focusInsideRunList(document.activeElement)
+}
+
+function moveSelectedRun(delta: number): void {
+  if (gridHasFocus()) return
+  const nextId = nextTriageRunId(triageRows.value, selectedRunId.value, delta)
+  if (!nextId) return
+  selectedRunId.value = nextId
+  rowElement(nextId)?.focus()
+}
+
+function openSelectedRun(): void {
+  if (gridHasFocus()) return
+  const row = triageRows.value.find((entry) => entry.id === selectedRunId.value)
+  if (row) openRun(row)
+}
+
+/** A row click still opens the run, matching the previous triage behaviour. */
+function onRunListClick(event: MouseEvent): void {
+  const key = runIdFromClickTarget(event.target)
+  if (!key) return
+  const row = triageRows.value.find((entry) => entry.id === key)
+  if (row) openRun(row)
+}
 
 function backToList(): void {
   void navigateTo(returnTo.value)
@@ -152,8 +212,13 @@ function copyCurrentLink(): void {
 }
 
 const { helpOpen } = useGovernShortcuts({
-  onEscape: () => triage.select(null),
+  onEscape: () => {
+    selectedRunId.value = null
+  },
   keys: {
+    j: () => moveSelectedRun(1),
+    k: () => moveSelectedRun(-1),
+    enter: openSelectedRun,
     y: copyCurrentLink,
     "0": () => update({ status: "all" }),
     "1": () => update({ status: "ok" }),
@@ -295,100 +360,85 @@ const shortcutGroups = [
 
       <div
         v-else
-        class="ix-scroll overflow-x-auto rounded-lg border border-line-subtle"
-        tabindex="0"
-        role="region"
-        aria-label="Runs in this trace, scrollable"
+        class="min-w-0 overflow-hidden rounded-lg border border-line-subtle"
+        @click="onRunListClick"
       >
-        <table class="ix-agent-table table-fixed" style="min-width: 976px" aria-label="Runs in this trace">
-          <thead>
-            <tr>
-              <th scope="col" style="width: 150px">Certification</th>
-              <th scope="col" style="width: 156px">Run</th>
-              <th scope="col" style="width: 158px">Status</th>
-              <th scope="col" style="width: 168px">Completeness</th>
-              <th scope="col" style="width: 106px">Freshness</th>
-              <th scope="col" style="width: 112px" class="text-right">Duration</th>
-              <th scope="col" style="width: 88px">Started</th>
-              <th scope="col" style="width: 30px"><span class="sr-only">Open</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="row in triageRows"
-              :key="row.id"
-              v-bind="triage.rowAttrs(row)"
-              :data-edge="
-                row.trace.status === 'error' || BROKEN_PUBLICATION.includes(row.trace.evidence.publication_state)
-                  ? 'critical'
-                  : row.trace.evidence.completeness === 'complete'
-                    ? undefined
-                    : 'warning'
-              "
+        <IxDataTable
+          :columns="runColumns"
+          :rows="triageRows"
+          label="Runs in this trace"
+          :row-key="runKey"
+          :row-tone="runTone"
+          selectable
+          wrap-navigation
+          :selected-key="selectedRunId"
+          @update:selected-key="selectedRunId = $event"
+          @open="openRun($event as TraceRow)"
+          @escape="selectedRunId = null"
+        >
+          <template #cell-certification="{ row }">
+            <span class="flex items-center gap-1.5" :title="tierForTrace(runTrace(row)).meaning">
+              <IxTierMark
+                :tier="tierForTrace(runTrace(row)).tier"
+                :detail="tierForTrace(runTrace(row)).detail"
+                :record-id="runTrace(row).run_id"
+              />
+              <span class="truncate text-[0.6875rem] text-fg-2">{{ tierForTrace(runTrace(row)).label }}</span>
+            </span>
+          </template>
+          <template #cell-run="{ row }">
+            <NuxtLink
+              :to="`/explore/r/${encodeURIComponent(runTrace(row).run_id)}?return=${encodeURIComponent(currentHref)}`"
+              class="ix-link block truncate font-mono text-xs leading-5"
+              :title="runTrace(row).run_id"
             >
-              <td>
-                <span class="flex items-center gap-1.5" :title="tierForTrace(row.trace).meaning">
-                  <IxTierMark
-                    :tier="tierForTrace(row.trace).tier"
-                    :detail="tierForTrace(row.trace).detail"
-                    :record-id="row.trace.run_id"
-                  />
-                  <span class="truncate text-[0.6875rem] text-fg-2">{{ tierForTrace(row.trace).label }}</span>
-                </span>
-              </td>
-              <td>
-                <NuxtLink
-                  :to="`/explore/r/${encodeURIComponent(row.trace.run_id)}?return=${encodeURIComponent(currentHref)}`"
-                  class="ix-link block truncate font-mono text-xs leading-5"
-                  :title="row.trace.run_id"
-                >
-                  {{ shortenId(row.trace.run_id) }}
-                </NuxtLink>
-              </td>
-              <td>
-                <span
-                  class="inline-flex items-center gap-1.5 text-xs"
-                  :class="row.trace.status === 'error' ? 'text-crit' : 'text-fg-2'"
-                  :title="TRACE_STATUS_MEANING[row.trace.status]"
-                >
-                  <span class="size-1.5 rounded-full" :class="row.trace.status === 'error' ? 'bg-crit' : 'bg-ok'" aria-hidden="true" />
-                  {{ TRACE_STATUS_LABELS[row.trace.status] }}
-                </span>
-                <span v-if="row.trace.error_code" class="mt-0.5 block truncate font-mono text-[0.625rem] leading-4 text-crit" :title="row.trace.error_code">
-                  {{ row.trace.error_code }}
-                </span>
-              </td>
-              <td>
-                <span class="block truncate text-xs" :class="completenessClass(row.trace.evidence.completeness)" :title="COMPLETENESS_MEANING[row.trace.evidence.completeness]">
-                  {{ COMPLETENESS_LABELS[row.trace.evidence.completeness] }}
-                </span>
-                <span
-                  class="mt-0.5 block truncate text-[0.625rem] leading-4"
-                  :class="publicationClass(row.trace.evidence.publication_state)"
-                  :title="PUBLICATION_LABELS[row.trace.evidence.publication_state]"
-                >
-                  {{ PUBLICATION_LABELS[row.trace.evidence.publication_state] }}
-                </span>
-              </td>
-              <td>
-                <span class="text-xs" :class="freshnessClass(row.trace.evidence.freshness)">
-                  {{ FRESHNESS_LABELS[row.trace.evidence.freshness] }}
-                </span>
-              </td>
-              <td class="whitespace-nowrap text-right font-mono text-xs text-fg-2 tabular-nums">
-                {{ row.trace.duration_ms === null ? "Not recorded" : formatDuration(row.trace.duration_ms) }}
-              </td>
-              <td>
-                <span class="whitespace-nowrap text-xs text-fg-2" :title="formatGovernStamp(row.trace.started_at)">
-                  {{ formatGovernRelative(row.trace.started_at, runs?.observed_at ?? null) }}
-                </span>
-              </td>
-              <td style="padding-left: 0.25rem; padding-right: 0" class="text-right">
-                <ChevronRight :size="13" :stroke-width="1.8" class="text-fg-3" aria-hidden="true" />
-              </td>
-            </tr>
-          </tbody>
-        </table>
+              {{ shortenId(runTrace(row).run_id) }}
+            </NuxtLink>
+          </template>
+          <template #cell-status="{ row }">
+            <span
+              class="inline-flex items-center gap-1.5 text-xs"
+              :class="runTrace(row).status === 'error' ? 'text-crit' : 'text-fg-2'"
+              :title="TRACE_STATUS_MEANING[runTrace(row).status]"
+            >
+              <span class="size-1.5 rounded-full" :class="runTrace(row).status === 'error' ? 'bg-crit' : 'bg-ok'" aria-hidden="true" />
+              {{ TRACE_STATUS_LABELS[runTrace(row).status] }}
+            </span>
+            <span v-if="runTrace(row).error_code" class="mt-0.5 block truncate font-mono text-[0.625rem] leading-4 text-crit" :title="runTrace(row).error_code ?? undefined">
+              {{ runTrace(row).error_code }}
+            </span>
+          </template>
+          <template #cell-completeness="{ row }">
+            <span class="block truncate text-xs" :class="completenessClass(runTrace(row).evidence.completeness)" :title="COMPLETENESS_MEANING[runTrace(row).evidence.completeness]">
+              {{ COMPLETENESS_LABELS[runTrace(row).evidence.completeness] }}
+            </span>
+            <span
+              class="mt-0.5 block truncate text-[0.625rem] leading-4"
+              :class="publicationClass(runTrace(row).evidence.publication_state)"
+              :title="PUBLICATION_LABELS[runTrace(row).evidence.publication_state]"
+            >
+              {{ PUBLICATION_LABELS[runTrace(row).evidence.publication_state] }}
+            </span>
+          </template>
+          <template #cell-freshness="{ row }">
+            <span class="text-xs" :class="freshnessClass(runTrace(row).evidence.freshness)">
+              {{ FRESHNESS_LABELS[runTrace(row).evidence.freshness] }}
+            </span>
+          </template>
+          <template #cell-duration="{ row }">
+            <span class="font-mono text-xs text-fg-2 tabular-nums">
+              {{ runTrace(row).duration_ms === null ? "Not recorded" : formatDuration(runTrace(row).duration_ms) }}
+            </span>
+          </template>
+          <template #cell-started="{ row }">
+            <span class="whitespace-nowrap text-xs text-fg-2" :title="formatGovernStamp(runTrace(row).started_at)">
+              {{ formatGovernRelative(runTrace(row).started_at, runs?.observed_at ?? null) }}
+            </span>
+          </template>
+          <template #cell-open>
+            <ChevronRight :size="13" :stroke-width="1.8" class="text-fg-3" aria-hidden="true" />
+          </template>
+        </IxDataTable>
       </div>
 
       <p v-if="runs && runs.items.length > 0" class="mt-2 text-[0.6875rem] leading-4 text-fg-3">

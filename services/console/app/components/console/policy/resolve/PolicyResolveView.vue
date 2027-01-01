@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue"
 import { ArrowRight, Play, Search, ShieldAlert, Workflow } from "@lucide/vue"
-import GovernAboutPopover from "@/components/console/govern/primitives/GovernAboutPopover.vue"
+import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
 import GovernActorBadge from "@/components/console/govern/primitives/GovernActorBadge.vue"
 import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
 import GovernCopyId from "@/components/console/govern/primitives/GovernCopyId.vue"
-import GovernDataSourceChip from "@/components/console/govern/primitives/GovernDataSourceChip.vue"
 import GovernDecisionPill from "@/components/console/govern/primitives/GovernDecisionPill.vue"
 import GovernEffectTag from "@/components/console/govern/primitives/GovernEffectTag.vue"
 import GovernModeTag from "@/components/console/govern/primitives/GovernModeTag.vue"
@@ -33,7 +32,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{ update: [state: PolicyResolveState] }>()
 
-const about = ref<InstanceType<typeof GovernAboutPopover> | null>(null)
 const runInput = ref(props.state.run)
 const input = ref<HTMLInputElement | null>(null)
 
@@ -115,18 +113,9 @@ const { helpOpen } = useGovernShortcuts({
 <template>
   <div class="mx-auto flex w-full max-w-[90rem] flex-col gap-4">
 
-    <header class="flex flex-col gap-3">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div class="min-w-0">
-          <NuxtLink :to="returnTo" class="text-xs text-fg-3 hover:text-fg-1">← Back to policies</NuxtLink>
-          <div class="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-            <h1 class="ix-page-title text-fg-1">Resolve a run</h1>
-                      </div>
-        </div>
-        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <GovernDataSourceChip @open="about?.open()" />
-    <GovernAboutPopover
-      ref="about"
+    <ConsolePageHeader
+      title="Resolve a run"
+      state="illustrative"
       verdict="Resolved runs and rule sets are illustrative fixtures joined from recorded preview decisions."
       contract="operator.decisions.list.v1"
       scope="org_demo_42 · workspace ws_42"
@@ -139,17 +128,21 @@ const { helpOpen } = useGovernShortcuts({
         { lead: 'Missing decisions stay missing.', body: 'A rule with no recorded decision is labelled Not evaluated instead of being inferred as passed.' },
         { lead: 'Retention is not reported yet.', body: 'Run retention needs the decision list contract; until then, an absent run is shown as not found without a retention claim.' },
       ]"
-    />
-          <NuxtLink to="/policies?tab=decisions" class="ix-button-secondary h-8 gap-1.5 px-2.5 text-xs">
-            <Workflow :size="13" :stroke-width="1.8" aria-hidden="true" />
-            Recorded decisions
-          </NuxtLink>
-        </div>
-      </div>
-    </header>
+    >
+      <template #back>
+        <NuxtLink :to="returnTo" class="text-xs text-fg-3 hover:text-fg-1">← Back to policies</NuxtLink>
+      </template>
+
+      <template #actions>
+        <NuxtLink to="/policies?tab=decisions" class="ix-button-secondary h-8 gap-1.5 px-2.5 text-xs">
+          <Workflow :size="13" :stroke-width="1.8" aria-hidden="true" />
+          Recorded decisions
+        </NuxtLink>
+      </template>
+    </ConsolePageHeader>
 
     <form
-      class="grid gap-3 rounded-lg border border-line-subtle bg-surface-1 p-4 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
+      class="grid gap-3 rounded-lg border border-line-subtle bg-surface p-4 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
       @submit.prevent="submitRun"
     >
       <div class="flex min-w-0 flex-col gap-1.5">
@@ -203,7 +196,7 @@ const { helpOpen } = useGovernShortcuts({
 
     <section
       v-if="runResult"
-      class="overflow-hidden rounded-lg border border-line-subtle bg-surface-1"
+      class="overflow-hidden rounded-lg border border-line-subtle bg-surface"
       aria-labelledby="resolve-run-result"
     >
       <header class="flex flex-wrap items-start justify-between gap-3 border-b border-line-subtle px-4 py-3">
@@ -250,18 +243,18 @@ const { helpOpen } = useGovernShortcuts({
         </div>
 
         <dl class="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line-subtle bg-line-subtle">
-          <div class="bg-surface-1 px-3 py-2.5">
+          <div class="bg-surface px-3 py-2.5">
             <dt class="text-[0.6875rem] text-fg-3">Decision</dt>
             <dd class="mt-0.5 text-sm font-medium text-fg-1">{{ POLICY_DECISION_LABELS[runResult.decision.decision] }}</dd>
           </div>
-          <div class="bg-surface-1 px-3 py-2.5">
+          <div class="bg-surface px-3 py-2.5">
             <dt class="text-[0.6875rem] text-fg-3">Rules evaluated</dt>
             <dd class="mt-0.5 text-sm font-medium text-fg-1">
               {{ formatGovernNumber(runResult.rules.filter((entry) => entry.status === "matched").length) }} of
               {{ formatGovernNumber(runResult.rules.length) }}
             </dd>
           </div>
-          <div class="bg-surface-1 px-3 py-2.5">
+          <div class="bg-surface px-3 py-2.5">
             <dt class="text-[0.6875rem] text-fg-3">Snapshot</dt>
             <dd class="mt-0.5">
               <NuxtLink :to="policySnapshotHref(runResult.snapshot.id)" class="ix-link font-mono text-[0.6875rem] break-all">
@@ -269,7 +262,7 @@ const { helpOpen } = useGovernShortcuts({
               </NuxtLink>
             </dd>
           </div>
-          <div class="bg-surface-1 px-3 py-2.5">
+          <div class="bg-surface px-3 py-2.5">
             <dt class="text-[0.6875rem] text-fg-3">Evidence</dt>
             <dd class="mt-0.5 text-sm font-medium" :class="runResult.decision.provenance === 'partial' ? 'text-warn' : 'text-fg-1'">
               {{ evidenceLabel(runResult.decision) }}
@@ -341,7 +334,7 @@ const { helpOpen } = useGovernShortcuts({
 
     <section
       v-if="runNotFound"
-      class="rounded-lg border border-line-subtle bg-surface-1 p-6"
+      class="rounded-lg border border-line-subtle bg-surface p-4"
       aria-labelledby="resolve-run-missing"
     >
       <div class="flex items-start gap-3">
@@ -372,7 +365,7 @@ const { helpOpen } = useGovernShortcuts({
 
     <section
       v-if="atResult"
-      class="overflow-hidden rounded-lg border border-line-subtle bg-surface-1"
+      class="overflow-hidden rounded-lg border border-line-subtle bg-surface"
       aria-labelledby="resolve-at-result"
     >
       <header class="flex flex-wrap items-start justify-between gap-3 border-b border-line-subtle px-4 py-3">
@@ -431,7 +424,7 @@ const { helpOpen } = useGovernShortcuts({
 
     <section
       v-if="atNotFound"
-      class="rounded-lg border border-line-subtle bg-surface-1 p-6"
+      class="rounded-lg border border-line-subtle bg-surface p-4"
       aria-labelledby="resolve-at-missing"
     >
       <h2 id="resolve-at-missing" class="text-sm font-semibold text-fg-1">No snapshot in force at that time</h2>
@@ -453,7 +446,7 @@ const { helpOpen } = useGovernShortcuts({
 
     <section
       v-if="!state.run && !state.at"
-      class="grid gap-4 rounded-lg border border-line-subtle bg-surface-1 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
+      class="grid gap-4 rounded-lg border border-line-subtle bg-surface p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
       aria-labelledby="resolve-examples"
     >
       <div>
