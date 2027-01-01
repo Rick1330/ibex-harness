@@ -42,7 +42,7 @@
 # --------------------------------------------------------------------------- #
 # Stage 1 — workspace install and production build.                            #
 # --------------------------------------------------------------------------- #
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS build
 
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
@@ -67,7 +67,7 @@ RUN NODE_ENV=production pnpm --filter @ibex/console build
 # --------------------------------------------------------------------------- #
 # Stage 2 — runtime image (Nitro node-server output only).                     #
 # --------------------------------------------------------------------------- #
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS runtime
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS runtime
 LABEL org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Rick1330/ibex-harness"
 COPY LICENSE NOTICE engineering/THIRD-PARTY-NOTICES.md engineering/licenses /usr/share/doc/ibex/
