@@ -28,6 +28,44 @@ async function seedParityContext(context: BrowserContext): Promise<void> {
   await page.close()
 }
 
+const DIRECTIVE_VERSIONS_LABEL =
+  "Directive versions from operator.directives.read.v1. Change notes and per-version p95 are not in the contract and are marked not exposed."
+
+/**
+ * Assert one live core detail list rendered by `IxDataTable` in the shape for
+ * the current viewport: at desktop the accessible table carries its column
+ * headers and the card list is absent; below the compact breakpoint the same
+ * rows render as cards (with their field labels) and the table is absent, so
+ * the record stays reachable without horizontal scrolling.
+ */
+function expectedListShape(page: Page): "table" | "cards" {
+  return (page.viewportSize()?.width ?? 0) >= 1280 ? "table" : "cards"
+}
+
+async function expectListShape(
+  page: Page,
+  options: { label: string; header: string; cardField: string },
+): Promise<void> {
+  const expected = expectedListShape(page)
+  const grid = page.getByRole("grid", { name: options.label })
+  await expect(grid).toBeVisible()
+  const tag = await grid.evaluate((element) => element.tagName)
+  expect(tag, `list shape for ${options.label} at ${page.viewportSize()?.width}px`).toBe(
+    expected === "table" ? "TABLE" : "DIV",
+  )
+  if (expected === "table") {
+    await expect(grid.locator("thead")).toBeVisible()
+    await expect(grid.getByRole("columnheader", { name: options.header, exact: true })).toBeVisible()
+    await expect(page.locator(".ix-card-list")).toHaveCount(0)
+    return
+  }
+  await expect(grid).toHaveClass(/ix-card-list/)
+  const card = grid.locator(".ix-card").first()
+  await expect(card).toBeVisible()
+  await expect(card).toContainText(options.cardField)
+  await expect(page.locator("table.ix-data-table")).toHaveCount(0)
+}
+
 /**
  * The Timeline tab's "Turns as lanes" matrix: each turn column is a selectable
  * button with `aria-pressed`; the selected column's lane cells carry
@@ -182,6 +220,7 @@ test("live parity: agent detail tabs stay live and hold at 390", async ({ contex
   await seedParityContext(context)
 
   const routes = [
+    { path: `/agents/${agentId}`, name: "agent-behavior", heading: "Support Agent" },
     { path: `/agents/${agentId}/sessions`, name: "agent-sessions", heading: "Sessions of this agent" },
     { path: `/agents/${agentId}/memories`, name: "agent-memories", heading: "Memories of this agent" },
     { path: `/agents/${agentId}/directive`, name: "agent-directive", heading: "Versions" },
@@ -195,6 +234,16 @@ test("live parity: agent detail tabs stay live and hold at 390", async ({ contex
       await expect(page.getByRole("heading", { name: route.heading, exact: true })).toBeVisible()
       await expect(page.getByText("Agent not found")).toHaveCount(0)
       await expect(page.getByText("Agent record unavailable")).toHaveCount(0)
+      if (route.name === "agent-behavior") {
+        await expectListShape(page, { label: "Recent sessions", header: "Session", cardField: "External id" })
+      }
+      if (route.name === "agent-directive") {
+        await expectListShape(page, {
+          label: DIRECTIVE_VERSIONS_LABEL,
+          header: "Version",
+          cardField: "Published",
+        })
+      }
     })
   }
 })
@@ -328,7 +377,11 @@ test("live parity: explore trace detail and policy preview detail routes hold at
 
   await checkParityRoute(context, { path: `/explore/t/${traceId}`, name: "explore-trace" }, async (page) => {
     await expect(page.getByRole("heading", { name: `Trace ${traceId}`, exact: true })).toBeVisible()
-    await expect(page.getByRole("table", { name: "Runs in this trace" })).toBeVisible()
+    await expectListShape(page, {
+      label: "Runs in this trace",
+      header: "Certification",
+      cardField: "Completeness",
+    })
     await expect(page.getByText("Trace runs unavailable")).toHaveCount(0)
     await expect(page.getByText("No trace record for trace-live-1")).toHaveCount(0)
     await expect(page.getByRole("note", { name: "Illustrative preview" })).toHaveCount(0)

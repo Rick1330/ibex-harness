@@ -693,3 +693,56 @@ fetching `/brand/ibex-mark-light.png` in the pre-existing platform-preview test,
 this change; `live-d1.spec.ts` passed (12 tests) and `console-boundaries.spec.ts` passed (37 tests, `--workers=1`).
 
 Evidence: `engineering/evidence/console-parity/2026-12-31-compact-display/`.
+
+## 22. Console-demo parity (PR 13 — live core detail tables on `IxDataTable`)
+
+Operator directive (2027-01-01): close the remaining parity gap recorded in §6 item 2 — hand-rolled detail tables
+outside `IxDataTable` did not reflow to cards at the compact/mobile width. This pass converts the four live core
+detail record tables to `IxDataTable`, whose existing table/card renderer and focusable scroll region are the standard
+(PR 5 did this for `PolicyCatalogueTable`). No route, contract, data read, fixture, surface status/tier or breakpoint
+changed.
+
+**Changes.**
+
+- `services/console/app/components/console/memory/detail/MemoryRetrievalsView.vue` — the seven-column Retrievals
+  table is now an `IxDataTable` (`density="tall"` for the two-line session cell): same columns, widths, right alignment,
+  monospace cells, `MemoryNotExposedChip` markers, accessible label and `No retrievals match these filters` empty
+  state. The hand-rolled scroll wrapper and its scoped table CSS are removed; `IxDataTable` owns the scroll region.
+- `services/console/app/components/console/agent/detail/AgentBehaviorView.vue` — Recent sessions is an
+  `IxDataTable`: same five columns, session link, mono external id, status label, right-aligned turns and latency.
+- `services/console/app/components/console/agent/detail/AgentDirectiveDetail.vue` — Versions is an `IxDataTable`:
+  same six columns, `IxBadge` state, mono version/published/sessions, `SessionNotExposedChip` change note and p95.
+- `services/console/app/pages/explore/t/[traceId].vue` — Runs in this trace is an `IxDataTable` with the same eight
+  columns, `IxTierMark`, run link, status/error code, completeness/publication pair, freshness, duration, started and
+  chevron. Row selection/open moves from `useTriageTable` to `IxDataTable`'s `selectable` grid (`selected-key`,
+  `open`, `escape`); page-wide `j`/`k`/`Enter` remain via `useGovernShortcuts` with a guard that defers to the grid
+  while it has focus, and a list click still opens the run as the previous triage row did. The previous `data-edge`
+  marker is carried as `row-tone` (`crit`/`warn`).
+- `services/console/app/components/ix/IxDataTable.vue` — the `<table role="grid">` now also carries
+  `:aria-label="label"` alongside its sr-only caption, so the table and card shapes expose the same accessible grid
+  name.
+- `services/console/e2e/live-parity-detail.spec.ts` — `expectListShape` asserts, at 1600, that the accessible grid is
+  the `IxDataTable` table with its column header and no card list, and at 390 that the grid is the card list with
+  rows/field labels and no table. It runs for `/agents/:id` (recent sessions, added to the agent detail routes),
+  `/agents/:id/directive` (versions) and `/explore/t/:traceId` (runs in trace, whose old `getByRole("table")` locator
+  became the grid name). All existing axe/overflow/content assertions remain. The memory Retrievals route's live
+  fixture id is UUID-shaped while the proposed retrieval fixture names `mem_d2f79fa2`, so that route renders the
+  labelled not-exposed path rather than rows; its conversion shares the same primitive and is covered by typecheck
+  and the existing not-found/unavailable assertions.
+
+**Intentional differences.** Table cells adopt `IxDataTable`'s standard density, padding and sticky header; cards
+lead with the first column (`Session that used it`, `Session`, `Version`, `Certification`) and render the remaining
+columns as `label: value` pairs. No column, value, chip, link or not-exposed marker was dropped or invented.
+
+**Remaining hand-rolled detail tables (follow-up).** Explore run panels (`ExploreRunToolsPanel`,
+`ExploreRunAssemblyPanel`) and the policy preview snapshot/rule/resolve tables (`PolicySnapshotView`,
+`PolicyRuleDetailView`/`PolicyRuleFiresTab`, `PolicyResolveView`) are still plain tables; so are the policy list tabs
+and the Explore run list (`PolicyRulesTab`, `PolicyDecisionsTab`, `PolicySnapshotsTab`, `ExploreRunTable`) and the
+drift/audit/integrity tables. They are outside the live core detail routes this pass targeted.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (105 files, 1198 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `live-parity-detail.spec.ts` passed
+(8 tests), `live-parity.spec.ts` passed (22 tests), `live-d1.spec.ts` passed (12 tests) and
+`console-boundaries.spec.ts` passed (37 tests, `--workers=1`). No renderer crash/retry was needed in these runs.
+
+Evidence: `engineering/evidence/console-parity/2026-12-31-detail-cards/`.

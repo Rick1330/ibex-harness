@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import IxKpi from "@/components/ix/IxKpi.vue"
 import IxKpiRow from "@/components/ix/IxKpiRow.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
@@ -87,6 +88,19 @@ const recentSessions = computed<SessionRow[]>(() => {
 const sessionsLoading = computed(
   () => sessionsState.status.value === "pending" && !sessionsState.data.value && !sessionsState.error.value,
 )
+
+/** Board 26's five recent-session columns, in the board's order. */
+const sessionColumns: IxTableColumn<never>[] = [
+  { key: "session", header: "Session", value: (row) => (row as SessionRow).shortId },
+  { key: "external", header: "External id", value: (row) => (row as SessionRow).externalId ?? "—" },
+  { key: "status", header: "Status", value: (row) => SESSION_STATUS_LABELS[(row as SessionRow).status] },
+  { key: "turns", header: "Turns", align: "right", value: (row) => (row as SessionRow).turnsLabel },
+  { key: "latency", header: "Latency", align: "right", value: (row) => (row as SessionRow).latencyLabel },
+]
+
+function sessionKey(row: never): string {
+  return (row as SessionRow).id
+}
 
 const memoryRows = computed(() => memoriesState.data.value?.data ?? [])
 const memoriesLoading = computed(
@@ -227,33 +241,32 @@ function refresh(): void {
           <button type="button" class="ix-button-secondary h-7 self-start px-2 text-xs" @click="refresh">Retry</button>
         </div>
         <p v-else-if="recentSessions.length === 0" class="p-4 text-xs text-fg-3">No session recorded.</p>
-        <div v-else class="ix-scroll min-w-0 overflow-x-auto" tabindex="0" role="region" aria-label="Recent sessions, scrollable">
-          <table class="w-full min-w-[36rem] text-left text-[0.8125rem]">
-            <thead>
-              <tr class="border-b border-line text-xs text-fg-3">
-                <th scope="col" class="h-8 px-3 font-medium">Session</th>
-                <th scope="col" class="h-8 px-3 font-medium">External id</th>
-                <th scope="col" class="h-8 px-3 font-medium">Status</th>
-                <th scope="col" class="h-8 px-3 text-right font-medium">Turns</th>
-                <th scope="col" class="h-8 px-3 text-right font-medium">Latency</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in recentSessions" :key="row.id" class="border-b border-line-subtle last:border-b-0">
-                <td class="h-9 px-3">
-                  <NuxtLink
-                    :to="`/sessions/${encodeURIComponent(row.id)}`"
-                    class="font-mono text-xs text-fg-1 underline-offset-3 hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                  >{{ row.shortId }}</NuxtLink>
-                </td>
-                <td class="h-9 px-3 font-mono text-[0.6875rem] text-fg-3">{{ row.externalId ?? "—" }}</td>
-                <td class="h-9 px-3 text-xs text-fg-2">{{ SESSION_STATUS_LABELS[row.status] }}</td>
-                <td class="h-9 px-3 text-right font-mono text-xs tabular-nums">{{ row.turnsLabel }}</td>
-                <td class="h-9 px-3 text-right font-mono text-xs whitespace-nowrap tabular-nums">{{ row.latencyLabel }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <IxDataTable
+          v-else
+          :columns="sessionColumns"
+          :rows="recentSessions"
+          label="Recent sessions"
+          :row-key="sessionKey"
+        >
+          <template #cell-session="{ row }">
+            <NuxtLink
+              :to="`/sessions/${encodeURIComponent((row as SessionRow).id)}`"
+              class="font-mono text-xs text-fg-1 underline-offset-3 hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >{{ (row as SessionRow).shortId }}</NuxtLink>
+          </template>
+          <template #cell-external="{ row }">
+            <span class="font-mono text-[0.6875rem] text-fg-3">{{ (row as SessionRow).externalId ?? "—" }}</span>
+          </template>
+          <template #cell-status="{ row }">
+            <span class="text-xs text-fg-2">{{ SESSION_STATUS_LABELS[(row as SessionRow).status] }}</span>
+          </template>
+          <template #cell-turns="{ row }">
+            <span class="font-mono text-xs tabular-nums">{{ (row as SessionRow).turnsLabel }}</span>
+          </template>
+          <template #cell-latency="{ row }">
+            <span class="font-mono text-xs whitespace-nowrap tabular-nums">{{ (row as SessionRow).latencyLabel }}</span>
+          </template>
+        </IxDataTable>
         <p class="border-t border-line-subtle px-3 py-2">
           <IxSourceLabel source="operator.sessions.read.v1" />
         </p>
