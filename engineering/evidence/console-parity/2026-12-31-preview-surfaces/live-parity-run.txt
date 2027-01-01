@@ -1,0 +1,35 @@
+[WebServer] (node:2138224) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  (node:2138240) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use node --trace-warnings ... to show where the warning was created)
+[WebServer] 
+
+Running 22 tests using 1 worker
+
+(node:2138661) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 e2e/live-parity.spec.ts:59:1 › live parity: demo tokens, ink selection, shell geometry and brand mark (10.9s)
+  ✓   2 e2e/live-parity.spec.ts:129:1 › live parity: overview chart readouts, bucket selection and chart data use the live timeseries (8.3s)
+  ✓   3 e2e/live-parity.spec.ts:200:1 › live parity: explore renders the live list, served preview duration and both themes (7.7s)
+  ✓   4 e2e/live-parity.spec.ts:242:1 › live parity: explore holds at the mobile width in both themes (5.0s)
+  ✓   5 e2e/live-parity.spec.ts:265:1 › live parity: agents detail stays live and axe-clean in both themes (7.8s)
+  ✓   6 e2e/live-parity.spec.ts:288:1 › live parity: agents list saved views, columns, selection and preview stay live (7.9s)
+  ✓   7 e2e/live-parity.spec.ts:364:1 › live parity: agents list holds at the mobile width in both themes (5.1s)
+  ✓   8 e2e/live-parity.spec.ts:387:1 › live parity: sessions chart inspects buckets without brushing, previews served latency and stays live (8.4s)
+  ✓   9 e2e/live-parity.spec.ts:443:1 › live parity: sessions list holds at the mobile width in both themes (5.0s)
+  ✓  10 e2e/live-parity.spec.ts:466:1 › live parity: warm canvas and shell hold at the mobile width (6.3s)
+  ✓  11 e2e/live-parity.spec.ts:492:1 › live parity: memories explain served status, link the session and rove row selection (8.0s)
+  ✓  12 e2e/live-parity.spec.ts:556:1 › live parity: memories cards hold at the mobile width in both themes (5.4s)
+  ✓  13 e2e/live-parity.spec.ts:585:1 › live parity: directives show rows, column switches and an open-directive route (7.9s)
+  ✓  14 e2e/live-parity.spec.ts:632:1 › live parity: directives hold at the mobile width in both themes (5.0s)
+  ✓  15 e2e/live-parity.spec.ts:654:1 › live parity: evidence renders live summary reads, holds at 390 and stays axe-clean (7.9s)
+  ✓  16 e2e/live-parity.spec.ts:688:1 › live parity: platform renders live verdict, dependencies, tabs and re-read in both themes (8.1s)
+  ✓  17 e2e/live-parity.spec.ts:741:1 › live parity: settings preview keeps state overrides, section navigation and mobile layout (33.3s)
+  ✓  18 e2e/live-parity.spec.ts:811:1 › live parity: policies catalogue is snapshot-aware and preserves snapshot/return links (12.0s)
+  ✓  19 e2e/live-parity.spec.ts:867:1 › live parity: policies catalogue cards hold at the mobile width in both themes (5.3s)
+  ✓  20 e2e/live-parity.spec.ts:932:1 › live parity: login preview states stay read-only and axe-clean at desktop (7.2s)
+  ✓  21 e2e/live-parity.spec.ts:962:1 › live parity: login preview states hold at 390 in both themes (5.8s)
+  ✓  22 e2e/live-parity.spec.ts:980:1 › live parity: coverage reports all contracts, summary counts and mobile layout in both themes (6.9s)
+
+  22 passed (3.5m)

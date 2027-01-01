@@ -565,3 +565,39 @@ errors (30 existing warnings); `check:surfaces` passed (16 tests). `live-parity.
 passed (37 tests, `--workers=1`). The lineage route asserts the **Memory lineage** map, its honest origin/uses copy and
 the **Lifecycle events** chain at 1600 and 390 in both themes with axe and horizontal-overflow checks. Evidence:
 `engineering/evidence/console-parity/2026-12-31-lineage-map/`. No assertion was weakened.
+
+## 19. Console-demo parity (PR 10 — platform preview surfaces and run detail coverage)
+
+Operator directive (2026-12-31 20:25): the eight platform-tier preview routes and the run detail route had no
+live-parity coverage (no axe, overflow or screenshots at 1600/390 in both themes). This pass adds that coverage and
+fixes the defects it surfaced. No surface availability, tier or status changed; the eight routes remain `preview`.
+
+**Coverage.** `services/console/e2e/live-parity-detail.spec.ts` now drives `/audit`, `/incidents`, `/drift`,
+`/budgets`, `/analytics`, `/providers`, `/mcp-tools`, `/access` and `/explore/r/11111111-1111-4111-8111-111111111111`
+through the shared `checkParityRoute` loop: 1600px and 390px, light and dark themes, axe (wcag2a/aa, 21aa, 22aa),
+no horizontal overflow at 390, and parity captures named `preview-<surface>-{1600,390}-{light,dark}` plus
+`explore-run-{1600,390}-{light,dark}` (36 PNGs when `IBEX_PARITY_SCREENSHOT_DIR` is set). Each preview route asserts
+its level-1 heading (the surface label: **Audit log**, **Incidents**, **Drift**, **Budgets**, **Analytics**,
+**Providers**, **MCP tools**, **Access**), the persistent `Illustrative preview` banner with the honest copy
+("*<label>* is a design preview. No live operator data is rendered and no contract is claimed. Platform tier: this
+surface is not part of the memory/context console."), and no `data-tone="unavailable"` verdict. The run route asserts
+its live `Run <id>` heading, the served `trace-live-1` trace, no `Illustrative preview` banner and no unavailable
+verdict. The spec seeds one context and opens a fresh page per route; a single long-lived renderer accumulated the
+Nuxt dev module graph across nine reloads and crashed (`ERR_INSUFFICIENT_RESOURCES`/target closed), which was test
+infrastructure, not a product assertion. The same fresh-page-per-route isolation was applied to the existing routes
+in this spec; every assertion is unchanged.
+
+**Intentional difference from the demo.** These eight platform surfaces stay dedicated preview views with their own
+board layouts, persistent `PreviewBanner` and illustrative labels rather than the demo's generic `FixtureList`. That
+remains an intentional difference from the site demo console; no status, tier or surface registry entry changed.
+
+**Fix surfaced by the coverage.** `IxQueryBar`'s trailing `.ix-query-actions` was `flex: none` with no wrap, so the
+Analytics query bar's range/group selects and actions pushed `main` to 546px at a 390px viewport (client 375).
+`.ix-query-actions` now allows shrinking and wrapping (`flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap:
+wrap`), keeping the controls inside the bar. No axe violations or missing headings/landmarks surfaced on the nine
+routes; no exclusions or assertion relaxations were added.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1190 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (16 tests). `live-parity-detail.spec.ts` passed (7 tests),
+`live-parity.spec.ts` passed (22 tests), `live-d1.spec.ts` passed (12 tests) and `console-boundaries.spec.ts` passed
+(37 tests, `--workers=1`). Evidence: `engineering/evidence/console-parity/2026-12-31-preview-surfaces/`.
