@@ -427,6 +427,20 @@
   color-scheme: dark;
 }
 
+/*
+ * Compact display — browser-local density preference (`useCompactDisplay`,
+ * `ibex-density: compact`). The site demo tightens list-line padding in its
+ * compact mode; the Console's row and header geometry is token-driven, so the
+ * preference overrides the same density tokens. Colours are untouched, so
+ * contrast and axe results stay the same in both themes.
+ */
+html.compact {
+  --ix-table-row-height: 2rem;
+  --ix-table-header-height: 1.75rem;
+  --ix-panel-header-height: 2.5rem;
+  --ix-tab-height: 2.125rem;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

@@ -199,6 +199,66 @@ test("live parity: agent detail tabs stay live and hold at 390", async ({ contex
   }
 })
 
+test("live parity: compact display is browser-local, persists across reload and clears", async ({ page }) => {
+  test.setTimeout(90_000)
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto("/settings?section=display")
+  await waitForHydration(page)
+
+  const root = page.locator("html")
+  const checkbox = page.getByRole("checkbox", { name: "Compact display" })
+  const densityToken = () =>
+    page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue("--ix-table-row-height").trim(),
+    )
+  const storedDensity = () =>
+    page.evaluate(() => window.localStorage.getItem("ibex-density"))
+
+  await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible()
+  await expect(checkbox).toBeVisible()
+  await expect(checkbox).not.toBeChecked()
+  await expect(root).not.toHaveClass(/\bcompact\b/)
+  expect(await densityToken()).toBe("2.25rem")
+  expect(await storedDensity()).toBeNull()
+
+  await checkbox.check()
+  await expect(checkbox).toBeChecked()
+  await expect(root).toHaveClass(/\bcompact\b/)
+  expect(await densityToken()).toBe("2rem")
+  expect(await storedDensity()).toBe("compact")
+  // The compact density stays readable in both themes with the checkbox control.
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await waitForBrandMark(page, theme.mark)
+    await captureParity(page, `settings-compact-1600-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  await page.reload()
+  await waitForHydration(page)
+  const reloaded = page.getByRole("checkbox", { name: "Compact display" })
+  await expect(reloaded).toBeChecked()
+  await expect(root).toHaveClass(/\bcompact\b/)
+  expect(await densityToken()).toBe("2rem")
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(reloaded).toBeVisible()
+  await expectNoHorizontalOverflow(page, "settings compact 390")
+  for (const theme of THEMES) {
+    await setTheme(page, theme.dark)
+    await captureParity(page, `settings-compact-390-${theme.name}`)
+    await expectNoAxeViolations(page)
+  }
+
+  await reloaded.uncheck()
+  await expect(reloaded).not.toBeChecked()
+  await expect(root).not.toHaveClass(/\bcompact\b/)
+  expect(await densityToken()).toBe("2.25rem")
+  expect(await storedDensity()).toBe("comfortable")
+})
+
 test("live parity: directive detail loads, keeps tab URLs and holds at 390", async ({ page }) => {
   test.setTimeout(180_000)
   await resetFixtureApi(page)

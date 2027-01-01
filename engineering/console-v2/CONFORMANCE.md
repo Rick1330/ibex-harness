@@ -643,3 +643,53 @@ tests), `live-parity.spec.ts` passed (22 tests), `live-d1.spec.ts` passed (12 te
 `console-boundaries.spec.ts` passed (37 tests, `--workers=1`). No renderer crash/retry was needed in these runs.
 
 Evidence: `engineering/evidence/console-parity/2026-12-31-timeline-lanes/`.
+
+Evidence: `engineering/evidence/console-parity/2026-12-31-timeline-lanes/`.
+
+## 21. Console-demo parity (PR 12 — browser-local Compact display preference)
+
+Operator directive (2026-12-31 20:25): the site demo console has a working **Compact display** checkbox
+(`site/app/components/ConsoleDemo.vue`), persisted by `BrowserPreferences.vue` under localStorage key
+`ibex-density` (`compact`/`comfortable`), while the real Console's Settings Display panel rendered
+`Density: Compact` as a static chip. This pass adds the browser-local preference without a server write and without
+changing any route, contract, data read, fixture, surface status/tier or breakpoint.
+
+**Preference.** `services/console/app/lib/display-density.ts` holds the pure helpers (`DISPLAY_DENSITY_STORAGE_KEY =
+"ibex-density"`, `parseDisplayDensity`, `displayDensityForCompact`, default `comfortable`).
+`services/console/app/composables/useCompactDisplay.ts` exposes the shared reactive `compact` state with
+`setCompact`, `toggleCompact`, `setDensity` and `hydrateCompactDisplay`: it writes the same localStorage key as the
+demo and toggles the `compact` class on `document.documentElement`. It is SSR-safe — no `window` or `localStorage`
+is touched at import or on the server, and the state starts `comfortable` until `layouts/default.vue` calls
+`hydrateCompactDisplay()` on mount (before flipping the hydration marker), so the preference applies on every page
+and survives reload.
+
+**Settings Display.** `SettingsDisplay.vue` renders the `Density` row as a real labelled checkbox **Compact display**
+(`<input type="checkbox">`, checked iff compact) instead of static chips; the remaining rows stay read-only chips.
+`SettingsView.vue` wires it from `useCompactDisplay`. The Settings view/component comments now state that this is a
+browser-local presentation preference, not a data write, so the write-boundary read-only copy remains true for data
+routes. `settingsDisplayRows` keeps returning the `Density` row for its existing contract test.
+
+**Density effect.** `services/console/app/assets/css/main.css` scopes compact overrides under `html.compact`:
+`--ix-table-row-height: 2rem`, `--ix-table-header-height: 1.75rem`, `--ix-panel-header-height: 2.5rem`,
+`--ix-tab-height: 2.125rem`. Colours are unchanged, so contrast/axe results and the 390 layout are unaffected.
+
+**Intentional differences from the demo.** The site-only `BrowserPreferences` consent panel (privacy/storage
+affordance for the public demo) is not reproduced in the Console: this preference writes directly to localStorage
+with a blocked-storage fallback, and no consent flow is added. All data routes remain read-only; the Settings data
+rows remain labelled illustrative previews. No surface status, tier or route changed.
+
+**Coverage.** A focused test in `services/console/e2e/live-parity-detail.spec.ts` loads `/settings?section=display` at
+1600, asserts the checkbox starts unchecked with no `compact` class and the comfortable token, checks it and asserts
+`html.compact`, the compact token, localStorage `compact`, both themes axe-clean, persistence across
+`page.reload()`, no horizontal overflow and axe-clean at 390 in both themes, then unchecks and asserts the class is
+removed, the comfortable token is restored and storage reads `comfortable` (no state left for later tests). A unit
+test (`services/console/tests/display-density.test.ts`) covers the pure parsing/default helpers; no assertion in any
+existing spec was weakened.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (104 files, 1193 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `live-parity.spec.ts` passed (22 tests),
+`live-parity-detail.spec.ts` passed (8 tests) after one retry — the first run's only failure was a `socket hang up`
+fetching `/brand/ibex-mark-light.png` in the pre-existing platform-preview test, not an assertion and not tied to
+this change; `live-d1.spec.ts` passed (12 tests) and `console-boundaries.spec.ts` passed (37 tests, `--workers=1`).
+
+Evidence: `engineering/evidence/console-parity/2026-12-31-compact-display/`.
