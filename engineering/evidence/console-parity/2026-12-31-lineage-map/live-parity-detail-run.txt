@@ -1,0 +1,57 @@
+[WebServer] (node:1968752) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  (node:1968774) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use node --trace-warnings ... to show where the warning was created)
+[WebServer] 
+
+Running 6 tests using 1 worker
+
+(node:1969144) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✘  1 e2e/live-parity-detail.spec.ts:55:1 › live parity: session detail tabs stay live, axe-clean and hold at 390 (30.3s)
+(node:1970112) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  2 e2e/live-parity-detail.spec.ts:82:1 › live parity: memory detail tabs stay live, axe-clean and hold at 390 (30.4s)
+  ✓  3 e2e/live-parity-detail.spec.ts:120:1 › live parity: agent detail tabs stay live and hold at 390 (26.4s)
+  ✓  4 e2e/live-parity-detail.spec.ts:143:1 › live parity: directive detail loads, keeps tab URLs and holds at 390 (7.7s)
+  ✓  5 e2e/live-parity-detail.spec.ts:184:1 › live parity: evidence deliveries and erasure receipt stay live and hold at 390 (13.3s)
+  ✓  6 e2e/live-parity-detail.spec.ts:207:1 › live parity: explore trace detail and policy preview detail routes hold at 390 (32.4s)
+
+
+  1) e2e/live-parity-detail.spec.ts:55:1 › live parity: session detail tabs stay live, axe-clean and hold at 390 
+
+    Error: locator.waitFor: Target crashed 
+    Call log:
+      - waiting for locator('[data-console-hydrated="true"]')
+
+
+       at live-parity-helpers.ts:44
+
+      42 |
+      43 | export async function waitForHydration(page: Page): Promise<void> {
+    > 44 |   await page.locator('[data-console-hydrated="true"]').waitFor({ state: "attached" })
+         |                                                        ^
+      45 | }
+      46 |
+      47 | export async function fixtureRequests(page: Page): Promise<Array<{ path: string }>> {
+        at waitForHydration (/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/e2e/live-parity-helpers.ts:44:56)
+        at checkParityRoute (/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/e2e/live-parity-detail.spec.ts:36:9)
+        at /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/e2e/live-parity-detail.spec.ts:69:5
+
+    Error Context: test-results/live-parity-detail-live-pa-48528-e-axe-clean-and-hold-at-390/error-context.md
+
+    attachment #2: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/live-parity-detail-live-pa-48528-e-axe-clean-and-hold-at-390/trace.zip
+    Usage:
+
+        pnpm exec playwright show-trace test-results/live-parity-detail-live-pa-48528-e-axe-clean-and-hold-at-390/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  1 failed
+    e2e/live-parity-detail.spec.ts:55:1 › live parity: session detail tabs stay live, axe-clean and hold at 390 
+  5 passed (2.8m)
+undefined
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console:
+ ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL  Command failed with exit code 1: playwright test -c playwright.live.config.ts live-parity-detail.spec.ts

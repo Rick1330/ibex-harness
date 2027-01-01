@@ -525,3 +525,43 @@ tool call where the transcript contract has one, rather than inventing the demo'
 enhancements still open: selectable timeline lanes, selected-span inspector, lineage diagram, "other runs for this
 agent"; hand-rolled detail tables outside `IxDataTable` card reflow and the `Memory record` / `Usefulness` drift
 (`CONFORMANCE.md:97`) remain as recorded above.
+
+## 18. Console-demo parity (PR 9 — memory Lineage map and lifecycle chain)
+
+Operator directive (2026-12-31 20:25): the real Console must match the site demo console
+(`site/app/components/MemoryLineage.vue`) minus the excluded site-only affordances. This pass is scoped to the
+memory Lineage tab; no route, contract, data read, fixture, surface status, token or breakpoint changed.
+
+**Memory lineage map.** `MemoryLineageView.vue` replaces the horizontal five-card chain with the demo's three-column
+map inside an `IxPanel` titled **Memory lineage** (`Origin, changes and use`): a dotted-canvas `.lineage-map` grid of
+**Origin** (source-session link to `/sessions/:id` when the served record carries `session_id`; otherwise the honest
+"No source session recorded" plus a proposed-contract chip when the proposed events name an origin session, and the
+primary `Superseded by` / `Supersedes` link cards), the **Record** centre card (`status · confidence`, short id, category,
+tombstoned marker) and **Uses** (served retrieval counter linking to `/memories/:id/retrievals` when the count is
+positive, otherwise "No retrievals recorded"). Connector lines follow the demo's CSS; the map collapses to one column
+below 1100px, so it has no horizontal scroll region and holds at 390. New pure helpers in `app/lib/memory-detail.ts`
+(`memoryLineageRelations`, `memoryLineageOrigin`, `memoryLineageUse`, `memoryLifecycleSteps`) map served fields; the
+older `memoryLineageNodes` remains exported for its existing contract test. Supersession links select the first edge
+whose `relationship_type` is `supersedes` in each direction and keep an explicit `superseded_by` pointer, so
+`contradicts`/other edge types are never labelled as supersession; the lifecycle header no longer carries an
+unconditional proposed chip (the conditional proposed-session marker stays beside the value it describes).
+
+**Lifecycle events chain.** A second `IxPanel` titled **Lifecycle events** renders the demo's vertical `ol.chain`: the
+source/extraction step (created stamp, source label + confidence, source session link or honest placeholder with the
+proposed-session chip, and a `MemoryNotExposedChip` for source turn and extractor), a step per primary supersession
+relation linking to the same target as the map, a proposed-supersedes step when the proposed contract names one, and the
+current-record step (`<memory id> · <status>`, category title, created/updated stamps). The existing **Merged from**,
+**Supersedes / superseded by** and **Related** panels stay below unchanged and carry the full edge detail.
+
+**Intentional remaining differences.** The map and chain show the primary supersession link per direction; the
+**Related** panel is the complete edge list (relationship type, confidence, state). The demo's source-message body,
+fixed "Preference confirmed" event, sample-turn timeline and retrieval-session cards in the Uses column are demo-only
+data the served contract does not carry, so they are replaced by the served counter, the source session and the
+not-exposed markers rather than invented. Lineage statuses, preview chips and surface registry are unchanged.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1190 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (16 tests). `live-parity.spec.ts` passed (22 tests),
+`live-parity-detail.spec.ts` passed (6 tests), `live-d1.spec.ts` passed (12 tests) and `console-boundaries.spec.ts`
+passed (37 tests, `--workers=1`). The lineage route asserts the **Memory lineage** map, its honest origin/uses copy and
+the **Lifecycle events** chain at 1600 and 390 in both themes with axe and horizontal-overflow checks. Evidence:
+`engineering/evidence/console-parity/2026-12-31-lineage-map/`. No assertion was weakened.

@@ -12,8 +12,12 @@ import {
   memoryEvidenceVerdict,
   memoryHeaderChips,
   memoryIdentity,
+  memoryLifecycleSteps,
   memoryLineageNodes,
+  memoryLineageOrigin,
+  memoryLineageRelations,
   memoryLineageSummary,
+  memoryLineageUse,
   memoryTabFromPath,
   memoryTabHrefs,
   memoryDetailTitle,
@@ -239,6 +243,104 @@ describe("memory lineage", () => {
   it("exposes the proposed lineage only for the memory it names", () => {
     expect(proposedLineage(fixtures.memoryLineage, fixtures.memoryContent.memory_id)).not.toBeNull()
     expect(proposedLineage(fixtures.memoryLineage, MEMORY)).toBeNull()
+  })
+
+  it("maps the primary supersession links and keeps a primary per direction", () => {
+    const target = { id: "66666666-6666-4666-8666-666666666666", status: "active" as const, tombstoned: false }
+    const edge = {
+      memory_id: "77777777-7777-4777-8777-777777777777",
+      relationship_type: "supersedes" as const,
+      status: "superseded" as const,
+      tombstoned: false,
+      confidence: 0.9,
+      created_at: "2026-11-24T11:42:12.000Z",
+    }
+    const relations = memoryLineageRelations(lineage({ superseded_by: target, replaces: [edge] }))
+    expect(relations.map((relation) => relation.role)).toEqual(["Superseded by", "Supersedes"])
+    expect(relations[0]?.id).toBe(target.id)
+    expect(relations[0]?.linkable).toBe(true)
+    expect(relations[1]?.label).toBe("77777777…7777")
+    expect(relations[1]?.state).toBe("superseded")
+    const tombstoned = memoryLineageRelations(
+      lineage({ superseded_by: { ...target, tombstoned: true } }),
+    )
+    expect(tombstoned[0]?.linkable).toBe(false)
+    expect(tombstoned[0]?.state).toBe("active · tombstoned")
+  })
+
+  it("filters lineage relations to supersedes edges in both directions", () => {
+    const target = { id: "66666666-6666-4666-8666-666666666666", status: "active" as const, tombstoned: false }
+    const base = {
+      status: "superseded" as const,
+      tombstoned: false,
+      confidence: 0.9,
+      created_at: "2026-11-24T11:42:12.000Z",
+    }
+    const contradicts = {
+      ...base,
+      memory_id: "aaaabbbb-aaaa-4aaa-8aaa-aaaabbbbaaaa",
+      relationship_type: "contradicts" as const,
+    }
+    const supersedes = {
+      ...base,
+      memory_id: "77777777-7777-4777-8777-777777777777",
+      relationship_type: "supersedes" as const,
+    }
+    const relations = memoryLineageRelations(
+      lineage({
+        superseded_by: target,
+        replaced_by: [contradicts, supersedes],
+        replaces: [contradicts, supersedes],
+      }),
+    )
+    expect(relations.map((relation) => relation.role)).toEqual(["Superseded by", "Supersedes"])
+    expect(relations[0]?.id).toBe(target.id)
+    expect(relations[1]?.id).toBe(supersedes.memory_id)
+
+    const withoutPointer = memoryLineageRelations(
+      lineage({ replaced_by: [contradicts, supersedes], replaces: [contradicts] }),
+    )
+    expect(withoutPointer.map((relation) => relation.role)).toEqual(["Superseded by"])
+    expect(withoutPointer[0]?.id).toBe(supersedes.memory_id)
+  })
+
+  it("describes the origin column from served data and flags a proposed session", () => {
+    const served = memoryLineageOrigin(memory(), null)
+    expect(served.sessionLabel).toBe("session 88888888…8888")
+    expect(served.sessionHref).toBe(`/sessions/${SESSION}`)
+    expect(served.proposedSessionId).toBeNull()
+
+    const missing = memoryLineageOrigin(memory({ session_id: null }), SESSION)
+    expect(missing.sessionLabel).toBe("No source session recorded")
+    expect(missing.sessionHref).toBeNull()
+    expect(missing.proposedSessionLabel).toBe("session 88888888…8888")
+
+    const servedWins = memoryLineageOrigin(memory(), SESSION)
+    expect(servedWins.proposedSessionId).toBeNull()
+  })
+
+  it("describes the uses column from the served retrieval counter", () => {
+    const used = memoryLineageUse(memory(), "/memories")
+    expect(used.count).toBe(3)
+    expect(used.label).toBe("3 recorded retrievals")
+    expect(used.retrievalsHref).toBe(`/memories/${MEMORY}/retrievals`)
+    expect(used.lastRetrievedLabel).toContain("Last ")
+
+    const unused = memoryLineageUse(memory({ retrieval_count: 0, last_retrieved_at: null }), "/memories")
+    expect(unused.label).toBe("No retrievals recorded")
+    expect(unused.retrievalsHref).toBeNull()
+    expect(unused.lastRetrievedLabel).toBeNull()
+  })
+
+  it("builds the lifecycle chain from source, changes and the record", () => {
+    const steps = memoryLifecycleSteps(memory(), null)
+    expect(steps.extraction.title).toBe("Extracted · confidence 0.80")
+    expect(steps.extraction.sessionHref).toBe(`/sessions/${SESSION}`)
+    expect(steps.extraction.createdAtLabel).toContain("UTC")
+    expect(steps.relations).toEqual([])
+    expect(steps.record.eyebrow).toBe(`${MEMORY} · active`)
+    expect(steps.record.title).toBe("Factual memory")
+    expect(steps.record.updatedLabel).toContain("UTC")
   })
 })
 

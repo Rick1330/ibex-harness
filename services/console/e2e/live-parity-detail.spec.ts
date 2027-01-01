@@ -91,7 +91,8 @@ test("live parity: memory detail tabs stay live, axe-clean and hold at 390", asy
     {
       path: `/memories/${memoryId}/lineage`,
       name: "memory-lineage",
-      heading: "Where it came from and where it went",
+      heading: "Memory lineage",
+      lineage: true,
     },
     { path: `/memories/${memoryId}/evidence`, name: "memory-evidence", heading: "Write evidence" },
   ]
@@ -100,6 +101,16 @@ test("live parity: memory detail tabs stay live, axe-clean and hold at 390", asy
     await checkParityRoute(page, route, async () => {
       await expect(page.getByText(memoryId, { exact: true }).first()).toBeVisible()
       await expect(page.getByRole("heading", { name: route.heading, exact: true })).toBeVisible()
+      if ("lineage" in route && route.lineage) {
+        const map = page.getByRole("region", { name: "Memory lineage map" })
+        await expect(map).toBeVisible()
+        await expect(map).toContainText("No source session recorded")
+        await expect(map).toContainText("3 recorded retrievals")
+        const chain = page.locator("ol.chain")
+        await expect(chain).toBeVisible()
+        await expect(chain).toContainText("Extracted · confidence 0.80")
+        await expect(chain).toContainText(`${memoryId} · active`)
+      }
       await expect(page.getByText("Memory not found")).toHaveCount(0)
       await expect(page.getByText("Memory record unavailable")).toHaveCount(0)
     })

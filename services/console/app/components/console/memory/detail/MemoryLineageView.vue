@@ -9,23 +9,32 @@ import {
   LINEAGE_RELATIONSHIP_LABELS,
   lineageTargetLinkable,
   memoryHref,
-  memoryLineageNodes,
+  memoryLifecycleSteps,
+  memoryLineageOrigin,
   memoryLineageSummary,
+  memoryLineageUse,
   proposedLineage,
   useMemoryDetail,
 } from "@/lib/memory-detail"
+import {
+  MEMORY_CATEGORY_LABELS,
+  MEMORY_STATUS_LABELS,
+} from "@/lib/memory-list"
+import { shortId } from "@/lib/session-list"
 import type { OperatorMemoryLineageEdge, OperatorMemoryLineageTarget } from "~~/shared/operator/contracts"
 
 /**
  * `/memories/:id/lineage` — the Lineage tab (board 23).
  *
- * The five-node chain (source → extraction → merge → memory → use) is built from
- * served fields wherever they exist: the source session, the classification and
- * confidence, the merge target, the record itself and its retrieval count. The
- * merged-from and supersedes panels use the live typed lineage edges; the proposed
- * contract contributes only the supersedes/merged_into ids it declares, and those
- * are marked proposed. When the proposed contract names another memory, its ids
- * are withheld and the panels fall back to the served lineage.
+ * The demo's two pieces: a three-column `Memory lineage` map (origin → record
+ * → uses) over a dotted canvas and a vertical `Lifecycle events` chain. Both are
+ * built from fields the detail read serves: the source session, the
+ * classification and confidence, the supersession targets, the record itself
+ * and its retrieval count. The merged-from and supersedes panels below carry
+ * the live typed lineage edges; the proposed contract contributes only the
+ * supersedes/merged_into ids it declares, and those are marked proposed. When
+ * the proposed contract names another memory, its ids are withheld and the
+ * panels fall back to the served lineage.
  */
 const read = useMemoryDetail()
 const proposed = useProposedMemory()
@@ -38,13 +47,12 @@ const proposedLineageForMemory = computed(() => {
   return lineage && memoryId ? proposedLineage(lineage, memoryId) : null
 })
 
-const nodes = computed(() => {
-  const value = memory.value
-  if (!value) return []
-  const proposedSession = proposedMemory.value.events[0]?.origin_session_id ?? null
-  return memoryLineageNodes(value, proposedSession)
-})
+/** The first proposed event's session is the only proposed origin the fixture carries. */
+const proposedSessionId = computed(() => proposedMemory.value.events[0]?.origin_session_id ?? null)
 
+const origin = computed(() => (memory.value ? memoryLineageOrigin(memory.value, proposedSessionId.value) : null))
+const use = computed(() => (memory.value ? memoryLineageUse(memory.value, read.returnTo) : null))
+const steps = computed(() => (memory.value ? memoryLifecycleSteps(memory.value, proposedSessionId.value) : null))
 const summary = computed(() => (memory.value ? memoryLineageSummary(memory.value.lineage) : null))
 
 function targetHref(target: OperatorMemoryLineageTarget): string {
@@ -65,46 +73,123 @@ function edgeLabel(edge: OperatorMemoryLineageEdge): string {
 </script>
 
 <template>
-  <div v-if="memory && summary" class="flex min-w-0 flex-col gap-4">
-    <IxPanel title="Where it came from and where it went" sub="source → extraction → merge → memory → use">
+  <div v-if="memory && summary && origin && use && steps" class="flex min-w-0 flex-col gap-4">
+    <IxPanel title="Memory lineage" sub="Origin, changes and use">
       <template #actions>
-        <IxProposedChip subject="lineage chain" />
+        <IxProposedChip subject="lineage map" />
       </template>
 
-      <!-- Scrollable on a phone: the chain is wider than 390. `tabindex="0"` makes
-           the overflow reachable from the keyboard (`scrollable-region-focusable`),
-           and the region name says what is being scrolled. -->
-      <div
-        class="ix-scroll flex min-w-0 items-stretch gap-2 overflow-x-auto pb-1"
-        tabindex="0"
-        role="region"
-        aria-label="Lineage chain, scrollable"
-      >
-        <template v-for="(node, index) in nodes" :key="node.id">
-          <div
-            class="flex min-w-[9rem] flex-1 flex-col gap-1 rounded-lg border px-3 py-2"
-            :class="{
-              'border-memory/40 bg-memory-tint': node.tone === 'memory',
-              'border-warn/40 bg-warn-tint': node.tone === 'warn',
-              'border-line bg-raised': node.tone === 'neutral',
-            }"
-          >
-            <span class="flex items-center gap-1.5">
-              <span
-                class="text-[0.6875rem] font-medium tracking-wide uppercase"
-                :class="{
-                  'text-memory-ink': node.tone === 'memory',
-                  'text-warn-ink': node.tone === 'warn',
-                  'text-fg-3': node.tone === 'neutral',
-                }"
-              >{{ node.label }}</span>
-              <IxProposedChip v-if="node.proposed" subject="source" />
-            </span>
-            <span class="text-xs leading-5 text-fg-1">{{ node.detail }}</span>
+      <!-- Three-column map (origin → record → uses) over a dotted canvas, as in
+           the demo. It collapses to one column below 1100px, so it never needs a
+           horizontal scroll region. -->
+      <section class="lineage-map" aria-label="Memory lineage map">
+        <div class="origin">
+          <div v-if="origin.sessionHref" class="lineage-card">
+            <small>Source session</small>
+            <NuxtLink :to="origin.sessionHref" class="lineage-link" :title="origin.sessionId ?? undefined">
+              {{ origin.sessionLabel }}
+            </NuxtLink>
           </div>
-          <span v-if="index < nodes.length - 1" class="self-center font-mono text-xs text-fg-3" aria-hidden="true">→</span>
-        </template>
-      </div>
+          <div v-else class="lineage-card">
+            <small>Source session</small>
+            <span>{{ origin.sessionLabel }}</span>
+            <span v-if="origin.proposedSessionLabel" class="mt-1 flex flex-wrap items-center gap-1.5">
+              <IxProposedChip subject="source" />
+              <span class="font-mono">{{ origin.proposedSessionLabel }}</span>
+            </span>
+          </div>
+
+          <div
+            v-for="relation in origin.relations"
+            :key="`${relation.role}-${relation.id}`"
+            class="lineage-card"
+          >
+            <small>{{ relation.role }}</small>
+            <NuxtLink
+              v-if="relation.linkable"
+              :to="memoryHref(relation.id, read.returnTo)"
+              class="lineage-link font-mono"
+            >
+              {{ relation.label }}
+            </NuxtLink>
+            <span v-else class="font-mono">{{ relation.label }}</span>
+            <small class="lineage-state">{{ relation.state }}</small>
+          </div>
+        </div>
+
+        <div class="record">
+          <small>{{ MEMORY_STATUS_LABELS[memory.status] }} · confidence {{ memory.confidence.toFixed(2) }}</small>
+          <span class="record-id font-mono" :title="memory.id">{{ shortId(memory.id) }}</span>
+          <small class="lineage-state">
+            {{ MEMORY_CATEGORY_LABELS[memory.category] }}<template v-if="memory.tombstoned"> · tombstoned</template>
+          </small>
+        </div>
+
+        <div class="uses">
+          <div class="lineage-card">
+            <small>Retrievals</small>
+            <NuxtLink v-if="use.retrievalsHref" :to="use.retrievalsHref" class="lineage-link">
+              {{ use.label }}
+            </NuxtLink>
+            <span v-else>{{ use.label }}</span>
+            <small v-if="use.lastRetrievedLabel" class="lineage-state">{{ use.lastRetrievedLabel }}</small>
+          </div>
+        </div>
+      </section>
+    </IxPanel>
+
+    <IxPanel title="Lifecycle events" sub="Source, change and current record">
+      <ol class="chain">
+        <li>
+          <small>{{ steps.extraction.createdAtLabel }}</small>
+          <h3 class="chain-title">{{ steps.extraction.title }}</h3>
+          <NuxtLink
+            v-if="steps.extraction.sessionHref"
+            :to="steps.extraction.sessionHref"
+            class="chain-link font-mono"
+            :title="origin.sessionId ?? undefined"
+          >
+            {{ steps.extraction.sessionLabel }}
+          </NuxtLink>
+          <span v-else>{{ steps.extraction.sessionLabel }}</span>
+          <span v-if="steps.extraction.proposedSessionLabel" class="mt-1 flex flex-wrap items-center gap-1.5">
+            <IxProposedChip subject="source" />
+            <span class="font-mono">{{ steps.extraction.proposedSessionLabel }}</span>
+          </span>
+          <span class="mt-2 flex flex-wrap">
+            <MemoryNotExposedChip
+              label="source turn and extractor"
+              reason="not in this contract"
+              source="v2-contracts/memory"
+            />
+          </span>
+        </li>
+        <li v-for="relation in steps.relations" :key="`step-${relation.role}-${relation.id}`">
+          <small>{{ relation.role }}</small>
+          <NuxtLink
+            v-if="relation.linkable"
+            :to="memoryHref(relation.id, read.returnTo)"
+            class="chain-title chain-link font-mono"
+          >
+            {{ relation.label }} →
+          </NuxtLink>
+          <span v-else class="chain-title font-mono">{{ relation.label }}</span>
+          <span class="block text-xs text-fg-3">{{ relation.state }}</span>
+        </li>
+        <li v-if="proposedLineageForMemory?.supersedes">
+          <small><IxProposedChip subject="supersedes" /></small>
+          <span class="block font-mono text-xs text-fg-1">
+            {{ shortId(proposedLineageForMemory.supersedes) }}
+          </span>
+        </li>
+        <li>
+          <small>{{ steps.record.eyebrow }}</small>
+          <h3 class="chain-title">{{ steps.record.title }}</h3>
+          <span class="block text-xs text-fg-3">
+            Created {{ steps.record.createdLabel }} · updated {{ steps.record.updatedLabel }}
+          </span>
+        </li>
+      </ol>
     </IxPanel>
 
     <div class="grid min-w-0 gap-4 lg:grid-cols-2">
@@ -214,3 +299,216 @@ function edgeLabel(edge: OperatorMemoryLineageEdge): string {
     </IxPanel>
   </div>
 </template>
+
+<style scoped>
+.lineage-map {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 24px;
+  margin: 0;
+  padding: 22px 14px;
+  background: radial-gradient(var(--ix-line) 1px, transparent 1px) center / 12px 12px var(--ix-canvas);
+  border: 1px solid var(--ix-line);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.origin,
+.uses {
+  position: relative;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.record,
+.lineage-map .origin > *,
+.lineage-map .uses > * {
+  position: relative;
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--ix-line);
+  padding: 11px;
+  border-radius: 6px;
+  background: var(--ix-surface);
+  color: var(--ix-fg-1);
+}
+
+.record {
+  background: var(--ix-raised);
+  border-color: var(--ix-line-strong);
+}
+
+.lineage-link {
+  display: block;
+  color: var(--ix-fg-1);
+  text-decoration: none;
+}
+
+.lineage-link:hover {
+  text-decoration: underline;
+}
+
+.lineage-map .origin > *:has(.lineage-link:hover),
+.uses > *:has(.lineage-link:hover) {
+  background: var(--ix-raised);
+  border-color: var(--ix-line-strong);
+}
+
+.lineage-map small {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ix-fg-3);
+}
+
+.lineage-map .lineage-state {
+  margin: 4px 0 0;
+}
+
+.record-id {
+  display: block;
+  font-size: 13px;
+  color: var(--ix-fg-1);
+}
+
+.record::before,
+.record::after,
+.origin > *::after,
+.uses > *::before {
+  content: "";
+  position: absolute;
+  width: 13px;
+  height: 1px;
+  background: var(--ix-line-strong);
+  top: 50%;
+}
+
+.record::before,
+.uses > *::before {
+  right: 100%;
+}
+
+.record::after,
+.origin > *::after {
+  left: 100%;
+}
+
+.origin::after,
+.uses::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 1px;
+  height: 0;
+  background: var(--ix-line-strong);
+}
+
+.origin::after {
+  right: -12px;
+}
+
+.uses::before {
+  left: -12px;
+}
+
+.origin:has(> :nth-child(2))::after,
+.uses:has(> :nth-child(2))::before {
+  top: 24%;
+  height: 52%;
+}
+
+.uses:has(> :nth-child(3))::before {
+  top: 15%;
+  height: 70%;
+}
+
+.chain {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 8px;
+}
+
+.chain li {
+  position: relative;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 0 0 22px 24px;
+  border-left: 1px solid var(--ix-line-strong);
+  font-size: 14px;
+  color: var(--ix-fg-1);
+}
+
+.chain li:last-child {
+  border: 0;
+  padding-bottom: 0;
+}
+
+.chain li::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  top: 3px;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--ix-fg-2);
+  border-radius: 50%;
+  background: var(--ix-surface);
+}
+
+.chain li:last-child::before {
+  background: var(--ix-fg-1);
+}
+
+.chain small,
+.chain-link {
+  display: block;
+}
+
+.chain small {
+  margin-bottom: 4px;
+  color: var(--ix-fg-3);
+}
+
+.chain-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.chain-link:hover {
+  text-decoration: underline;
+}
+
+.chain-title {
+  margin: 5px 0;
+  font-size: 15px;
+  font-weight: 550;
+  color: var(--ix-fg-1);
+}
+
+@media (max-width: 1100px) {
+  .lineage-map {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .lineage-map *::before,
+  .lineage-map *::after {
+    display: none;
+  }
+
+  .lineage-map .record::before,
+  .lineage-map .record::after {
+    display: block;
+    width: 1px;
+    height: 15px;
+    left: 50%;
+    top: -15px;
+  }
+
+  .lineage-map .record::after {
+    top: 100%;
+  }
+}
+</style>
