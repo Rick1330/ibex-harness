@@ -29,6 +29,53 @@ async function seedParityContext(context: BrowserContext): Promise<void> {
 }
 
 /**
+ * The Timeline tab's "Turns as lanes" matrix: each turn column is a selectable
+ * button with `aria-pressed`; the selected column's lane cells carry
+ * `data-selected="true"`. Leaves the default (first) column selected so the
+ * second pass of the parity loop starts deterministic.
+ */
+async function verifySelectableTurnLanes(page: Page): Promise<void> {
+  const panel = page.getByRole("tabpanel", { name: "Timeline" })
+  await expect(
+    panel.getByText("Select a turn to inspect its context and response.", { exact: true }),
+  ).toBeVisible()
+  const lanes = panel.getByRole("region", { name: "Turns as lanes, scrollable" })
+  const turnButtons = lanes.getByRole("button", { name: /^Turn \d+/ })
+  const count = await turnButtons.count()
+  expect(count).toBeGreaterThan(0)
+
+  const first = lanes.getByRole("button", { name: /^Turn 1\b/ })
+  await expect(first).toHaveAttribute("aria-pressed", "true")
+  await expect(lanes.locator('button[aria-pressed="true"]')).toHaveCount(1)
+
+  const firstTurnId = await first.getAttribute("data-turn")
+  expect(firstTurnId).toBeTruthy()
+  const selectedCells = lanes.locator('[data-selected="true"]')
+  expect(await selectedCells.count()).toBeGreaterThan(0)
+  for (const cell of await selectedCells.all()) {
+    await expect(cell).toHaveAttribute("data-turn", firstTurnId!)
+  }
+
+  if (count > 1) {
+    const second = turnButtons.nth(1)
+    await second.click()
+    await expect(second).toHaveAttribute("aria-pressed", "true")
+    await expect(first).toHaveAttribute("aria-pressed", "false")
+    await expect(lanes.locator('button[aria-pressed="true"]')).toHaveCount(1)
+    const secondTurnId = await second.getAttribute("data-turn")
+    expect(secondTurnId).toBeTruthy()
+    for (const cell of await selectedCells.all()) {
+      await expect(cell).toHaveAttribute("data-turn", secondTurnId!)
+    }
+    await first.click()
+    await expect(first).toHaveAttribute("aria-pressed", "true")
+    await expect(second).toHaveAttribute("aria-pressed", "false")
+  } else {
+    await expect(turnButtons).toHaveCount(1)
+  }
+}
+
+/**
  * Drive one detail route through the parity loop: load it at desktop width,
  * assert the route rendered, axe both themes, then hold it at 390 with no
  * horizontal overflow and axe both themes again. A fresh page per route keeps a
@@ -88,6 +135,7 @@ test("live parity: session detail tabs stay live, axe-clean and hold at 390", as
       )
       await expect(page.getByText("Session not found")).toHaveCount(0)
       await expect(page.getByText("Session record unavailable")).toHaveCount(0)
+      if (route.name === "session-timeline") await verifySelectableTurnLanes(page)
     })
   }
 })

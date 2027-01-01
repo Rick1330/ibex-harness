@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue"
+import { computed, ref } from "vue"
 import { ArrowUpRight, Clock } from "@lucide/vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
 import IxChip from "@/components/ix/IxChip.vue"
@@ -70,6 +70,22 @@ const mismatch = computed(() => (session.value ? proposedMismatch(conversation.d
 const gridStyle = computed(() => ({
   gridTemplateColumns: `9.375rem repeat(${Math.max(columns.value.length, 1)}, minmax(9rem, 1fr))`,
 }))
+
+/** The selected turn column; falls back to the first column when unset. */
+const selectedTurnId = ref<string | null>(null)
+const selectedColumn = computed(() => {
+  const list = columns.value
+  if (list.length === 0) return null
+  return list.find((column) => column.id === selectedTurnId.value) ?? list[0] ?? null
+})
+
+function isSelectedColumn(id: string | undefined): boolean {
+  return id !== undefined && selectedColumn.value?.id === id
+}
+
+function selectTurn(id: string): void {
+  selectedTurnId.value = id
+}
 
 const turns = computed<OperatorSessionTurn[]>(() => session.value?.turns ?? [])
 
@@ -218,6 +234,8 @@ const laneBorder: Record<string, string> = {
         <IxProposedChip subject="per-turn activity" />
       </template>
 
+      <p class="mb-3 text-sm leading-5 text-fg-2">Select a turn to inspect its context and response.</p>
+
       <p v-if="mismatch" class="mb-3 text-[0.6875rem] leading-4 text-fg-3" role="note">
         Proposed fixture does not match this session.
       </p>
@@ -239,11 +257,20 @@ const laneBorder: Record<string, string> = {
         <div class="flex min-w-max flex-col">
         <div class="grid items-end gap-x-2 border-b border-line-subtle pb-2" :style="gridStyle">
           <div />
-          <div v-for="column in columns" :key="column.id" class="flex min-w-0 flex-col gap-1.5 px-2">
-            <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+          <button
+            v-for="column in columns"
+            :key="column.id"
+            type="button"
+            class="flex min-w-0 flex-col gap-1.5 rounded-md border border-transparent px-2 py-1.5 text-left transition-colors hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent data-[selected=true]:border-line-strong data-[selected=true]:bg-raised data-[selected=true]:shadow-[inset_3px_0_0_var(--ix-oxide)]"
+            :aria-pressed="isSelectedColumn(column.id)"
+            :data-selected="isSelectedColumn(column.id) ? 'true' : undefined"
+            :data-turn="column.id"
+            @click="selectTurn(column.id)"
+          >
+            <span class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
               <span class="font-mono text-[0.9375rem] text-fg-1">Turn {{ column.number }}</span>
               <span class="font-mono text-[0.71875rem] text-fg-3">{{ formatGovernClockSeconds(column.at) }}</span>
-            </div>
+            </span>
             <span
               class="block h-1.5 rounded-full bg-fg-3"
               :style="{ width: `${column.percent}%` }"
@@ -251,7 +278,7 @@ const laneBorder: Record<string, string> = {
               aria-hidden="true"
             />
             <span class="sr-only">{{ column.latencyLabel }} of the slowest turn in this session</span>
-          </div>
+          </button>
         </div>
 
         <div
@@ -266,10 +293,21 @@ const laneBorder: Record<string, string> = {
           </div>
           <div v-for="(cell, index) in lane.cells" :key="`${lane.id}-${index}`" class="px-2">
             <div
-              class="rounded-md border-l-2 py-1 pr-2 pl-2.5"
+              class="rounded-md border-l-2 py-1 pr-2 pl-2.5 transition-colors data-[selected=true]:bg-raised data-[selected=true]:shadow-[inset_3px_0_0_var(--ix-oxide)] data-[selected=true]:ring-1 data-[selected=true]:ring-line-strong"
               :class="cell.missing ? 'border-l-line-strong' : `${laneBorder[lane.tone] ?? laneBorder.neutral} bg-raised`"
+              :data-selected="isSelectedColumn(columns[index]?.id) ? 'true' : undefined"
+              :data-turn="columns[index]?.id"
             >
-              <div class="font-mono text-[0.8125rem]" :class="cell.missing ? 'text-fg-3' : 'text-fg-1'">
+              <div
+                class="font-mono text-[0.8125rem]"
+                :class="
+                  cell.missing
+                    ? isSelectedColumn(columns[index]?.id)
+                      ? 'text-fg-2'
+                      : 'text-fg-3'
+                    : 'text-fg-1'
+                "
+              >
                 {{ cell.primary }}
               </div>
               <div class="text-xs text-fg-3">{{ cell.secondary ?? (cell.missing ? "not exposed" : "") }}</div>

@@ -601,3 +601,45 @@ routes; no exclusions or assertion relaxations were added.
 errors (30 existing warnings); `check:surfaces` passed (16 tests). `live-parity-detail.spec.ts` passed (7 tests),
 `live-parity.spec.ts` passed (22 tests), `live-d1.spec.ts` passed (12 tests) and `console-boundaries.spec.ts` passed
 (37 tests, `--workers=1`). Evidence: `engineering/evidence/console-parity/2026-12-31-preview-surfaces/`.
+
+## 20. Console-demo parity (PR 11 — selectable Timeline turn lanes)
+
+Operator directive (2026-12-31 20:25): the session Timeline tab's "Turns as lanes" matrix rendered turn columns as
+static headers, while the site demo's `TurnTimeline.vue` makes each turn selectable. This pass brings the live matrix
+to the same interaction without a route, contract, data or fixture change. No surface availability, tier or status
+changed; the proposed/missing markers stay.
+
+**Change.** `services/console/app/components/console/session/detail/SessionTimelineView.vue` now keeps a selected
+turn-column state defaulting to the first column. Each turn header is a real `<button type="button">` with
+`aria-pressed` (and `data-selected="true"` on the selected one) whose accessible name carries the visible `Turn N`
+label plus the turn time; clicking selects that column. The lane matrix reflects the selection with
+`data-selected="true"` on the selected column's cells, using the existing demo/token selection treatment (`bg-raised`,
+`ring-line-strong`, and the ink-accent inset edge `--ix-oxide`, the same pattern as the Transcript turn-steps and the
+catalogue tables). Missing cells keep their "not exposed" marker and, when selected, step up from `text-fg-3` to
+`text-fg-2` on `bg-raised` so contrast stays ≥ 4.5:1 in both themes. The panel now carries the demo copy
+`Select a turn to inspect its context and response.` as an intro line under the panel title; existing headings, roles,
+the focusable scroll region (`Turns as lanes, scrollable`), grid geometry and responsiveness are unchanged, and the
+buttons are keyboard-focusable with a visible accent focus ring. The 390px viewport still holds with no horizontal
+overflow.
+
+**Coverage.** `services/console/e2e/live-parity-detail.spec.ts` now calls `verifySelectableTurnLanes` on the session
+timeline route in the shared parity loop: it asserts the intro copy, the scrollable region, the selectable turn
+buttons by role and accessible name (`Turn 1` / `Turn N`), `aria-pressed="true"` on the default first column with
+exactly one pressed button, `data-selected="true"` cells belonging to the selected turn's `data-turn`, and — when the
+fixture has more than one turn — that clicking another column moves `aria-pressed` and `data-selected` to it before
+restoring the default for the 390 pass. All existing assertions and the axe (wcag2a/aa, 21aa, 22aa) and overflow
+checks are unchanged; no exclusions or relaxed assertions were added.
+
+**Intentional differences from the demo.** The Console lane matrix remains a stage-row grid built from the proposed
+conversation contract rather than the demo's per-turn card buttons, and still names the three lane values no proposed
+contract carries (`LANE_MISSING_FIELDS`) under the matrix instead of estimating them. Selection highlights the lane
+column in place; it does not swap a separate context/response inspector panel, since the served/proposed contracts
+have no per-turn inspector payload beyond what the lanes already show. The "Turn requests" table stays a separate
+table with its own run links.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (103 files, 1190 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `live-parity-detail.spec.ts` passed (7
+tests), `live-parity.spec.ts` passed (22 tests), `live-d1.spec.ts` passed (12 tests) and
+`console-boundaries.spec.ts` passed (37 tests, `--workers=1`). No renderer crash/retry was needed in these runs.
+
+Evidence: `engineering/evidence/console-parity/2026-12-31-timeline-lanes/`.
