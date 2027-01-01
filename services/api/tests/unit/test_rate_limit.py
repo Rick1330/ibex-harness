@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from uuid import UUID, uuid4
 
 import pytest
@@ -481,6 +482,25 @@ def test_build_rate_limiter_selects_and_logs_without_redis_url(
     assert "super-secret-password" not in caplog.text
     assert secret_url not in caplog.text
     assert "super-secret-password" not in repr(configured)
+
+
+async def test_build_rate_limiter_forwards_injected_clock_to_in_memory_fallback() -> None:
+    fixed = float(_BASE_MINUTE)
+    limiter = build_rate_limiter(
+        Settings(environment="development", rate_limit_login_per_minute=1),
+        clock=lambda: fixed,
+    )
+    assert isinstance(limiter, InMemoryRateLimiter)
+    decision = await limiter.check("login", "peer")
+    assert decision.allowed is True
+    assert decision.reset_unix == _BASE_MINUTE + 60
+    assert decision.retry_after_seconds == 60
+
+    default = build_rate_limiter(Settings(environment="development"))
+    assert isinstance(default, InMemoryRateLimiter)
+    assert default._clock is time.time
+    default_decision = await default.check("login", "peer")
+    assert default_decision.allowed is True
 
 
 def test_rate_limit_error_is_canonical_and_retry_after_bounds() -> None:
