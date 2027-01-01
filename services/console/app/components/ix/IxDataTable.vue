@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, useSlots } from "vue"
 import { useBreakpoint } from "@/composables/useBreakpoint"
-import { cardShape, createRowSelection, isRowControlTarget } from "@/lib/ix-table"
+import {
+  cardShape,
+  createRowSelection,
+  cssColumnWidth,
+  focusedRowIndex,
+  isRowControlTarget,
+  minimumTableWidth,
+  planGridKey,
+} from "@/lib/ix-table"
 
 /**
  * `IxDataTable`: the house list (plan D4 — hand-rolled, not TanStack).
@@ -102,6 +110,18 @@ const props = withDefaults(
     titleKey?: string
     /** Wrap j/k at the ends instead of clamping (the trace triage behaviour). */
     wrapNavigation?: boolean
+    /**
+     * Let j/k at a clamped end bubble to a page-level handler instead of
+     * preventing the default. Used when more than one grid renders one list.
+     */
+    yieldAtEnds?: boolean
+    /** Minimum table width so fixed columns never collapse the flexible column. */
+    minWidth?: string
+    /**
+     * Rows are a decorative loading skeleton: render them visually but keep
+     * them out of the accessibility tree and out of `aria-rowcount`.
+     */
+    decorativeRows?: boolean
   }>(),
   {
     selectable: false,
@@ -111,6 +131,9 @@ const props = withDefaults(
     emptyLabel: "No rows",
     titleKey: undefined,
     wrapNavigation: false,
+    yieldAtEnds: false,
+    minWidth: undefined,
+    decorativeRows: false,
   },
 )
 
@@ -192,38 +215,61 @@ function focusRow(index: number): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (!props.selectable || isTypingTarget(event.target)) return
-  // Modified chords belong to the browser/page, not the row shortcuts.
-  if (event.metaKey || event.ctrlKey || event.altKey) return
-  // A link or button inside the row owns its own keys: `Enter` there must
-  // activate that control, not the row that happens to be active.
-  if (isRowControlTarget(event.target)) return
-  const current = activeIndex.value
-  const count = props.rows.length
-  const move = (delta: number) => {
-    if (count === 0) return
-    const next = props.wrapNavigation
-      ? (current + delta + count) % count
-      : Math.max(0, Math.min(current + delta, count - 1))
-    focusRow(next)
-  }
-  if (event.key === "j" || event.key === "J" || event.key === "ArrowDown") {
+  const plan = planGridKey({
+    event,
+    target: event.target,
+    selectable: props.selectable,
+    typingTarget: isTypingTarget(event.target),
+    // Escape clears the selection (whose active index falls back to row 0) but
+    // leaves DOM focus on the row the reader was on: act on the focused row.
+    currentIndex: focusedRowIndex(event.target, keys.value) ?? activeIndex.value,
+    count: props.rows.length,
+    wrapNavigation: props.wrapNavigation,
+    yieldAtEnds: props.yieldAtEnds,
+  })
+  if (plan.action === "none") return
+  if (plan.action === "move") {
     event.preventDefault()
-    move(1)
-  } else if (event.key === "k" || event.key === "K" || event.key === "ArrowUp") {
+    focusRow(plan.index)
+  } else if (plan.action === "select") {
     event.preventDefault()
-    move(-1)
-  } else if (event.key === "Enter") {
-    const row = props.rows[current]
-    if (row === undefined) return
+    select(plan.rowIndex)
+  } else if (plan.action === "open") {
     event.preventDefault()
-    emit("open", row)
-  } else if (event.key === "Escape") {
+    emit("open", props.rows[plan.rowIndex])
+  } else if (plan.action === "escape") {
     event.preventDefault()
     selection.clear()
     emit("escape")
   }
 }
+
+/**
+ * Clicks on a link or button inside a row belong to that control, not to row
+ * selection/open. The table and card shapes share the guard so an agent link
+ * navigates without also selecting its row and opening the preview.
+ */
+function onRowClick(index: number, event: MouseEvent): void {
+  if (props.decorativeRows || !props.selectable || isRowControlTarget(event.target)) return
+  select(index)
+}
+
+function onRowDoubleClick(row: unknown, event: MouseEvent): void {
+  if (props.decorativeRows || !props.selectable || isRowControlTarget(event.target)) return
+  emit("open", row)
+}
+
+function columnWidth(column: IxTableColumn<never>): string | undefined {
+  return cssColumnWidth(column.width)
+}
+
+/** Fixed table layout whenever the caller declares column widths, so long text truncates. */
+const fixedLayout = computed(() => props.columns.some((column) => columnWidth(column) !== undefined))
+
+/** Declared columns plus a floor per undeclared column, so none is evicted. */
+const tableMinWidth = computed(() =>
+  minimumTableWidth(props.columns, { minWidth: props.minWidth }),
+)
 </script>
 
 <template>
@@ -234,7 +280,8 @@ function onKeydown(event: KeyboardEvent): void {
       role="grid"
       :aria-label="label"
       :aria-multiselectable="selectable ? 'false' : undefined"
-      :aria-rowcount="rows.length"
+      :aria-rowcount="decorativeRows ? undefined : rows.length"
+      :aria-busy="decorativeRows ? 'true' : undefined"
     >
       <div
         v-for="(row, index) in rows"
@@ -243,12 +290,13 @@ function onKeydown(event: KeyboardEvent): void {
         class="ix-card"
         :data-key="keys[index]"
         :data-tone="toneFor(row)"
-        :data-selected="activeKey !== null && activeKey === keys[index] ? 'true' : undefined"
-        :aria-selected="selectable ? activeKey === keys[index] : undefined"
-        :aria-rowindex="index + 1"
-        :tabindex="selectable ? tabindexFor(index) : undefined"
-        @click="selectable && select(index)"
-        @dblclick="selectable && emit('open', row)"
+        :data-selected="decorativeRows ? undefined : activeKey !== null && activeKey === keys[index] ? 'true' : undefined"
+        :aria-selected="decorativeRows ? undefined : selectable ? activeKey === keys[index] : undefined"
+        :aria-rowindex="decorativeRows ? undefined : index + 1"
+        :aria-hidden="decorativeRows ? 'true' : undefined"
+        :tabindex="decorativeRows ? undefined : selectable ? tabindexFor(index) : undefined"
+        @click="onRowClick(index, $event)"
+        @dblclick="onRowDoubleClick(row, $event)"
       >
         <div role="gridcell" class="ix-card-title">
           <slot name="card-title" :row="row" :index="index">
@@ -296,17 +344,24 @@ function onKeydown(event: KeyboardEvent): void {
     >
       <table
         class="ix-data-table"
+        :class="{ 'ix-data-table--fixed': fixedLayout }"
         role="grid"
         :aria-label="label"
         aria-multiselectable="false"
         tabindex="0"
         :data-density="density"
+        :aria-busy="decorativeRows ? 'true' : undefined"
+        :style="tableMinWidth ? { minWidth: tableMinWidth } : undefined"
       >
         <caption class="sr-only">
           {{ label }}
         </caption>
         <colgroup>
-          <col v-for="column in columns" :key="column.key" :style="column.width ? { width: column.width } : undefined" >
+          <col
+            v-for="column in columns"
+            :key="column.key"
+            :style="columnWidth(column) ? { width: columnWidth(column) } : undefined"
+          >
         </colgroup>
         <thead>
           <tr>
@@ -326,11 +381,12 @@ function onKeydown(event: KeyboardEvent): void {
             :key="keys[index]"
             :data-key="keys[index]"
             :data-tone="toneFor(row)"
-            :data-selected="activeKey !== null && activeKey === keys[index] ? 'true' : undefined"
-            :aria-selected="selectable ? activeKey === keys[index] : undefined"
-            :tabindex="selectable ? tabindexFor(index) : undefined"
-            @click="selectable && select(index)"
-            @dblclick="selectable && emit('open', row)"
+            :data-selected="decorativeRows ? undefined : activeKey !== null && activeKey === keys[index] ? 'true' : undefined"
+            :aria-selected="decorativeRows ? undefined : selectable ? activeKey === keys[index] : undefined"
+            :aria-hidden="decorativeRows ? 'true' : undefined"
+            :tabindex="decorativeRows ? undefined : selectable ? tabindexFor(index) : undefined"
+            @click="onRowClick(index, $event)"
+            @dblclick="onRowDoubleClick(row, $event)"
           >
             <td
               v-for="column in columns"
@@ -373,6 +429,16 @@ function onKeydown(event: KeyboardEvent): void {
   border-collapse: separate;
   border-spacing: 0;
   font-size: 0.84375rem;
+}
+
+/*
+ * Declared column widths are a contract: fixed layout keeps a long cell value
+ * inside its declared width (ellipsis) instead of letting auto table layout
+ * widen the column and push later columns into horizontal scroll. Tables that
+ * declare no widths keep content-based auto layout.
+ */
+.ix-data-table--fixed {
+  table-layout: fixed;
 }
 
 .ix-data-table thead th {

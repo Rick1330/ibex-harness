@@ -57,6 +57,7 @@ import {
   type DirectivesViewState,
 } from "@/lib/directive-view"
 import { formatGovernNumber } from "@/lib/govern-format"
+import { currentListRowId, nextFlatRowId } from "@/lib/ix-table"
 import { serializeLiveDirectiveListQuery, type DirectiveStateFilter } from "~~/shared/operator/directive-query"
 import type { PublicOperatorDirectivePage } from "~~/shared/operator/public"
 
@@ -378,12 +379,25 @@ useGovernShortcuts({
   },
 })
 
+/** Move DOM focus with the flattened selection when the reader was in the list. */
+function focusSelectedRow(id: string): void {
+  if (!import.meta.client) return
+  const active = document.activeElement
+  if (!(active instanceof Element) || active.closest(".ix-list-root") === null) return
+  document.querySelector<HTMLElement>(`[data-key="${CSS.escape(id)}"]`)?.focus()
+}
+
+/**
+ * The per-group grids yield at a group edge without preventing the default, so
+ * this runs at the boundary (or from the table scroll stop) and moves over the
+ * flattened shown rows, keeping DOM focus on the destination row.
+ */
 function move(delta: number): void {
-  const rows = shownRows.value
-  if (rows.length === 0) return
-  const index = rows.findIndex((row) => row.id === selectedRowId.value)
-  const next = Math.min(rows.length - 1, Math.max(0, (index === -1 ? 0 : index) + delta))
-  selectedId.value = rows[next]!.id
+  const currentId = currentListRowId(selectedRowId.value)
+  const nextId = nextFlatRowId(shownRows.value, currentId, delta)
+  if (nextId === null) return
+  selectedId.value = nextId
+  focusSelectedRow(nextId)
 }
 
 function openSelected(): void {

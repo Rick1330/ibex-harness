@@ -24,6 +24,7 @@ import { exploreSeriesWindow, useLiveRunSeries } from "@/lib/run-series"
 import { createPredicate, parseQuery, toTokens, type QueryState } from "@/lib/query"
 import { DEMO_TRACE_LIST } from "@/lib/console-demo"
 import { formatGovernNumber } from "@/lib/govern-format"
+import { currentListRowId, nextFlatRowId } from "@/lib/ix-table"
 import { operatorAuthStatus, operatorErrorMessage, operatorFailureDetail } from "@/lib/operator-error"
 import {
   EXPLORE_GROUPS,
@@ -371,13 +372,36 @@ const previewOpen = ref(false)
 
 const columns = ref<ExploreColumnId[]>(["model", "recall", "tools"])
 
+/** Move DOM focus with the flattened selection when the reader was in the list. */
+function focusSelectedRow(id: string): void {
+  if (!import.meta.client) return
+  const active = document.activeElement
+  if (!(active instanceof Element) || active.closest(".ix-list-root") === null) return
+  document.querySelector<HTMLElement>(`[data-key="${CSS.escape(id)}"]`)?.focus()
+}
+
+function onTableSelect(id: string | null): void {
+  selectedId.value = id
+  if (id !== null) previewOpen.value = true
+}
+
+function openRun(id: string): void {
+  if (!import.meta.client) return
+  void navigateTo(`/explore/r/${encodeURIComponent(id)}?return=${encodeURIComponent(props.returnTo)}`)
+}
+
+/**
+ * The grid prevents the default for keys it handles; the global shortcut layer
+ * skips prevented events, so this only runs when the grid yielded (a group edge)
+ * or focus stayed on the table scroll stop.
+ */
 function move(delta: number): void {
-  const rows = shown.value
-  if (rows.length === 0) return
-  const index = rows.findIndex((row) => row.id === selectedRowId.value)
-  const next = Math.min(rows.length - 1, Math.max(0, (index === -1 ? 0 : index) + delta))
-  selectedId.value = rows[next]!.id
+  const currentId = currentListRowId(selectedRowId.value)
+  const nextId = nextFlatRowId(shown.value, currentId, delta)
+  if (nextId === null) return
+  selectedId.value = nextId
   previewOpen.value = true
+  focusSelectedRow(nextId)
 }
 
 function openSelected(): void {
@@ -385,7 +409,7 @@ function openSelected(): void {
   if (!row || !import.meta.client) return
   const active = document.activeElement
   if (active instanceof HTMLElement && active.closest("a, button, input, select, textarea")) return
-  void navigateTo(`/explore/r/${encodeURIComponent(row.id)}?return=${encodeURIComponent(props.returnTo)}`)
+  openRun(row.id)
 }
 
 const searchBar = ref<InstanceType<typeof IxQueryBar> | null>(null)
@@ -688,8 +712,8 @@ const shortcutGroups = [
               :loading="loading"
               :columns="columns"
               :selected-id="selectedRowId"
-              @select="(id) => { selectedId = id; previewOpen = true }"
-              @open="openSelected"
+              @select="onTableSelect"
+              @open="openRun"
             />
 
             <div v-else-if="!unavailable" class="flex flex-col gap-3 px-4 py-8">

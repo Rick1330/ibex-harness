@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { directivePageFixture, directiveDetailFixture, evidenceFixtures, memoryPageWithSession } from "./live-stack-parity-fixtures.mjs"
+import { directivePageFixture, directiveDetailFixture, evidenceFixtures, groupedAgentPageFixture, groupedDirectiveDetailFixture, groupedDirectivePageFixture, GROUPED_DIRECTIVE_INACTIVE_ID, GROUPED_DIRECTIVE_SECOND_ACTIVE_ID, memoryPageWithSession, recallCandidateFixture } from "./live-stack-parity-fixtures.mjs"
+import { buildGroupedTraceList, buildTraceToolDetail } from "./live-stack-trace-fixtures.mjs"
 
 const consoleDir = dirname(dirname(fileURLToPath(import.meta.url)))
 const tempDir = mkdtempSync(join(tmpdir(), "ibex-console-live-"))
@@ -106,6 +107,8 @@ const STEP_UP_ACTIONS = new Set([
 ])
 /** agent id -> current status, mutated by the lifecycle stand-in routes. */
 const agentStatuses = new Map()
+/** Test-only toggles (grouped traces/agents/directives, recall candidates); reset clears them. */
+const fixtureToggles = {}
 /** step-up token -> { orgKey, action, session, used } */
 const stepUpTokens = new Map()
 /** org key + idempotency key -> { response, status } */
@@ -566,10 +569,18 @@ async function handleTestRoute(url, request, response) {
     writeJson(response, 200, auditEvents)
     return true
   }
+  const toggleMatch = url.pathname.match(/^\/__test\/(grouped-traces|grouped-agents|grouped-directives|recall-candidates)$/)
+  if (toggleMatch && request.method === "POST") {
+    fixtureToggles[toggleMatch[1]] = true
+    response.writeHead(204, { "cache-control": "no-store" })
+    response.end()
+    return true
+  }
   if (url.pathname === "/__test/reset" && request.method === "POST") {
     requests.length = 0
     faults.clear()
     agentStatuses.clear()
+    for (const key of Object.keys(fixtureToggles)) delete fixtureToggles[key]
     stepUpTokens.clear()
     idempotencyReplays.clear()
     auditEvents.length = 0
@@ -727,30 +738,7 @@ function fixtureBodies(org) {
     tools: [],
     score_schema_note: null,
   }
-  // A recorded tool-call run so the Tools tab renders rows instead of the
-  // "unavailable"/"no calls" states; the stamps exercise the compact card
-  // layout at narrow widths.
-  const traceToolDetail = {
-    ...traceDetail,
-    run_id: org.toolRunId,
-    tools: [
-      {
-        tool_name: "lookup_order",
-        status: "ok",
-        error_code: null,
-        started_at: observedAt,
-        ended_at: observedAt,
-      },
-      {
-        tool_name: "refund_quote",
-        status: "error",
-        error_code: "upstream_timeout",
-        started_at: observedAt,
-        ended_at: observedAt,
-      },
-    ],
-    unavailable_sections: traceDetail.unavailable_sections.filter((section) => section !== "tools"),
-  }
+  const traceToolDetail = buildTraceToolDetail(traceDetail, org.toolRunId, observedAt)
   const agent = {
     id: org.agentId,
     slug: org.agentSlug,
@@ -854,6 +842,10 @@ function fixtureBodies(org) {
     updated_at: observedAt,
     completed_at: observedAt,
   }
+  const agentsPage = {
+    data: [agent],
+    pagination: { has_more: false, next_cursor: null, prev_cursor: null, total_count: 1 },
+  }
   return {
     sessions: {
       data: [session],
@@ -867,10 +859,8 @@ function fixtureBodies(org) {
       pagination: { has_more: false, next_cursor: null, prev_cursor: null, total_count: 1 },
     },
     memory,
-    agents: {
-      data: [agent],
-      pagination: { has_more: false, next_cursor: null, prev_cursor: null, total_count: 1 },
-    },
+    agents: agentsPage,
+    agentsGrouped: groupedAgentPageFixture(agentsPage, agent),
     agent,
     context: {
       schema_version: "operator.context.v1",
@@ -908,7 +898,9 @@ function fixtureBodies(org) {
       observed_at: observedAt,
     },
     traces: traceList,
+    tracesGrouped: buildGroupedTraceList(traceList, traceItem),
     traceDetail,
+    traceDetailCandidates: { ...traceDetail, candidates: recallCandidateFixture() },
     traceToolDetail,
   }
 }
@@ -1135,7 +1127,18 @@ function resolveFixtureBody(pathname, org, searchParams) {
     return { status: 404, payload: errorEnvelope("NOT_FOUND", "Memory not found") }
   }
   if (pathname === "/v1/operator/directives") {
-    return { status: 200, payload: directivePageFixture(org) }
+    return { status: 200, payload: fixtureToggles["grouped-directives"] ? groupedDirectivePageFixture(org) : directivePageFixture(org) }
+  }
+  if (
+    fixtureToggles["grouped-directives"] &&
+    (pathname === `/v1/operator/directives/${GROUPED_DIRECTIVE_INACTIVE_ID}` ||
+      pathname === `/v1/operator/directives/${GROUPED_DIRECTIVE_SECOND_ACTIVE_ID}`)
+  ) {
+    const groupedId = pathname.slice("/v1/operator/directives/".length)
+    return {
+      status: 200,
+      payload: groupedDirectiveDetailFixture(org, searchParams?.get("range") ?? "7d", groupedId),
+    }
   }
   if (pathname === `/v1/operator/directives/${org.directiveId}`) {
     return { status: 200, payload: directiveDetailFixture(org, searchParams?.get("range") ?? "7d") }
@@ -1149,7 +1152,9 @@ function resolveFixtureBody(pathname, org, searchParams) {
   if (pathname === "/v1/operator/evidence/deletions") {
     return { status: 200, payload: evidenceFixtures(org, searchParams?.get("range")).deletions }
   }
-  if (pathname === "/v1/operator/agents") return { status: 200, payload: bodies.agents }
+  if (pathname === "/v1/operator/agents") {
+    return { status: 200, payload: fixtureToggles["grouped-agents"] ? bodies.agentsGrouped : bodies.agents }
+  }
   if (pathname === `/v1/operator/agents/${org.agentId}`) {
     return { status: 200, payload: bodies.agent }
   }
@@ -1163,9 +1168,11 @@ function resolveFixtureBody(pathname, org, searchParams) {
     const metric = searchParams?.get("metric") ?? ""
     return timeseriesFixture(metric, searchParams ?? new URLSearchParams())
   }
-  if (pathname === "/v1/operator/traces") return { status: 200, payload: bodies.traces }
+  if (pathname === "/v1/operator/traces") {
+    return { status: 200, payload: fixtureToggles["grouped-traces"] ? bodies.tracesGrouped : bodies.traces }
+  }
   if (pathname === `/v1/operator/traces/runs/${org.runId}`) {
-    return { status: 200, payload: bodies.traceDetail }
+    return { status: 200, payload: fixtureToggles["recall-candidates"] ? bodies.traceDetailCandidates : bodies.traceDetail }
   }
   if (org.toolRunId && pathname === `/v1/operator/traces/runs/${org.toolRunId}`) {
     return { status: 200, payload: bodies.traceToolDetail }
