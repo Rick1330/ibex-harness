@@ -18,10 +18,16 @@ import { SidebarProvider } from "@/components/ui/sidebar"
  * for (`[data-console-hydrated="true"]`) and as the tooltip provider the rail's
  * labels need. It no longer owns the sidebar geometry: `AppSidebar` renders the
  * column, the rail, or the overlay itself.
+ *
+ * `useCompactDisplay` hydrates the browser-local density preference before the
+ * hydration marker flips, so the `compact` class is on `<html>` on every page
+ * and survives reload without a server read.
  */
 const hydrated = ref(false)
+const { hydrateCompactDisplay } = useCompactDisplay()
 
 onMounted(() => {
+  hydrateCompactDisplay()
   hydrated.value = true
 })
 </script>

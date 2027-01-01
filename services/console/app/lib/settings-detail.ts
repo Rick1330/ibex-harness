@@ -51,9 +51,10 @@ export function settingsSectionLinks(category: SettingsCategory): SettingsSectio
 /**
  * The Display panel (board 40): the options the board draws as chips, with the
  * effective one marked. The theme is the *effective* theme the console is
- * rendering; density, zone and range are fixed by the console; the content row
- * reports the org default the console actually renders under — `metadata_only`,
- * which is off.
+ * rendering; the Display component replaces the Density row's chips with the
+ * browser-local `Compact display` checkbox (localStorage, no server write);
+ * zone and range are fixed by the console; the content row reports the org
+ * default the console actually renders under — `metadata_only`, which is off.
  */
 export type SettingsDisplayRow = {
   label: string

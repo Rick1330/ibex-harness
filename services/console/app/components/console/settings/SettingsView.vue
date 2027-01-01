@@ -34,12 +34,18 @@ import {
  * the category is derived from it, and `[` / `]` move between categories the way
  * they always have. A design state can be requested with `?state=` on top of that
  * (board 05), and it renders through the shared `PreviewStatePanel`.
+ *
+ * The Display panel's `Compact display` checkbox is browser-local presentation
+ * (`useCompactDisplay`): it applies a density class and stores `ibex-density`
+ * in this browser, writing no server state. The data rows stay illustrative and
+ * the write-boundary copy stays true: data routes remain read-only.
  */
 const props = defineProps<{ section: SettingsSection; previewState: PreviewState }>()
 const emit = defineEmits<{ update: [section: SettingsSection] }>()
 
 const colorMode = useColorMode()
 const surfaceData = useSettingsSurface()
+const { compact: compactDisplay, setCompact: setCompactDisplay } = useCompactDisplay()
 
 const groups = computed(() => (surfaceData.data ? settingsGroupsById(surfaceData.data) : new Map()))
 const category = computed<SettingsCategory>(() => settingsCategoryFor(props.section))
@@ -144,7 +150,12 @@ onMounted(() => {
                 {{ groups.get(entry)?.constraint }}
               </GovernCaveat>
 
-              <SettingsDisplay v-if="entry === 'display'" :rows="settingsDisplayRows(effectiveTheme)" />
+              <SettingsDisplay
+                v-if="entry === 'display'"
+                :rows="settingsDisplayRows(effectiveTheme)"
+                :compact="compactDisplay"
+                @update:compact="setCompactDisplay"
+              />
               <SettingsRows v-else :rows="groups.get(entry)?.rows ?? []" />
 
               <IxNotExposed
