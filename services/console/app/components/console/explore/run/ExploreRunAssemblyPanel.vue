@@ -1,39 +1,32 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import type { PublicOperatorTraceDetail } from "~~/shared/operator/public"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import GovernCopyId from "@/components/console/govern/primitives/GovernCopyId.vue"
 import GovernPendingData from "@/components/console/govern/primitives/GovernPendingData.vue"
-import { formatDuration, formatNumber } from "@/lib/format"
-import { formatGovernNumber, formatGovernPercent } from "@/lib/govern-format"
+import { formatNumber } from "@/lib/format"
+import { formatGovernNumber } from "@/lib/govern-format"
 import { EXPLORE_TRACE_DETAIL_CONTRACT, exclusionClass, exclusionLabel, exclusionMeaning } from "@/lib/explore-view"
+import { buildAssemblyStageRows, type AssemblyStageRow } from "@/lib/explore-assembly"
 
 const props = defineProps<{ detail: PublicOperatorTraceDetail }>()
+
+type CandidateRow = PublicOperatorTraceDetail["candidates"][number]
 
 const assembly = computed(() => props.detail.assembly)
 const candidates = computed(() => props.detail.candidates)
 const directive = computed(() => props.detail.directive)
 
-const stages = computed(() => {
-  const value = assembly.value
-  if (!value) return []
-  return [
-    { key: "budget", label: "Budget calculation", ms: value.budget_calculation_ms, meaning: "Sizing the context window before anything was retrieved." },
-    { key: "directive", label: "Directive load", ms: value.directive_load_ms, meaning: "Reading the directive version this run applied." },
-    { key: "hot", label: "Hot memory retrieval", ms: value.hot_memory_retrieval_ms, meaning: "Retrieval from the always-loaded memory set." },
-    { key: "cold", label: "Cold memory retrieval", ms: value.cold_memory_retrieval_ms, meaning: "Retrieval that had to leave the cache to answer." },
-    { key: "ranking", label: "Ranking", ms: value.ranking_ms, meaning: "Ordering the candidates that survived retrieval." },
-    { key: "packing", label: "Packing", ms: value.packing_ms, meaning: "Choosing which candidates fit the remaining budget." },
-    { key: "formatting", label: "Formatting", ms: value.formatting_ms, meaning: "Rendering the packed context into the prompt shape." },
-  ]
-})
+const stageRows = computed<AssemblyStageRow[]>(() => buildAssemblyStageRows(assembly.value))
 
-const stageTotal = computed(() => stages.value.reduce((sum, stage) => sum + stage.ms, 0))
-const reportedTotalMs = computed(() => assembly.value?.total_ms ?? null)
+const stageColumns: IxTableColumn<never>[] = [
+  { key: "stage", header: "Stage", value: (row) => (row as AssemblyStageRow).label },
+  { key: "recorded", header: "Recorded", align: "right", value: (row) => (row as AssemblyStageRow).recorded },
+  { key: "share", header: "Share of reported total", align: "right", value: (row) => (row as AssemblyStageRow).share },
+]
 
-/** The stages are recorded independently, so their sum is shown next to the reported total, never instead of it. */
-function stageShare(ms: number): string {
-  if (!reportedTotalMs.value) return "—"
-  return formatGovernPercent((ms / reportedTotalMs.value) * 100, 1)
+function stageKey(row: never): string {
+  return (row as AssemblyStageRow).key
 }
 
 const rankedCandidates = computed(() =>
@@ -47,45 +40,88 @@ const rankedCandidates = computed(() =>
 
 /** `included` is the assembler's own code for "this candidate was packed"; anything else was left out. */
 const notPackedCount = computed(() => candidates.value.filter((candidate) => candidate.exclusion !== "included").length)
+
+function candidateFinal(candidate: CandidateRow): string {
+  return candidate.final_rank === null ? "Not packed" : formatNumber(candidate.final_rank)
+}
+
+function candidateMovement(candidate: CandidateRow): string {
+  if (candidate.delta_rank === null) return "—"
+  return candidate.delta_rank > 0 ? `+${candidate.delta_rank}` : String(candidate.delta_rank)
+}
+
+function candidateMovementClass(candidate: CandidateRow): string {
+  if (candidate.delta_rank === null) return "text-fg-3"
+  if (candidate.delta_rank > 0) return "text-ok"
+  if (candidate.delta_rank < 0) return "text-warn"
+  return "text-fg-2"
+}
+
+function candidateTokens(candidate: CandidateRow): string {
+  return candidate.token_estimate === null ? "—" : formatNumber(candidate.token_estimate)
+}
+
+function candidateTokensTitle(candidate: CandidateRow): string {
+  return candidate.token_estimate === null
+    ? "No token estimate was recorded for this candidate"
+    : "Estimated tokens this candidate would have occupied"
+}
+
+function candidateExclusionTitle(candidate: CandidateRow): string {
+  return `${candidate.exclusion} · ${exclusionMeaning(candidate.exclusion)}`
+}
+
+function candidateScore(candidate: CandidateRow): string {
+  return candidate.composite_score === null ? "Not recorded" : candidate.composite_score.toFixed(3)
+}
+
+function candidateScoreTitle(candidate: CandidateRow): string {
+  return `${candidate.score_schema}${candidate.composite_score === null ? " · no score value returned" : ""}`
+}
+
+const candidateColumns: IxTableColumn<never>[] = [
+  { key: "memory", header: "Memory id", value: (row) => (row as CandidateRow).memory_id },
+  { key: "retrieved", header: "Retrieved at", align: "right", value: (row) => formatNumber((row as CandidateRow).retrieval_rank) },
+  { key: "final", header: "Final rank", align: "right", value: (row) => candidateFinal(row as CandidateRow) },
+  { key: "movement", header: "Movement", align: "right", value: (row) => candidateMovement(row as CandidateRow) },
+  { key: "category", header: "Category", value: (row) => (row as CandidateRow).category ?? "Not recorded" },
+  { key: "tokens", header: "Tokens", align: "right", value: (row) => candidateTokens(row as CandidateRow) },
+  { key: "exclusion", header: "Exclusion", value: (row) => exclusionLabel((row as CandidateRow).exclusion) },
+  { key: "score", header: "Score", align: "right", value: (row) => candidateScore(row as CandidateRow) },
+]
+
+function candidateKey(row: never): string {
+  return (row as CandidateRow).memory_id
+}
 </script>
 
 <template>
   <section class="flex min-w-0 flex-col gap-3" aria-label="Context assembly">
     <!-- Assembly timings -->
     <div class="min-w-0">
-      <div v-if="assembly && stages.length" class="min-w-0 overflow-hidden rounded-lg border border-line-subtle bg-surface">
-        <div
-          class="ix-scroll overflow-x-auto"
-          tabindex="0"
-          role="region"
-          aria-label="Assembly stage timings table, scrollable"
+      <div v-if="assembly && stageRows.length" class="min-w-0 overflow-hidden rounded-lg border border-line-subtle bg-surface">
+        <IxDataTable
+          :columns="stageColumns"
+          :rows="stageRows"
+          label="Assembly stage timings table"
+          :row-key="stageKey"
         >
-          <table class="ix-agent-table" style="min-width: 620px">
-            <thead>
-              <tr>
-                <th scope="col">Stage</th>
-                <th scope="col" class="text-right">Recorded</th>
-                <th scope="col" class="text-right">Share of reported total</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="stage in stages" :key="stage.key">
-                <td class="text-xs text-fg-1" :title="stage.meaning">{{ stage.label }}</td>
-                <td class="text-right font-mono text-xs text-fg-1 tabular-nums">{{ formatDuration(stage.ms) }}</td>
-                <td class="text-right font-mono text-xs text-fg-3 tabular-nums">{{ stageShare(stage.ms) }}</td>
-              </tr>
-            </tbody>
-            <tfoot>
-              <tr class="border-t border-line-subtle">
-                <td class="text-xs text-fg-2">Stages summed</td>
-                <td class="text-right font-mono text-xs text-fg-1 tabular-nums">{{ formatDuration(stageTotal) }}</td>
-                <td class="text-right font-mono text-xs text-fg-3 tabular-nums">
-                  reported total {{ reportedTotalMs === null ? "Not recorded" : formatDuration(reportedTotalMs) }}
-                </td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
+          <template #cell-stage="{ row }">
+            <span
+              class="text-xs"
+              :class="(row as AssemblyStageRow).total ? 'text-fg-2' : 'text-fg-1'"
+              :title="(row as AssemblyStageRow).meaning"
+            >
+              {{ (row as AssemblyStageRow).label }}
+            </span>
+          </template>
+          <template #cell-recorded="{ row }">
+            <span class="font-mono text-xs text-fg-1 tabular-nums">{{ (row as AssemblyStageRow).recorded }}</span>
+          </template>
+          <template #cell-share="{ row }">
+            <span class="font-mono text-xs text-fg-3 tabular-nums">{{ (row as AssemblyStageRow).share }}</span>
+          </template>
+        </IxDataTable>
       </div>
       <GovernPendingData
         v-else
@@ -143,47 +179,60 @@ const notPackedCount = computed(() => candidates.value.filter((candidate) => can
 
       <div
         v-if="candidates.length"
-        class="min-w-0 ix-scroll overflow-x-auto rounded-lg border border-line-subtle"
-        tabindex="0"
-        role="region"
-        aria-label="Retrieval candidates table, scrollable"
+        class="min-w-0 overflow-hidden rounded-lg border border-line-subtle"
       >
-        <table class="ix-agent-table" style="min-width: 860px" aria-label="Retrieval candidates">
-          <thead>
-            <tr>
-              <th scope="col">Memory id</th>
-              <th scope="col" class="text-right">Retrieved at</th>
-              <th scope="col" class="text-right">Final rank</th>
-              <th scope="col" class="text-right">Movement</th>
-              <th scope="col">Category</th>
-              <th scope="col" class="text-right">Tokens</th>
-              <th scope="col">Exclusion</th>
-              <th scope="col" class="text-right">Score</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="candidate in rankedCandidates" :key="candidate.memory_id">
-              <td class="min-w-0"><GovernCopyId :id="candidate.memory_id" label="Memory id" truncate /></td>
-              <td class="text-right font-mono text-xs text-fg-2 tabular-nums">{{ formatNumber(candidate.retrieval_rank) }}</td>
-              <td class="text-right font-mono text-xs tabular-nums" :class="candidate.final_rank === null ? 'text-fg-3' : 'text-fg-1'">
-                {{ candidate.final_rank === null ? "Not packed" : formatNumber(candidate.final_rank) }}
-              </td>
-              <td class="text-right font-mono text-xs tabular-nums" :class="candidate.delta_rank === null ? 'text-fg-3' : candidate.delta_rank > 0 ? 'text-ok' : candidate.delta_rank < 0 ? 'text-warn' : 'text-fg-2'">
-                {{ candidate.delta_rank === null ? "—" : candidate.delta_rank > 0 ? `+${candidate.delta_rank}` : String(candidate.delta_rank) }}
-              </td>
-              <td class="truncate font-mono text-xs text-fg-2" :title="candidate.category ?? ''">{{ candidate.category ?? "Not recorded" }}</td>
-              <td class="text-right font-mono text-xs text-fg-2 tabular-nums" :title="candidate.token_estimate === null ? 'No token estimate was recorded for this candidate' : 'Estimated tokens this candidate would have occupied'">
-                {{ candidate.token_estimate === null ? "—" : formatNumber(candidate.token_estimate) }}
-              </td>
-              <td class="truncate text-xs" :class="exclusionClass(candidate.exclusion)" :title="`${candidate.exclusion} · ${exclusionMeaning(candidate.exclusion)}`">
-                {{ exclusionLabel(candidate.exclusion) }}
-              </td>
-              <td class="text-right font-mono text-xs text-fg-1 tabular-nums" :title="`${candidate.score_schema}${candidate.composite_score === null ? ' · no score value returned' : ''}`">
-                {{ candidate.composite_score === null ? "Not recorded" : candidate.composite_score.toFixed(3) }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <IxDataTable
+          :columns="candidateColumns"
+          :rows="rankedCandidates"
+          label="Retrieval candidates"
+          :row-key="candidateKey"
+        >
+          <template #cell-memory="{ row }">
+            <div class="min-w-0">
+              <GovernCopyId :id="(row as CandidateRow).memory_id" label="Memory id" truncate />
+            </div>
+          </template>
+          <template #cell-retrieved="{ row }">
+            <span class="font-mono text-xs text-fg-2 tabular-nums">{{ formatNumber((row as CandidateRow).retrieval_rank) }}</span>
+          </template>
+          <template #cell-final="{ row }">
+            <span
+              class="font-mono text-xs tabular-nums"
+              :class="(row as CandidateRow).final_rank === null ? 'text-fg-3' : 'text-fg-1'"
+            >
+              {{ candidateFinal(row as CandidateRow) }}
+            </span>
+          </template>
+          <template #cell-movement="{ row }">
+            <span class="font-mono text-xs tabular-nums" :class="candidateMovementClass(row as CandidateRow)">
+              {{ candidateMovement(row as CandidateRow) }}
+            </span>
+          </template>
+          <template #cell-category="{ row }">
+            <span class="truncate font-mono text-xs text-fg-2" :title="(row as CandidateRow).category ?? ''">
+              {{ (row as CandidateRow).category ?? "Not recorded" }}
+            </span>
+          </template>
+          <template #cell-tokens="{ row }">
+            <span class="font-mono text-xs text-fg-2 tabular-nums" :title="candidateTokensTitle(row as CandidateRow)">
+              {{ candidateTokens(row as CandidateRow) }}
+            </span>
+          </template>
+          <template #cell-exclusion="{ row }">
+            <span
+              class="truncate text-xs"
+              :class="exclusionClass((row as CandidateRow).exclusion)"
+              :title="candidateExclusionTitle(row as CandidateRow)"
+            >
+              {{ exclusionLabel((row as CandidateRow).exclusion) }}
+            </span>
+          </template>
+          <template #cell-score="{ row }">
+            <span class="font-mono text-xs text-fg-1 tabular-nums" :title="candidateScoreTitle(row as CandidateRow)">
+              {{ candidateScore(row as CandidateRow) }}
+            </span>
+          </template>
+        </IxDataTable>
       </div>
       <GovernPendingData
         v-else

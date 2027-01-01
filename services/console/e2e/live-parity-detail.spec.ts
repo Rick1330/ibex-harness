@@ -67,6 +67,25 @@ async function expectListShape(
 }
 
 /**
+ * Numeric column headers stay right-aligned with their cells at desktop
+ * width. The card list has no headers, so this check only applies to the
+ * table shape.
+ */
+async function expectRightAlignedHeaders(
+  page: Page,
+  options: { label: string; headers: string[] },
+): Promise<void> {
+  if (expectedListShape(page) !== "table") return
+  const grid = page.getByRole("grid", { name: options.label })
+  for (const header of options.headers) {
+    await expect(
+      grid.getByRole("columnheader", { name: header, exact: true }),
+      `${options.label} header ${header}`,
+    ).toHaveCSS("text-align", "right")
+  }
+}
+
+/**
  * The Timeline tab's "Turns as lanes" matrix: each turn column is a selectable
  * button with `aria-pressed`; the selected column's lane cells carry
  * `data-selected="true"`. Leaves the default (first) column selected so the
@@ -115,8 +134,9 @@ async function verifySelectableTurnLanes(page: Page): Promise<void> {
 
 /**
  * Drive one detail route through the parity loop: load it at desktop width,
- * assert the route rendered, axe both themes, then hold it at 390 with no
- * horizontal overflow and axe both themes again. A fresh page per route keeps a
+ * assert the route rendered and holds without horizontal overflow, axe both
+ * themes, then hold it at 390 with no horizontal overflow and axe both themes
+ * again. A fresh page per route keeps a
  * long-lived renderer's Nuxt dev module graph from accumulating across reloads;
  * the caller supplies the route-specific assertions.
  */
@@ -131,6 +151,7 @@ async function checkParityRoute(
     await page.goto(route.path)
     await waitForHydration(page)
     await verify(page)
+    await expectNoHorizontalOverflow(page, `${route.name} 1600`)
     for (const theme of THEMES) {
       await setTheme(page, theme.dark)
       await waitForBrandMark(page, theme.mark)
@@ -387,11 +408,45 @@ test("live parity: explore trace detail and policy preview detail routes hold at
     await expect(page.getByRole("note", { name: "Illustrative preview" })).toHaveCount(0)
   })
 
-  const policyRoutes = [
+  const policyRoutes: Array<{
+    path: string
+    name: string
+    heading: string
+    list?: { label: string; header: string; cardField: string; rightHeaders?: string[] }
+  }> = [
     { path: "/policies/rules/tools.approval", name: "policy-rule", heading: "Refund approval threshold" },
+    {
+      path: "/policies/rules/tools.approval?tab=fires",
+      name: "policy-rule-fires",
+      heading: "Refund approval threshold",
+      list: { label: "Runs that fired this rule", header: "Decision", cardField: "Agent" },
+    },
     { path: "/policies/snapshots/pol_2026_10_27_03", name: "policy-snapshot", heading: "pol_2026_10_27_03" },
+    {
+      path: "/policies/snapshots/pol_2026_10_27_03?tab=rules",
+      name: "policy-snapshot-rules",
+      heading: "pol_2026_10_27_03",
+      list: { label: "Rules in this snapshot", header: "Effect", cardField: "Area", rightHeaders: ["Fired 7d"] },
+    },
+    {
+      path: "/policies/snapshots/pol_2026_10_27_03?tab=runs",
+      name: "policy-snapshot-runs",
+      heading: "pol_2026_10_27_03",
+      list: { label: "Runs in this snapshot", header: "Decision", cardField: "Provenance" },
+    },
     { path: "/policies/compare", name: "policy-compare", heading: "Compare snapshots" },
-    { path: "/policies/resolve?run=run_77b031", name: "policy-resolve", heading: "Resolve a run" },
+    {
+      path: "/policies/resolve?run=run_77b031",
+      name: "policy-resolve",
+      heading: "Resolve a run",
+      list: { label: "Resolved rules", header: "Status", cardField: "Effect", rightHeaders: ["#", "Rev"] },
+    },
+    {
+      path: `/policies/resolve?at=${encodeURIComponent("2026-10-27T03:00:00Z")}`,
+      name: "policy-resolve-at",
+      heading: "Resolve a run",
+      list: { label: "Rules in force at the chosen time", header: "Status", cardField: "Mode", rightHeaders: ["#", "Rev"] },
+    },
   ]
 
   for (const route of policyRoutes) {
@@ -403,7 +458,104 @@ test("live parity: explore trace detail and policy preview detail routes hold at
       await expect(page.getByRole("heading", { name: route.heading, exact: true })).toBeVisible()
       await expect(page.getByRole("button", { name: "About this data: illustrative" }).first()).toBeVisible()
       await expect(page.getByRole("button", { name: "About this data: live" })).toHaveCount(0)
+      if (route.list) {
+        await expectListShape(page, route.list)
+        if (route.list.rightHeaders) {
+          await expectRightAlignedHeaders(page, { label: route.list.label, headers: route.list.rightHeaders })
+        }
+      }
     })
+  }
+})
+
+test("live parity: explore run assembly fixture reflows from table to cards", async ({ context }) => {
+  test.setTimeout(120_000)
+  await seedParityContext(context)
+
+  // The development demo run carries assembly stage timings (the live trace
+  // fixture returns no tools or candidates), so it is the fixture that
+  // exercises the converted explore-run panel rows.
+  await checkParityRoute(
+    context,
+    { path: "/explore/r/b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e", name: "explore-run-assembly" },
+    async (page) => {
+      await expect(page.getByRole("heading", { name: "Run b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e", exact: true })).toBeVisible()
+      await page.getByRole("tab", { name: /^Assembly/ }).click()
+      await expectListShape(page, {
+        label: "Assembly stage timings table",
+        header: "Recorded",
+        cardField: "Share of reported total",
+      })
+      await expectRightAlignedHeaders(page, {
+        label: "Assembly stage timings table",
+        headers: ["Recorded", "Share of reported total"],
+      })
+      await expect(page.getByText("Stages summed", { exact: true })).toBeVisible()
+    },
+  )
+})
+
+test("live parity: explore tool-call stamps stay unclipped at 390 and 360, axe-clean", async ({ context }) => {
+  test.setTimeout(180_000)
+  await seedParityContext(context)
+  const toolRunId = "11111111-1111-4111-8111-111111111112"
+
+  // The recorded-tool-call fixture run: the Tools tab renders the converted
+  // table and, below the compact breakpoint, its card list. `formatGovernStampMillis`
+  // is ~28 characters, so at 390/360 the Started/Ended values must wrap inside
+  // the card rather than be clipped by the panel's overflow-hidden wrapper.
+  const page = await context.newPage()
+  try {
+    for (const width of [390, 360]) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.goto(`/explore/r/${toolRunId}`)
+      await waitForHydration(page)
+      await page.getByRole("tab", { name: /^Tools/ }).click()
+      const panel = page.getByRole("tabpanel", { name: "Tool calls" })
+      const grid = panel.getByRole("grid", { name: "Tool calls table" })
+      await expect(grid).toBeVisible()
+      expect(await grid.evaluate((element) => element.tagName)).toBe("DIV")
+      await expect(panel.getByText("2 recorded", { exact: false })).toBeVisible()
+
+      const card = grid.locator(".ix-card").first()
+      await expect(card).toBeVisible()
+      await expect(card).toContainText("lookup_order")
+      for (const label of ["Started", "Ended"]) {
+        const field = card.locator(".ix-card-field").filter({
+          has: page.locator(".ix-card-label", { hasText: new RegExp(`^${label}$`) }),
+        })
+        await expect(field, `${label} field at ${width}px`).toHaveCount(1)
+        const value = field.locator(".ix-card-value")
+        await expect(value).toHaveText(/\d{4}/)
+        const metrics = await value.evaluate((element) => {
+          const rect = element.getBoundingClientRect()
+          const cardRect = element.closest(".ix-card")!.getBoundingClientRect()
+          return {
+            scrollWidth: element.scrollWidth,
+            clientWidth: element.clientWidth,
+            left: rect.left,
+            right: rect.right,
+            cardLeft: cardRect.left,
+            cardRight: cardRect.right,
+            viewport: window.innerWidth,
+          }
+        })
+        expect(metrics.scrollWidth, `${label} value overflows its box at ${width}px`).toBeLessThanOrEqual(metrics.clientWidth)
+        expect(metrics.left, `${label} value starts inside the card at ${width}px`).toBeGreaterThanOrEqual(metrics.cardLeft - 1)
+        expect(metrics.right, `${label} value ends inside the card at ${width}px`).toBeLessThanOrEqual(metrics.cardRight + 1)
+        expect(metrics.right, `${label} value ends inside the viewport at ${width}px`).toBeLessThanOrEqual(metrics.viewport)
+      }
+      await expectNoHorizontalOverflow(page, `explore tools ${width}`)
+      for (const theme of THEMES) {
+        await setTheme(page, theme.dark)
+        // The sidebar (and its brand slot) is not rendered at phone widths.
+        if (width >= 1280) await waitForBrandMark(page, theme.mark)
+        await captureParity(page, `explore-tools-${width}-${theme.name}`)
+        await expectNoAxeViolations(page)
+      }
+    }
+  } finally {
+    await page.close()
   }
 })
 

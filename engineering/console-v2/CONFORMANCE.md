@@ -746,3 +746,80 @@ errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `liv
 `console-boundaries.spec.ts` passed (37 tests, `--workers=1`). No renderer crash/retry was needed in these runs.
 
 Evidence: `engineering/evidence/console-parity/2026-12-31-detail-cards/`.
+
+## 23. Console-demo parity (PR 14 — explore-run and policy-preview detail tables on `IxDataTable`)
+
+Operator directive (2027-01-01): continue the §22 pass over the remaining hand-rolled detail tables — the
+explore-run evidence panels and the policy preview snapshot/rule/resolve tables — so every record list uses the same
+`IxDataTable` desktop table and 390 card reflow with one focusable scroll region. No route, contract, fixture, surface
+status/tier or breakpoint changed.
+
+**Changes.**
+
+- `services/console/app/components/console/explore/run/ExploreRunToolsPanel.vue` — the six-column Tool calls table is
+  now an `IxDataTable` (`label="Tool calls table"`): same Tool, Status, Error, Started, Ended and right-aligned
+  Duration columns, mono cells, crit/neutral status and error colouring, and unchanged `No tool calls recorded` /
+  `GovernPendingData` states. The manual `tabindex`/`role="region"` scroll wrapper is removed; `IxDataTable` owns the
+  scroll region.
+- `services/console/app/components/console/explore/run/ExploreRunAssemblyPanel.vue` — both record tables converted:
+  Assembly stage timings (`Stage`, right-aligned `Recorded`, right-aligned `Share of reported total`, stage meaning
+  titles and the `Stages summed` / reported total line) and Retrieval candidates (`Memory id`, `Retrieved at`,
+  `Final rank`, `Movement`, `Category`, `Tokens`, `Exclusion`, `Score` with the existing colour mapping, titles and
+  `GovernCopyId` cells). The stage-timings `<tfoot>` summary row is the list's final row so it renders in both table
+  and card shapes; no value or column was dropped. The manual scroll wrappers are removed.
+- `services/console/app/components/console/explore/run/RunRecallPanel.vue` — the eight-column Recall explainability
+  table is an `IxDataTable` with the same column widths, right-aligned Tokens, memory link, composite score bar
+  (scoped bar CSS kept), `IxBadge` outcome and `Why`; cards lead with the memory link (`title-key="memory"`). The
+  `IxNotExposed` empty state and footer are unchanged.
+- `services/console/app/components/console/policy/snapshot/PolicySnapshotView.vue` — Rules in this snapshot (six
+  columns, `GovernEffectTag`, `GovernModeTag`, `GovernEmptyValue` for missing fire counts, sr-only `Open` header and
+  chevron link) and Runs in this snapshot (six columns, relative time with full stamp title, run id, two-line agent,
+  rule link, `GovernDecisionPill`, warn-coloured partial provenance) are `IxDataTable`s. The `v-if` empty state for
+  runs is preserved.
+- `services/console/app/components/console/policy/detail/tabs/PolicyRuleFiresTab.vue` — Runs that fired this rule
+  (seven columns, run link plus summary, two-line agent, decision pill, certified/sampled evidence icons or
+  `GovernEmptyValue`, partial/complete provenance and the `Open run` link) is an `IxDataTable`; the existing
+  `GovernEmptyState` for an empty filter result is preserved.
+- `services/console/app/components/console/policy/resolve/PolicyResolveView.vue` — both Resolved rules and Rules in
+  force at the chosen time (six columns: right-aligned `#` and `Rev`, rule link plus id, effect/mode tags and the
+  status pill) are `IxDataTable`s, with the same `statusLabel` / `Not evaluated` distinction and headings.
+
+**Intentional differences.** Cells adopt `IxDataTable`'s standard sticky header, density and padding; manual
+`role="region"`/`tabindex` wrappers are deleted because the primitive's scroll region carries the same
+`"<label>, scrollable"` name. Cards lead with the record identity column (`Rule`, `Run`, `Memory`, `Stage`, `Tool`).
+The stage-timings footer moves from `<tfoot>` to the list's last row, and responsive-hidden columns from the old
+tables are ordinary columns in both shapes (the table shape only exists at ≥1280, where those columns were already
+shown; cards now carry them as labelled fields). No column, link, badge, chip, empty state or tone was removed.
+
+**Tests.** `checkParityRoute` also asserts no horizontal overflow at the desktop 1600 width (not only 390).
+`services/console/e2e/live-parity-detail.spec.ts` extends the policy preview routes with the Fires, Runs-in-
+snapshot, Rules-in-snapshot, Resolved-rules and Rules-in-force tabs/instances and asserts the `IxDataTable` shape at
+1600 (table grid, column header, no card list) and at 390 (card list, field label, no table) through the existing
+`expectListShape`. A new case loads the development demo run whose fixture carries assembly stages, opens the Assembly
+tab and asserts the same table/card reflow plus the `Stages summed` row. The parity fixture's org A gains a dedicated
+recorded-tool-call run (`…1112`) whose Tools tab renders two rows, and a second case loads it at 390 and 360, asserts
+the card-list shape, the `Started`/`Ended` stamp values stay inside their card and the viewport (no clipping, no
+horizontal overflow) and is axe-clean in both themes at both widths. `services/console/e2e/console-boundaries.spec.ts`
+updates the Fires table locator from `table` to the `IxDataTable` `grid` role. No assertion was weakened and no axe
+exclusion was added.
+
+**Remaining hand-rolled tables (outside this target).** The policy list tabs and tables (`PolicyCatalogueTable`,
+`PolicyRulesTable`, `PolicyRulesTab`, `PolicyDecisionsTab`, `PolicySnapshotsTab`), the Explore run list
+(`ExploreRunTable`), the drift/audit/integrity tables (`DriftSignalView`, `DriftMetricsTable`, `DriftBaselinesView`,
+`DriftBaselineView`, `DriftMonitorsView`, `AuditIntegrityView`), plus the remaining list and chart-data tables
+(`MemoryTable`, `SessionTable`, `AgentListView`, `SessionMemoriesView`, `AccessView`, `GovernDiffView`,
+`OverviewRunsPanel`, `OverviewChartData`, `GovernBandChart`) are still plain tables.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (106 files, 1203 tests); typecheck passed; lint had 0
+errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `live-parity-detail.spec.ts` passed
+(10 tests, 5.4m) — an earlier run timed out waiting for hydration on the first (session detail) test during cold
+dev-server start, not an assertion failure and not tied to this change; the retry passed all tests. `console-boundaries.spec.ts` passed (37 tests, `--workers=1`) with the updated Fires grid locator;
+builder runs of `live-parity.spec.ts` (22 tests) and `live-d1.spec.ts` (12 tests) also passed.
+
+Review fixes (CodeRabbit): the assembly row builder moved to `app/lib/explore-assembly.ts` with unit tests for
+missing data, a stage sum differing from an independent `total_ms`, a missing reported total and the summary row's
+final position; `ExploreRunToolsPanel` lets the Started/Ended stamps wrap in compact cards instead of clipping at
+390; `IxDataTable` right-aligns `align: "right"` headers explicitly (`thead th.ix-align-right`), asserted on the
+converted tables' numeric headers in `live-parity-detail.spec.ts`.
+
+Evidence: `engineering/evidence/console-parity/2027-01-01-policy-explore-tables/`.

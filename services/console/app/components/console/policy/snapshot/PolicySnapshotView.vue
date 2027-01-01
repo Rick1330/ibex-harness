@@ -11,6 +11,7 @@ import {
   Radio,
 } from "@lucide/vue"
 import ConsolePageHeader from "@/components/console/ConsolePageHeader.vue"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import GovernCaveat from "@/components/console/govern/primitives/GovernCaveat.vue"
 import GovernCopyId from "@/components/console/govern/primitives/GovernCopyId.vue"
@@ -36,6 +37,8 @@ import {
   policySnapshotRuns,
   policySnapshotState,
   policySnapshots,
+  type PolicyRuleView,
+  type PolicyRunDecision,
   type PolicySnapshot,
 } from "@/lib/policy-preview"
 import {
@@ -110,6 +113,59 @@ async function copyRaw(): Promise<void> {
 function ruleHref(ruleId: string): string {
   const href = policyRuleDetailHref(ruleId, { tab: "overview", snapshot: props.snapshot.id, rev: null })
   return `${href}?return=${encodeURIComponent(props.returnTo)}`
+}
+
+const ruleColumns: IxTableColumn<never>[] = [
+  { key: "rule", header: "Rule", width: "14rem", value: (row) => (row as PolicyRuleView).label },
+  { key: "area", header: "Area", width: "6rem", value: (row) => (row as PolicyRuleView).area },
+  { key: "effect", header: "Effect", width: "8rem", value: (row) => (row as PolicyRuleView).revision.effect },
+  { key: "mode", header: "Mode", width: "7rem", value: (row) => (row as PolicyRuleView).revision.mode },
+  {
+    key: "fired",
+    header: "Fired 7d",
+    width: "8rem",
+    align: "right",
+    value: (row) => {
+      const fired = (row as PolicyRuleView).fired
+      return fired === null ? undefined : formatGovernNumber(fired)
+    },
+  },
+  { key: "open", header: "Open", width: "2.5rem", srOnlyHeader: true },
+]
+
+function ruleKey(row: never): string {
+  return (row as PolicyRuleView).id
+}
+
+function ruleFiredCount(rule: PolicyRuleView): string {
+  return formatGovernNumber(rule.fired ?? 0)
+}
+
+const snapshotRunColumns: IxTableColumn<never>[] = [
+  { key: "time", header: "Time", width: "8rem", value: (row) => formatGovernRelative((row as PolicyRunDecision).at, GOVERN_NOW) },
+  { key: "run", header: "Run", width: "10rem", value: (row) => (row as PolicyRunDecision).runId },
+  { key: "agent", header: "Agent", width: "10rem", value: (row) => (row as PolicyRunDecision).agent },
+  {
+    key: "rule",
+    header: "Rule",
+    width: "11rem",
+    value: (row) => {
+      const run = row as PolicyRunDecision
+      return `${run.ruleId}@${run.ruleRevision}`
+    },
+  },
+  { key: "decision", header: "Decision", width: "8rem", value: (row) => (row as PolicyRunDecision).decision },
+  {
+    key: "provenance",
+    header: "Provenance",
+    width: "7rem",
+    value: (row) => ((row as PolicyRunDecision).provenance === "partial" ? "Partial" : "Complete"),
+  },
+]
+
+function snapshotRunKey(row: never): string {
+  const run = row as PolicyRunDecision
+  return run.runId + run.ruleId
 }
 </script>
 
@@ -266,42 +322,53 @@ function ruleHref(ruleId: string): string {
       </div>
 
       <div v-else-if="state.tab === 'rules'" class="overflow-hidden rounded-lg border border-line-subtle bg-surface">
-        <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Rules in this snapshot, scrollable">
-          <table class="ix-agent-table" aria-label="Rules in this snapshot">
-            <thead>
-              <tr>
-                <th scope="col" class="min-w-56">Rule</th>
-                <th scope="col" class="w-24">Area</th>
-                <th scope="col" class="w-32">Effect</th>
-                <th scope="col" class="hidden w-28 min-[1100px]:table-cell">Mode</th>
-                <th scope="col" class="w-32 text-right">Fired 7d</th>
-                <th scope="col" class="w-10"><span class="sr-only">Open</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="rule in rules" :key="rule.id">
-                <td>
-                  <NuxtLink :to="ruleHref(rule.id)" class="block max-w-72 truncate text-[0.8125rem] font-medium text-fg-1 underline-offset-3 hover:text-accent-memory hover:underline">
-                    {{ rule.label }}
-                  </NuxtLink>
-                  <span class="mt-0.5 block truncate font-mono text-[0.625rem] text-fg-3">{{ rule.id }}@{{ rule.revision.revision }}</span>
-                </td>
-                <td><span class="text-xs text-fg-2">{{ rule.area }}</span></td>
-                <td><GovernEffectTag :effect="rule.revision.effect" :title="rule.revision.condition" /></td>
-                <td class="hidden min-[1100px]:table-cell"><GovernModeTag :mode="rule.revision.mode" /></td>
-                <td class="text-right">
-                  <span v-if="rule.fired !== null" class="font-mono text-xs text-fg-2 tabular-nums">{{ formatGovernNumber(rule.fired) }}</span>
-                  <GovernEmptyValue v-else reason="No decision data joined for this rule" />
-                </td>
-                <td>
-                  <NuxtLink :to="ruleHref(rule.id)" class="inline-flex size-6 items-center justify-center rounded text-fg-3 hover:bg-raised hover:text-fg-1" :aria-label="`Open ${rule.label}`">
-                    <ChevronRight :size="14" :stroke-width="1.9" aria-hidden="true" />
-                  </NuxtLink>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <IxDataTable
+          :columns="ruleColumns"
+          :rows="rules"
+          label="Rules in this snapshot"
+          :row-key="ruleKey"
+          title-key="rule"
+        >
+          <template #cell-rule="{ row }">
+            <NuxtLink
+              :to="ruleHref((row as PolicyRuleView).id)"
+              class="block max-w-72 truncate text-[0.8125rem] font-medium text-fg-1 underline-offset-3 hover:text-accent-memory hover:underline"
+            >
+              {{ (row as PolicyRuleView).label }}
+            </NuxtLink>
+            <span class="mt-0.5 block truncate font-mono text-[0.625rem] text-fg-3">
+              {{ (row as PolicyRuleView).id }}@{{ (row as PolicyRuleView).revision.revision }}
+            </span>
+          </template>
+          <template #cell-area="{ row }">
+            <span class="text-xs text-fg-2">{{ (row as PolicyRuleView).area }}</span>
+          </template>
+          <template #cell-effect="{ row }">
+            <GovernEffectTag
+              :effect="(row as PolicyRuleView).revision.effect"
+              :title="(row as PolicyRuleView).revision.condition"
+            />
+          </template>
+          <template #cell-mode="{ row }">
+            <GovernModeTag :mode="(row as PolicyRuleView).revision.mode" />
+          </template>
+          <template #cell-fired="{ row }">
+            <span
+              v-if="(row as PolicyRuleView).fired !== null"
+              class="font-mono text-xs text-fg-2 tabular-nums"
+            >{{ ruleFiredCount(row as PolicyRuleView) }}</span>
+            <GovernEmptyValue v-else reason="No decision data joined for this rule" />
+          </template>
+          <template #cell-open="{ row }">
+            <NuxtLink
+              :to="ruleHref((row as PolicyRuleView).id)"
+              class="inline-flex size-6 items-center justify-center rounded text-fg-3 hover:bg-raised hover:text-fg-1"
+              :aria-label="`Open ${(row as PolicyRuleView).label}`"
+            >
+              <ChevronRight :size="14" :stroke-width="1.9" aria-hidden="true" />
+            </NuxtLink>
+          </template>
+        </IxDataTable>
       </div>
 
       <div v-else-if="state.tab === 'impact'" class="flex flex-col gap-3">
@@ -320,39 +387,45 @@ function ruleHref(ruleId: string): string {
           No linked runs for this snapshot.
         </div>
         <div v-else class="overflow-hidden rounded-lg border border-line-subtle bg-surface">
-          <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Runs in this snapshot, scrollable">
-            <table class="ix-agent-table" aria-label="Runs in this snapshot">
-              <thead>
-                <tr>
-                  <th scope="col" class="w-32">Time</th>
-                  <th scope="col" class="min-w-40">Run</th>
-                  <th scope="col" class="hidden w-40 min-[900px]:table-cell">Agent</th>
-                  <th scope="col" class="min-w-44">Rule</th>
-                  <th scope="col" class="w-32">Decision</th>
-                  <th scope="col" class="hidden w-28 min-[1260px]:table-cell">Provenance</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="run in runs" :key="run.runId + run.ruleId">
-                  <td><span class="text-xs text-fg-2" :title="formatGovernStamp(run.at)">{{ formatGovernRelative(run.at, GOVERN_NOW) }}</span></td>
-                  <td><span class="font-mono text-[0.6875rem] text-fg-1">{{ run.runId }}</span></td>
-                  <td class="hidden min-[900px]:table-cell">
-                    <span class="block text-xs text-fg-2">{{ run.agent }}</span>
-                    <span class="block font-mono text-[0.625rem] text-fg-3">{{ run.agentVersion }}</span>
-                  </td>
-                  <td>
-                    <NuxtLink :to="ruleHref(run.ruleId)" class="text-xs text-fg-1 underline-offset-3 hover:text-accent-memory hover:underline">
-                      {{ run.ruleId }}@{{ run.ruleRevision }}
-                    </NuxtLink>
-                  </td>
-                  <td><GovernDecisionPill :decision="run.decision" /></td>
-                  <td class="hidden min-[1260px]:table-cell">
-                    <span class="text-xs" :class="run.provenance === 'partial' ? 'text-warn' : 'text-fg-2'">{{ run.provenance === "partial" ? "Partial" : "Complete" }}</span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <IxDataTable
+            :columns="snapshotRunColumns"
+            :rows="runs"
+            label="Runs in this snapshot"
+            :row-key="snapshotRunKey"
+            title-key="run"
+          >
+            <template #cell-time="{ row }">
+              <span class="text-xs text-fg-2" :title="formatGovernStamp((row as PolicyRunDecision).at)">
+                {{ formatGovernRelative((row as PolicyRunDecision).at, GOVERN_NOW) }}
+              </span>
+            </template>
+            <template #cell-run="{ row }">
+              <span class="font-mono text-[0.6875rem] text-fg-1">{{ (row as PolicyRunDecision).runId }}</span>
+            </template>
+            <template #cell-agent="{ row }">
+              <span class="block text-xs text-fg-2">{{ (row as PolicyRunDecision).agent }}</span>
+              <span class="block font-mono text-[0.625rem] text-fg-3">{{ (row as PolicyRunDecision).agentVersion }}</span>
+            </template>
+            <template #cell-rule="{ row }">
+              <NuxtLink
+                :to="ruleHref((row as PolicyRunDecision).ruleId)"
+                class="text-xs text-fg-1 underline-offset-3 hover:text-accent-memory hover:underline"
+              >
+                {{ (row as PolicyRunDecision).ruleId }}@{{ (row as PolicyRunDecision).ruleRevision }}
+              </NuxtLink>
+            </template>
+            <template #cell-decision="{ row }">
+              <GovernDecisionPill :decision="(row as PolicyRunDecision).decision" />
+            </template>
+            <template #cell-provenance="{ row }">
+              <span
+                class="text-xs"
+                :class="(row as PolicyRunDecision).provenance === 'partial' ? 'text-warn' : 'text-fg-2'"
+              >
+                {{ (row as PolicyRunDecision).provenance === "partial" ? "Partial" : "Complete" }}
+              </span>
+            </template>
+          </IxDataTable>
         </div>
       </div>
 
