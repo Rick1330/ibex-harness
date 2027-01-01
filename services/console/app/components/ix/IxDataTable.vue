@@ -394,6 +394,11 @@ function onKeydown(event: KeyboardEvent): void {
   padding-left: 1rem;
 }
 
+/* `thead th` sets `text-align: left` with higher specificity than `.ix-align-right`. */
+.ix-data-table thead th.ix-align-right {
+  text-align: right;
+}
+
 .ix-data-table tbody td {
   position: relative;
   height: var(--ix-table-row-height);

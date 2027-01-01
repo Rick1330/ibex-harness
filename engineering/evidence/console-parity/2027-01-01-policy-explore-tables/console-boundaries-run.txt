@@ -1,0 +1,60 @@
+[WebServer] (node:2625539) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  (node:2625556) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use node --trace-warnings ... to show where the warning was created)
+[WebServer] 
+
+Running 37 tests using 1 worker
+
+(node:2626012) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 e2e/console-boundaries.spec.ts:58:1 › overview fails closed without mock data and preserves the shell (7.7s)
+  ✓   2 e2e/console-boundaries.spec.ts:70:1 › platform fails closed without live data and keeps its full layout (6.0s)
+  ✓   3 e2e/console-boundaries.spec.ts:87:1 › legacy dashboard paths redirect to the approved top-level routes (10.3s)
+  ✓   4 e2e/console-boundaries.spec.ts:104:1 › unknown legacy dashboard paths fail closed with 404 (1.4s)
+  ✓   5 e2e/console-boundaries.spec.ts:113:1 › explore keeps an invalid query explicit and does not fetch data (981ms)
+  ✓   6 e2e/console-boundaries.spec.ts:120:1 › command menu searches and navigates (5.7s)
+  ✓   7 e2e/console-boundaries.spec.ts:137:1 › mobile shell has no horizontal overflow and exposes navigation (4.3s)
+  ✓   8 e2e/console-boundaries.spec.ts:169:1 › access keeps its tab, search, and drawer in the URL (10.0s)
+  ✓   9 e2e/console-boundaries.spec.ts:199:1 › settings keeps its category and section in the URL and the keyboard (12.8s)
+  ✓  10 e2e/console-boundaries.spec.ts:261:1 › agent surfaces fail closed without horizontal overflow on narrow viewports (7.5s)
+  ✓  11 e2e/console-boundaries.spec.ts:287:1 › directives stay a list, filter in the URL, and open a route (5.5s)
+  ✓  12 e2e/console-boundaries.spec.ts:306:1 › directive detail keeps its tab states in the URL and names what it cannot show (9.5s)
+  ✓  13 e2e/console-boundaries.spec.ts:338:1 › policies expose the current snapshot, history, changes, raw data, and time travel (13.6s)
+  ✓  14 e2e/console-boundaries.spec.ts:372:1 › policy rule detail keeps four tab states in the URL and gates missing data (12.2s)
+  ✓  15 e2e/console-boundaries.spec.ts:405:1 › govern surfaces stay readable without horizontal overflow on mobile (10.3s)
+  ✓  16 e2e/console-boundaries.spec.ts:444:1 › evidence tabs without a contract say so instead of showing fixtures (9.6s)
+  ✓  17 e2e/console-boundaries.spec.ts:464:1 › audit list shows redaction counts and the event explains the PII rule (8.8s)
+  ✓  18 e2e/console-boundaries.spec.ts:479:1 › sidebar shows the core lifecycle and hides the platform tier by default (5.9s)
+  ✓  19 e2e/console-boundaries.spec.ts:505:1 › preview surfaces carry a persistent illustrative banner and live surfaces do not (12.1s)
+  ✓  20 e2e/console-boundaries.spec.ts:526:1 › command menu searches the core lifecycle only (4.9s)
+  ✓  21 e2e/console-boundaries.spec.ts:542:1 › agents fail closed without an operator API and never render fixtures (5.1s)
+[WebServer] 
+[WebServer]  WARN  [console.warn] [NUXT_E4016] The route /memories/00000000-0000-4000-8000-000000000000?demo=0 matches a nested page (/memories/:memoryId()), but the parent page (/memories/:memoryId()) does not render <NuxtPage />, so the nested page cannot be displayed. If <NuxtPage /> is rendered conditionally, this warning can be triggered before it is mounted.
+[WebServer] ├▶ fix: Add <NuxtPage /> to the page component for /memories/:memoryId(), or restructure your pages/ directory if you did not intend nesting.
+[WebServer] ╰▶ see: https://nuxt.com/docs/4.x/errors/e4016
+[WebServer] 
+  ✓  22 e2e/console-boundaries.spec.ts:557:1 › memories fail closed without an operator API and never render fixtures (10.0s)
+  ✓  23 e2e/console-boundaries.spec.ts:572:1 › an in-app query change normalizes the address bar too (7.9s)
+  ✓  24 e2e/console-boundaries.spec.ts:597:1 › a stale memory filter link keeps its valid filters and drops the rest (4.8s)
+  ✓  25 e2e/console-boundaries.spec.ts:609:1 › a stale session filter link keeps its valid filters and drops the rest (4.6s)
+  ✓  26 e2e/console-boundaries.spec.ts:618:1 › directives fail closed without an operator API and never render fixtures (8.8s)
+  ✓  27 e2e/console-boundaries.spec.ts:636:1 › evidence fails closed without an operator API and never renders fixtures (5.1s)
+[WebServer] 
+[WebServer]  WARN  [console.warn] [NUXT_E4016] The route /sessions/00000000-0000-4000-8000-000000000000?demo=0 matches a nested page (/sessions/:sessionId()), but the parent page (/sessions/:sessionId()) does not render <NuxtPage />, so the nested page cannot be displayed. If <NuxtPage /> is rendered conditionally, this warning can be triggered before it is mounted.
+[WebServer] ├▶ fix: Add <NuxtPage /> to the page component for /sessions/:sessionId(), or restructure your pages/ directory if you did not intend nesting.
+[WebServer] ╰▶ see: https://nuxt.com/docs/4.x/errors/e4016
+[WebServer] 
+  ✓  28 e2e/console-boundaries.spec.ts:648:1 › sessions fail closed without an operator API and never render fixtures (9.6s)
+  ✓  29 e2e/console-boundaries.spec.ts:722:3 › Agents states its limitation in the About disclosure, not under the title (5.1s)
+  ✓  30 e2e/console-boundaries.spec.ts:722:3 › Directives states its limitation in the About disclosure, not under the title (5.3s)
+  ✓  31 e2e/console-boundaries.spec.ts:722:3 › Directive states its limitation in the About disclosure, not under the title (5.1s)
+  ✓  32 e2e/console-boundaries.spec.ts:722:3 › Evidence states its limitation in the About disclosure, not under the title (5.4s)
+  ✓  33 e2e/console-boundaries.spec.ts:722:3 › Memories states its limitation in the About disclosure, not under the title (5.2s)
+  ✓  34 e2e/console-boundaries.spec.ts:722:3 › Sessions states its limitation in the About disclosure, not under the title (5.2s)
+  ✓  35 e2e/console-boundaries.spec.ts:722:3 › Access states its limitation in the About disclosure, not under the title (5.1s)
+  ✓  36 e2e/console-boundaries.spec.ts:722:3 › Compare snapshots states its limitation in the About disclosure, not under the title (5.3s)
+  ✓  37 e2e/console-boundaries.spec.ts:740:1 › the About disclosure keeps every note reachable on a phone viewport (8.4s)
+
+  37 passed (4.7m)

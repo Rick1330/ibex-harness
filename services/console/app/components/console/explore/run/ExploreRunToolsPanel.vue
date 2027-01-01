@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import type { PublicOperatorTraceDetail } from "~~/shared/operator/public"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import GovernEmptyState from "@/components/console/govern/primitives/GovernEmptyState.vue"
 import GovernPendingData from "@/components/console/govern/primitives/GovernPendingData.vue"
 import { formatDuration } from "@/lib/format"
@@ -8,6 +9,8 @@ import { formatGovernNumber, formatGovernStampMillis } from "@/lib/govern-format
 import { EXPLORE_TRACE_DETAIL_CONTRACT } from "@/lib/explore-view"
 
 const props = defineProps<{ detail: PublicOperatorTraceDetail }>()
+
+type ToolRow = PublicOperatorTraceDetail["tools"][number]
 
 const tools = computed(() => props.detail.tools)
 const toolsUnavailable = computed(() => props.detail.unavailable_sections.includes("tools"))
@@ -19,6 +22,19 @@ function toolDuration(tool: PublicOperatorTraceDetail["tools"][number]): string 
   const ended = Date.parse(tool.ended_at)
   if (!Number.isFinite(started) || !Number.isFinite(ended) || ended < started) return "Not recorded"
   return formatDuration(ended - started)
+}
+
+const toolColumns: IxTableColumn<never>[] = [
+  { key: "tool", header: "Tool", value: (row) => (row as ToolRow).tool_name },
+  { key: "status", header: "Status", value: (row) => (row as ToolRow).status },
+  { key: "error", header: "Error", value: (row) => (row as ToolRow).error_code ?? "None reported" },
+  { key: "started", header: "Started", value: (row) => formatGovernStampMillis((row as ToolRow).started_at) },
+  { key: "ended", header: "Ended", value: (row) => formatGovernStampMillis((row as ToolRow).ended_at) },
+  { key: "duration", header: "Duration", align: "right", value: (row) => toolDuration(row as ToolRow) },
+]
+
+function toolKey(row: never, index: number): string {
+  return `${(row as ToolRow).tool_name}-${index}`
 }
 </script>
 
@@ -44,40 +60,48 @@ function toolDuration(tool: PublicOperatorTraceDetail["tools"][number]): string 
           <span v-if="failedCount"> · {{ formatGovernNumber(failedCount) }} reported an error</span>
         </span>
       </p>
-      <div
-        class="min-w-0 ix-scroll overflow-x-auto rounded-lg border border-line-subtle"
-        tabindex="0"
-        role="region"
-        aria-label="Tool calls table, scrollable"
-      >
-        <table class="ix-agent-table" style="min-width: 780px" aria-label="Tool calls table">
-          <thead>
-            <tr>
-              <th scope="col">Tool</th>
-              <th scope="col">Status</th>
-              <th scope="col">Error</th>
-              <th scope="col">Started</th>
-              <th scope="col">Ended</th>
-              <th scope="col" class="text-right">Duration</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(tool, index) in tools" :key="`${tool.tool_name}-${index}`">
-              <td class="truncate font-mono text-xs text-fg-1" :title="tool.tool_name">{{ tool.tool_name }}</td>
-              <td class="font-mono text-xs" :class="tool.status === 'ok' ? 'text-fg-2' : 'text-crit'">{{ tool.status }}</td>
-              <td class="truncate font-mono text-xs" :class="tool.error_code ? 'text-crit' : 'text-fg-3'" :title="tool.error_code ?? ''">
-                {{ tool.error_code ?? "None reported" }}
-              </td>
-              <td class="whitespace-nowrap font-mono text-xs text-fg-2" :title="formatGovernStampMillis(tool.started_at)">
-                {{ formatGovernStampMillis(tool.started_at) }}
-              </td>
-              <td class="whitespace-nowrap font-mono text-xs text-fg-2" :title="formatGovernStampMillis(tool.ended_at)">
-                {{ formatGovernStampMillis(tool.ended_at) }}
-              </td>
-              <td class="whitespace-nowrap text-right font-mono text-xs text-fg-2 tabular-nums">{{ toolDuration(tool) }}</td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="min-w-0 overflow-hidden rounded-lg border border-line-subtle">
+        <IxDataTable
+          :columns="toolColumns"
+          :rows="tools"
+          label="Tool calls table"
+          :row-key="toolKey"
+        >
+          <template #cell-tool="{ row }">
+            <span class="truncate font-mono text-xs text-fg-1" :title="(row as ToolRow).tool_name">{{ (row as ToolRow).tool_name }}</span>
+          </template>
+          <template #cell-status="{ row }">
+            <span class="font-mono text-xs" :class="(row as ToolRow).status === 'ok' ? 'text-fg-2' : 'text-crit'">{{ (row as ToolRow).status }}</span>
+          </template>
+          <template #cell-error="{ row }">
+            <span
+              class="truncate font-mono text-xs"
+              :class="(row as ToolRow).error_code ? 'text-crit' : 'text-fg-3'"
+              :title="(row as ToolRow).error_code ?? ''"
+            >
+              {{ (row as ToolRow).error_code ?? "None reported" }}
+            </span>
+          </template>
+          <template #cell-started="{ row }">
+            <span
+              class="font-mono text-xs text-fg-2"
+              :title="formatGovernStampMillis((row as ToolRow).started_at)"
+            >
+              {{ formatGovernStampMillis((row as ToolRow).started_at) }}
+            </span>
+          </template>
+          <template #cell-ended="{ row }">
+            <span
+              class="font-mono text-xs text-fg-2"
+              :title="formatGovernStampMillis((row as ToolRow).ended_at)"
+            >
+              {{ formatGovernStampMillis((row as ToolRow).ended_at) }}
+            </span>
+          </template>
+          <template #cell-duration="{ row }">
+            <span class="whitespace-nowrap font-mono text-xs text-fg-2 tabular-nums">{{ toolDuration(row as ToolRow) }}</span>
+          </template>
+        </IxDataTable>
       </div>
     </div>
   </section>

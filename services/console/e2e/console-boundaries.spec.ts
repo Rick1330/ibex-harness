@@ -390,7 +390,7 @@ test("policy rule detail keeps four tab states in the URL and gates missing data
 
   await page.getByRole("tab", { name: /^Fires/ }).click()
   await expect(page).toHaveURL(/tab=fires/)
-  await expect(page.getByRole("table", { name: "Runs that fired this rule" })).toBeVisible()
+  await expect(page.getByRole("grid", { name: "Runs that fired this rule" })).toBeVisible()
   await expect(page.getByText(/partial provenance/).first()).toBeVisible()
 
   // A rule without precedence data keeps the scope tab explicit.

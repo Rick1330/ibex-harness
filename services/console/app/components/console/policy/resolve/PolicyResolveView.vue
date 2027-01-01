@@ -10,6 +10,7 @@ import GovernEffectTag from "@/components/console/govern/primitives/GovernEffect
 import GovernModeTag from "@/components/console/govern/primitives/GovernModeTag.vue"
 import GovernShortcutsDialog from "@/components/console/govern/primitives/GovernShortcutsDialog.vue"
 import GovernTimeTravelPicker from "@/components/console/govern/primitives/GovernTimeTravelPicker.vue"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import { formatGovernNumber, formatGovernRelative, formatGovernStamp, GOVERN_NOW } from "@/lib/govern-format"
 import {
   POLICY_DECISION_LABELS,
@@ -97,6 +98,19 @@ function evidenceLabel(decision: PolicyRunDecision): string {
   if (decision.evidence === "certified") return "Certified"
   if (decision.evidence === "sampled") return "Sampled"
   return "Not recorded"
+}
+
+const ruleListColumns: IxTableColumn<never>[] = [
+  { key: "position", header: "#", width: "2.5rem", align: "right" },
+  { key: "rule", header: "Rule", value: (row) => (row as PolicyResolvedRule).rule.label },
+  { key: "effect", header: "Effect", width: "7rem", value: (row) => (row as PolicyResolvedRule).revision.effect },
+  { key: "mode", header: "Mode", width: "7rem", value: (row) => (row as PolicyResolvedRule).revision.mode },
+  { key: "revision", header: "Rev", width: "5rem", align: "right", value: (row) => (row as PolicyResolvedRule).revision.revision },
+  { key: "status", header: "Status", width: "11rem", value: (row) => statusLabel(row as PolicyResolvedRule) },
+]
+
+function ruleListKey(row: never): string {
+  return (row as PolicyResolvedRule).rule.id
 }
 
 const { helpOpen } = useGovernShortcuts({
@@ -290,41 +304,44 @@ const { helpOpen } = useGovernShortcuts({
         <p class="px-4 pt-3 text-[0.6875rem] font-medium tracking-wide text-fg-3 uppercase">
           Rules in {{ runResult.snapshot.id }}
         </p>
-        <div class="ix-scroll mt-2 overflow-x-auto" tabindex="0" role="region" aria-label="Resolved rules, scrollable">
-          <table class="ix-agent-table" aria-label="Resolved rules">
-            <thead>
-              <tr>
-                <th scope="col" class="w-10 text-right">#</th>
-                <th scope="col">Rule</th>
-                <th scope="col" class="w-28">Effect</th>
-                <th scope="col" class="w-28">Mode</th>
-                <th scope="col" class="w-20 text-right">Rev</th>
-                <th scope="col" class="w-44">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(entry, position) in runResult.rules" :key="entry.rule.id">
-                <td class="text-right font-mono text-[0.6875rem] text-fg-3 tabular-nums">{{ position + 1 }}</td>
-                <td>
-                  <NuxtLink
-                    :to="policyRuleDetailHref(entry.rule.id, { tab: 'overview', snapshot: runResult.snapshot.id, rev: entry.revision.revision })"
-                    class="text-[0.8125rem] font-medium text-fg-1 underline-offset-3 hover:text-accent-memory hover:underline"
-                  >
-                    {{ entry.rule.label }}
-                  </NuxtLink>
-                  <span class="mt-0.5 block font-mono text-[0.625rem] text-fg-3">{{ entry.rule.id }}</span>
-                </td>
-                <td><GovernEffectTag :effect="entry.revision.effect" /></td>
-                <td><GovernModeTag :mode="entry.revision.mode" /></td>
-                <td class="text-right font-mono text-xs text-fg-2 tabular-nums">{{ entry.revision.revision }}</td>
-                <td>
-                  <span class="inline-flex h-6 items-center rounded-full border px-2 text-[0.6875rem] font-medium" :class="statusTone(entry)">
-                    {{ statusLabel(entry) }}
-                  </span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="mt-2">
+          <IxDataTable
+            :columns="ruleListColumns"
+            :rows="runResult.rules"
+            label="Resolved rules"
+            :row-key="ruleListKey"
+            title-key="rule"
+          >
+            <template #cell-position="{ index }">
+              <span class="font-mono text-[0.6875rem] text-fg-3 tabular-nums">{{ index + 1 }}</span>
+            </template>
+            <template #cell-rule="{ row }">
+              <NuxtLink
+                :to="policyRuleDetailHref((row as PolicyResolvedRule).rule.id, { tab: 'overview', snapshot: runResult.snapshot.id, rev: (row as PolicyResolvedRule).revision.revision })"
+                class="text-[0.8125rem] font-medium text-fg-1 underline-offset-3 hover:text-accent-memory hover:underline"
+              >
+                {{ (row as PolicyResolvedRule).rule.label }}
+              </NuxtLink>
+              <span class="mt-0.5 block font-mono text-[0.625rem] text-fg-3">{{ (row as PolicyResolvedRule).rule.id }}</span>
+            </template>
+            <template #cell-effect="{ row }">
+              <GovernEffectTag :effect="(row as PolicyResolvedRule).revision.effect" />
+            </template>
+            <template #cell-mode="{ row }">
+              <GovernModeTag :mode="(row as PolicyResolvedRule).revision.mode" />
+            </template>
+            <template #cell-revision="{ row }">
+              <span class="font-mono text-xs text-fg-2 tabular-nums">{{ (row as PolicyResolvedRule).revision.revision }}</span>
+            </template>
+            <template #cell-status="{ row }">
+              <span
+                class="inline-flex h-6 items-center rounded-full border px-2 text-[0.6875rem] font-medium"
+                :class="statusTone(row as PolicyResolvedRule)"
+              >
+                {{ statusLabel(row as PolicyResolvedRule) }}
+              </span>
+            </template>
+          </IxDataTable>
         </div>
         <p class="px-4 py-2 text-[0.6875rem] leading-4 text-fg-3">
           "Not evaluated" means no decision was recorded for that rule on this run. It does not mean the rule passed.
@@ -383,42 +400,43 @@ const { helpOpen } = useGovernShortcuts({
       </GovernCaveat>
 
       <div class="border-t border-line-subtle">
-        <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Rules in force at the chosen time, scrollable">
-          <table class="ix-agent-table" aria-label="Rules in force at the chosen time">
-            <thead>
-              <tr>
-                <th scope="col" class="w-10 text-right">#</th>
-                <th scope="col">Rule</th>
-                <th scope="col" class="w-28">Effect</th>
-                <th scope="col" class="w-28">Mode</th>
-                <th scope="col" class="w-20 text-right">Rev</th>
-                <th scope="col" class="w-44">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(entry, position) in atResult.rules" :key="entry.rule.id">
-                <td class="text-right font-mono text-[0.6875rem] text-fg-3 tabular-nums">{{ position + 1 }}</td>
-                <td>
-                  <NuxtLink
-                    :to="policyRuleDetailHref(entry.rule.id, { tab: 'overview', snapshot: atResult.snapshot.id, rev: entry.revision.revision })"
-                    class="text-[0.8125rem] font-medium text-fg-1 underline-offset-3 hover:text-accent-memory hover:underline"
-                  >
-                    {{ entry.rule.label }}
-                  </NuxtLink>
-                  <span class="mt-0.5 block font-mono text-[0.625rem] text-fg-3">{{ entry.rule.id }}</span>
-                </td>
-                <td><GovernEffectTag :effect="entry.revision.effect" /></td>
-                <td><GovernModeTag :mode="entry.revision.mode" /></td>
-                <td class="text-right font-mono text-xs text-fg-2 tabular-nums">{{ entry.revision.revision }}</td>
-                <td>
-                  <span class="inline-flex h-6 items-center rounded-full border px-2 text-[0.6875rem] font-medium" :class="statusTone(entry)">
-                    Not evaluated
-                  </span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <IxDataTable
+          :columns="ruleListColumns"
+          :rows="atResult.rules"
+          label="Rules in force at the chosen time"
+          :row-key="ruleListKey"
+          title-key="rule"
+        >
+          <template #cell-position="{ index }">
+            <span class="font-mono text-[0.6875rem] text-fg-3 tabular-nums">{{ index + 1 }}</span>
+          </template>
+          <template #cell-rule="{ row }">
+            <NuxtLink
+              :to="policyRuleDetailHref((row as PolicyResolvedRule).rule.id, { tab: 'overview', snapshot: atResult.snapshot.id, rev: (row as PolicyResolvedRule).revision.revision })"
+              class="text-[0.8125rem] font-medium text-fg-1 underline-offset-3 hover:text-accent-memory hover:underline"
+            >
+              {{ (row as PolicyResolvedRule).rule.label }}
+            </NuxtLink>
+            <span class="mt-0.5 block font-mono text-[0.625rem] text-fg-3">{{ (row as PolicyResolvedRule).rule.id }}</span>
+          </template>
+          <template #cell-effect="{ row }">
+            <GovernEffectTag :effect="(row as PolicyResolvedRule).revision.effect" />
+          </template>
+          <template #cell-mode="{ row }">
+            <GovernModeTag :mode="(row as PolicyResolvedRule).revision.mode" />
+          </template>
+          <template #cell-revision="{ row }">
+            <span class="font-mono text-xs text-fg-2 tabular-nums">{{ (row as PolicyResolvedRule).revision.revision }}</span>
+          </template>
+          <template #cell-status="{ row }">
+            <span
+              class="inline-flex h-6 items-center rounded-full border px-2 text-[0.6875rem] font-medium"
+              :class="statusTone(row as PolicyResolvedRule)"
+            >
+              Not evaluated
+            </span>
+          </template>
+        </IxDataTable>
       </div>
     </section>
 
