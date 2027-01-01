@@ -366,7 +366,11 @@ class UnavailableRateLimiter:
         return None
 
 
-def build_rate_limiter(settings: Any) -> RateLimiter:
+def build_rate_limiter(
+    settings: Any,
+    *,
+    clock: Callable[[], float] | None = None,
+) -> RateLimiter:
     """Select the limiter for the configured deployment profile."""
     limits = RateLimitLimits(
         login_per_minute=int(settings.rate_limit_login_per_minute),
@@ -386,7 +390,10 @@ def build_rate_limiter(settings: Any) -> RateLimiter:
             "rate_limit_in_memory_dev: Redis not configured; using per-process in-memory "
             "limiter (development only, not shared across instances)"
         )
-        return InMemoryRateLimiter(limits=limits)
+        return InMemoryRateLimiter(
+            limits=limits,
+            clock=clock if clock is not None else time.time,
+        )
     logger.error(
         "rate_limit_redis_not_configured: Redis is required for login and management "
         "rate limiting outside development; requests fail closed with 503"

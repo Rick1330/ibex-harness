@@ -26,6 +26,7 @@ from app.rate_limit import (
     RateLimitUnavailableError,
     RedisRateLimiter,
     RedisRateLimiterOptions,
+    build_rate_limiter,
     peer_bucket_from_client,
 )
 from tests.unit.operator.conftest import operator_settings
@@ -356,16 +357,22 @@ def test_login_trailing_slash_and_unknown_paths_do_not_charge_login_bucket() -> 
         assert _post_login(client).status_code == 200
 
 
-def test_login_dev_without_redis_uses_in_memory_fallback() -> None:
+def test_login_dev_without_redis_uses_in_memory_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     settings = operator_settings(
         database_url=None,
         redis_url=None,
         rate_limit_login_per_minute=1,
     )
-    with _app_client(settings=settings) as (_app, client, _validator):
+    with caplog.at_level(logging.WARNING):
+        limiter = build_rate_limiter(settings, clock=lambda: float(_BASE_MINUTE))
+    assert isinstance(limiter, InMemoryRateLimiter)
+    assert "rate_limit_in_memory_dev" in caplog.text
+    with _app_client(settings=settings, limiter=limiter) as (_app, client, _validator):
         assert _post_login(client).status_code == 200
         rejected = _post_login(client)
-        _assert_429(rejected)
+        _assert_429(rejected, retry_after="60")
 
 
 def test_login_non_dev_without_redis_fails_closed_503() -> None:
