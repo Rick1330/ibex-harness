@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import IxProposedChip from "@/components/ix/IxProposedChip.vue"
@@ -14,6 +15,7 @@ import {
   useAgentDirectiveDetail,
   directiveUsageBars,
   directiveVersionRows,
+  type AgentDirectiveVersionRow,
 } from "@/lib/agent-detail"
 import { formatGovernNumber, formatGovernStamp } from "@/lib/govern-format"
 import type { OperatorAgent } from "~~/shared/operator/contracts"
@@ -43,6 +45,29 @@ const activity = useProposedAgentActivity()
 const detail = computed(() => read.detail)
 const versions = computed(() => (detail.value ? directiveVersionRows(detail.value) : []))
 const usage = computed(() => (detail.value ? directiveUsageBars(detail.value) : []))
+
+/** Board 29's six version columns, in the board's order. */
+const versionColumns: IxTableColumn<never>[] = [
+  { key: "version", header: "Version", width: "5rem", value: (row) => (row as AgentDirectiveVersionRow).versionLabel },
+  { key: "state", header: "State", width: "6rem" },
+  { key: "published", header: "Published", width: "10rem", value: (row) => (row as AgentDirectiveVersionRow).publishedLabel },
+  { key: "note", header: "Change note" },
+  {
+    key: "sessions",
+    header: "Sessions",
+    width: "6rem",
+    align: "right",
+    value: (row) => {
+      const sessions = (row as AgentDirectiveVersionRow).sessions
+      return sessions === null ? "—" : formatGovernNumber(sessions)
+    },
+  },
+  { key: "p95", header: "p95", width: "5rem", align: "right" },
+]
+
+function versionKey(row: never): string {
+  return (row as AgentDirectiveVersionRow).key
+}
 const usageWindow = computed(() => detail.value?.usage_range ?? "7d")
 const usageStart = computed(() => (detail.value ? formatGovernStamp(detail.value.usage_window_start) : ""))
 
@@ -90,50 +115,37 @@ function lineSign(kind: "same" | "added" | "removed"): string {
     <template v-else-if="detail">
       <div class="grid min-w-0 items-start gap-4 xl:grid-cols-[1.2fr_1fr]">
         <IxPanel title="Versions" sub="append-only history" flush>
-          <div class="ix-scroll min-w-0 overflow-x-auto" tabindex="0" role="region" aria-label="Directive versions, scrollable">
-            <table class="w-full min-w-[42rem] table-fixed text-left text-[0.8125rem]">
-              <caption class="sr-only">
-                Directive versions from operator.directives.read.v1. Change notes and per-version p95 are not in the
-                contract and are marked not exposed.
-              </caption>
-              <colgroup>
-                <col class="w-[5rem]">
-                <col class="w-[6rem]">
-                <col class="w-[10rem]">
-                <col>
-                <col class="w-[6rem]">
-                <col class="w-[5rem]">
-              </colgroup>
-              <thead>
-                <tr class="border-b border-line text-xs text-fg-3">
-                  <th scope="col" class="h-8 px-3 font-medium">Version</th>
-                  <th scope="col" class="h-8 px-3 font-medium">State</th>
-                  <th scope="col" class="h-8 px-3 font-medium">Published</th>
-                  <th scope="col" class="h-8 px-3 font-medium">Change note</th>
-                  <th scope="col" class="h-8 px-3 text-right font-medium">Sessions</th>
-                  <th scope="col" class="h-8 px-3 text-right font-medium">p95</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in versions" :key="row.key" class="border-b border-line-subtle last:border-b-0">
-                  <td class="h-9 px-3 font-mono text-xs text-fg-1">{{ row.versionLabel }}</td>
-                  <td class="h-9 px-3">
-                    <IxBadge :tone="stateTone(row.state)">{{ DIRECTIVE_STATE_LABELS[row.state] }}</IxBadge>
-                  </td>
-                  <td class="h-9 px-3 font-mono text-[0.6875rem] whitespace-nowrap text-fg-2">{{ row.publishedLabel }}</td>
-                  <td class="h-9 px-3">
-                    <SessionNotExposedChip label="note" reason="no change note field" source="operator.directives.read.v1" />
-                  </td>
-                  <td class="h-9 px-3 text-right font-mono text-xs tabular-nums">
-                    {{ row.sessions === null ? "—" : formatGovernNumber(row.sessions) }}
-                  </td>
-                  <td class="h-9 px-3 text-right">
-                    <SessionNotExposedChip label="p95" reason="no per-version percentile" source="operator.directives.read.v1" />
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <IxDataTable
+            :columns="versionColumns"
+            :rows="versions"
+            label="Directive versions from operator.directives.read.v1. Change notes and per-version p95 are not in the contract and are marked not exposed."
+            :row-key="versionKey"
+          >
+            <template #cell-version="{ row }">
+              <span class="font-mono text-xs text-fg-1">{{ (row as AgentDirectiveVersionRow).versionLabel }}</span>
+            </template>
+            <template #cell-state="{ row }">
+              <IxBadge :tone="stateTone((row as AgentDirectiveVersionRow).state)">
+                {{ DIRECTIVE_STATE_LABELS[(row as AgentDirectiveVersionRow).state] }}
+              </IxBadge>
+            </template>
+            <template #cell-published="{ row }">
+              <span class="font-mono text-[0.6875rem] whitespace-nowrap text-fg-2">
+                {{ (row as AgentDirectiveVersionRow).publishedLabel }}
+              </span>
+            </template>
+            <template #cell-note>
+              <SessionNotExposedChip label="note" reason="no change note field" source="operator.directives.read.v1" />
+            </template>
+            <template #cell-sessions="{ row }">
+              <span class="font-mono text-xs tabular-nums">
+                {{ (row as AgentDirectiveVersionRow).sessions === null ? "—" : formatGovernNumber((row as AgentDirectiveVersionRow).sessions) }}
+              </span>
+            </template>
+            <template #cell-p95>
+              <SessionNotExposedChip label="p95" reason="no per-version percentile" source="operator.directives.read.v1" />
+            </template>
+          </IxDataTable>
           <p class="border-t border-line-subtle px-3 py-2">
             <IxSourceLabel :source="`operator.directives.read.v1 · usage window ${usageWindow} from ${usageStart}`" />
           </p>
