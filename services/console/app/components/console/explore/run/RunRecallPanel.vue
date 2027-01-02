@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import IxNotExposed from "@/components/ix/IxNotExposed.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import { formatGovernNumber } from "@/lib/govern-format"
-import { exclusionMeaning, runRecall } from "@/lib/explore-view"
+import { exclusionMeaning, runRecall, type RunRecallRow } from "@/lib/explore-view"
 import type { PublicOperatorTraceDetail } from "~~/shared/operator/public"
 
 /**
@@ -25,6 +26,26 @@ const sub = computed(() =>
     ? "retrieval rank → final rank · no candidates returned"
     : `retrieval rank → final rank · ${formatGovernNumber(recall.value.recalled)} candidates · ${formatGovernNumber(recall.value.packed)} packed`,
 )
+
+function recallTokens(row: RunRecallRow): string {
+  const tokens = row.tokens
+  return tokens === null ? "—" : formatGovernNumber(tokens)
+}
+
+const recallColumns: IxTableColumn<never>[] = [
+  { key: "final", header: "Final", width: "4rem", value: (row) => (row as RunRecallRow).finalRank ?? "—" },
+  { key: "retrieval", header: "Retr.", width: "4rem", value: (row) => (row as RunRecallRow).retrievalRank },
+  { key: "category", header: "Category", width: "7rem", value: (row) => (row as RunRecallRow).category ?? "Not recorded" },
+  { key: "memory", header: "Memory", width: "7.5rem", value: (row) => (row as RunRecallRow).shortId },
+  { key: "score", header: "Composite score", value: (row) => (row as RunRecallRow).scoreLabel },
+  { key: "tokens", header: "Tokens", width: "4rem", align: "right", value: (row) => recallTokens(row as RunRecallRow) },
+  { key: "outcome", header: "Outcome", width: "6.5rem", value: (row) => (row as RunRecallRow).outcomeLabel },
+  { key: "why", header: "Why", width: "8rem", value: (row) => (row as RunRecallRow).why },
+]
+
+function recallKey(row: never): string {
+  return (row as RunRecallRow).id
+}
 </script>
 
 <template>
@@ -35,57 +56,52 @@ const sub = computed(() =>
       </span>
     </template>
 
-    <div v-if="recall.rows.length > 0" class="ix-scroll min-w-0 overflow-auto">
-      <table class="recall-table w-full min-w-[52rem] table-fixed border-separate border-spacing-0">
-        <caption class="sr-only">Retrieval candidates</caption>
-        <colgroup>
-          <col class="w-[4rem]">
-          <col class="w-[4rem]">
-          <col class="w-[7rem]">
-          <col class="w-[7.5rem]">
-          <col>
-          <col class="w-[4rem]">
-          <col class="w-[6.5rem]">
-          <col class="w-[8rem]">
-        </colgroup>
-        <thead>
-          <tr>
-            <th scope="col">Final</th>
-            <th scope="col">Retr.</th>
-            <th scope="col">Category</th>
-            <th scope="col">Memory</th>
-            <th scope="col">Composite score</th>
-            <th scope="col" data-align="right">Tokens</th>
-            <th scope="col">Outcome</th>
-            <th scope="col">Why</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in recall.rows" :key="row.id">
-            <td class="font-mono text-xs">{{ row.finalRank ?? "—" }}</td>
-            <td class="font-mono text-xs text-fg-3">{{ row.retrievalRank }}</td>
-            <td class="text-xs text-fg-2">{{ row.category ?? "Not recorded" }}</td>
-            <td class="font-mono text-xs">
-              <NuxtLink :to="`/memories/${encodeURIComponent(row.memoryId)}`" class="ix-link" :title="row.memoryId">
-                {{ row.shortId }}
-              </NuxtLink>
-            </td>
-            <td>
-              <span class="flex items-center gap-2">
-                <span class="score-bar" aria-hidden="true"><i :style="{ width: `${Math.round(row.scoreShare * 100)}%` }" /></span>
-                <span class="font-mono text-xs tabular-nums">{{ row.scoreLabel }}</span>
-              </span>
-            </td>
-            <td class="font-mono text-xs tabular-nums" data-align="right">
-              {{ row.tokens === null ? "—" : formatGovernNumber(row.tokens) }}
-            </td>
-            <td>
-              <IxBadge :tone="TONE[row.outcomeTone]" :title="exclusionMeaning(row.exclusion)">{{ row.outcomeLabel }}</IxBadge>
-            </td>
-            <td class="text-xs text-fg-3" :title="exclusionMeaning(row.exclusion)">{{ row.why }}</td>
-          </tr>
-        </tbody>
-      </table>
+    <div v-if="recall.rows.length > 0" class="min-w-0">
+      <IxDataTable
+        :columns="recallColumns"
+        :rows="recall.rows"
+        label="Retrieval candidates"
+        :row-key="recallKey"
+        title-key="memory"
+      >
+        <template #cell-final="{ row }">
+          <span class="font-mono text-xs">{{ (row as RunRecallRow).finalRank ?? "—" }}</span>
+        </template>
+        <template #cell-retrieval="{ row }">
+          <span class="font-mono text-xs text-fg-3">{{ (row as RunRecallRow).retrievalRank }}</span>
+        </template>
+        <template #cell-category="{ row }">
+          <span class="text-xs text-fg-2">{{ (row as RunRecallRow).category ?? "Not recorded" }}</span>
+        </template>
+        <template #cell-memory="{ row }">
+          <NuxtLink
+            :to="`/memories/${encodeURIComponent((row as RunRecallRow).memoryId)}`"
+            class="ix-link font-mono text-xs"
+            :title="(row as RunRecallRow).memoryId"
+          >
+            {{ (row as RunRecallRow).shortId }}
+          </NuxtLink>
+        </template>
+        <template #cell-score="{ row }">
+          <span class="flex items-center gap-2">
+            <span class="score-bar" aria-hidden="true"><i :style="{ width: `${Math.round((row as RunRecallRow).scoreShare * 100)}%` }" /></span>
+            <span class="font-mono text-xs tabular-nums">{{ (row as RunRecallRow).scoreLabel }}</span>
+          </span>
+        </template>
+        <template #cell-tokens="{ row }">
+          <span class="font-mono text-xs tabular-nums">{{ recallTokens(row as RunRecallRow) }}</span>
+        </template>
+        <template #cell-outcome="{ row }">
+          <IxBadge :tone="TONE[(row as RunRecallRow).outcomeTone]" :title="exclusionMeaning((row as RunRecallRow).exclusion)">
+            {{ (row as RunRecallRow).outcomeLabel }}
+          </IxBadge>
+        </template>
+        <template #cell-why="{ row }">
+          <span class="text-xs text-fg-3" :title="exclusionMeaning((row as RunRecallRow).exclusion)">
+            {{ (row as RunRecallRow).why }}
+          </span>
+        </template>
+      </IxDataTable>
     </div>
 
     <div v-else class="px-4 py-3">
@@ -107,44 +123,6 @@ const sub = computed(() =>
 </template>
 
 <style scoped>
-.recall-table {
-  font-size: 0.84375rem;
-}
-
-.recall-table thead th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  height: var(--ix-table-header-height);
-  border-bottom: 1px solid var(--ix-line);
-  padding: 0 0.5rem;
-  background: var(--ix-surface);
-  color: var(--ix-fg-3);
-  font-size: 0.75rem;
-  font-weight: 500;
-  text-align: left;
-  white-space: nowrap;
-}
-
-.recall-table tbody td {
-  height: var(--ix-table-row-height);
-  border-bottom: 1px solid var(--ix-line-subtle);
-  padding: 0.25rem 0.5rem;
-  vertical-align: middle;
-  color: var(--ix-fg-2);
-  white-space: nowrap;
-}
-
-.recall-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.recall-table tbody td[data-align="right"],
-.recall-table thead th[data-align="right"] {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
 .score-bar {
   display: inline-block;
   width: 5rem;

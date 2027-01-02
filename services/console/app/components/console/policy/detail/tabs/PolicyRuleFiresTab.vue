@@ -7,6 +7,7 @@ import GovernEmptyState from "@/components/console/govern/primitives/GovernEmpty
 import GovernEmptyValue from "@/components/console/govern/primitives/GovernEmptyValue.vue"
 import GovernSparkline from "@/components/console/govern/primitives/GovernSparkline.vue"
 import { formatGovernNumber, formatGovernRelative, formatGovernStamp, GOVERN_NOW } from "@/lib/govern-format"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import {
   POLICY_DECISION_ORDER,
   policyDecisionLabel,
@@ -14,6 +15,7 @@ import {
   policyRuleRuns,
   type PolicyDecisionKind,
   type PolicyRule,
+  type PolicyRunDecision,
 } from "@/lib/policy-preview"
 import { policyResolveHref } from "@/lib/govern-query"
 
@@ -40,6 +42,30 @@ const provenance = computed(() => policyRuleProvenance(props.rule.id))
 
 function runHref(runId: string): string {
   return policyResolveHref({ run: runId, at: "" })
+}
+
+const fireColumns: IxTableColumn<never>[] = [
+  { key: "time", header: "Time", width: "8rem", value: (row) => formatGovernRelative((row as PolicyRunDecision).at, GOVERN_NOW) },
+  { key: "run", header: "Run", width: "10rem", value: (row) => (row as PolicyRunDecision).runId },
+  { key: "agent", header: "Agent", width: "10rem", value: (row) => (row as PolicyRunDecision).agent },
+  { key: "decision", header: "Decision", width: "8rem", value: (row) => (row as PolicyRunDecision).decision },
+  {
+    key: "evidence",
+    header: "Evidence",
+    width: "7rem",
+    value: (row) => (row as PolicyRunDecision).evidence ?? undefined,
+  },
+  {
+    key: "provenance",
+    header: "Provenance",
+    width: "7rem",
+    value: (row) => ((row as PolicyRunDecision).provenance === "partial" ? "Partial" : "Complete"),
+  },
+  { key: "open", header: "Open", width: "2.5rem", srOnlyHeader: true },
+]
+
+function fireKey(row: never): string {
+  return (row as PolicyRunDecision).runId
 }
 </script>
 
@@ -97,59 +123,67 @@ function runHref(runId: string): string {
     </div>
 
     <div v-else class="overflow-hidden rounded-lg border border-line-subtle bg-surface-1">
-      <div class="ix-scroll overflow-x-auto" tabindex="0" role="region" aria-label="Runs that fired this rule, scrollable">
-        <table class="ix-agent-table" aria-label="Runs that fired this rule">
-          <thead>
-            <tr>
-              <th scope="col" class="w-32">Time</th>
-              <th scope="col" class="min-w-40">Run</th>
-              <th scope="col" class="hidden w-40 min-[900px]:table-cell">Agent</th>
-              <th scope="col" class="w-32">Decision</th>
-              <th scope="col" class="hidden w-28 min-[1100px]:table-cell">Evidence</th>
-              <th scope="col" class="hidden w-28 min-[1260px]:table-cell">Provenance</th>
-              <th scope="col" class="w-10"><span class="sr-only">Open</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="run in rows" :key="run.runId">
-              <td>
-                <span class="text-xs text-fg-2" :title="formatGovernStamp(run.at)">{{ formatGovernRelative(run.at, GOVERN_NOW) }}</span>
-              </td>
-              <td>
-                <NuxtLink :to="runHref(run.runId)" class="font-mono text-[0.6875rem] text-fg-1 underline-offset-3 hover:text-accent-memory hover:underline">
-                  {{ run.runId }}
-                </NuxtLink>
-                <span class="mt-0.5 block max-w-64 truncate text-[0.625rem] text-fg-3" :title="run.summary">{{ run.summary }}</span>
-              </td>
-              <td class="hidden min-[900px]:table-cell">
-                <span class="block truncate text-xs text-fg-2">{{ run.agent }}</span>
-                <span class="block font-mono text-[0.625rem] text-fg-3">{{ run.agentVersion }}</span>
-              </td>
-              <td><GovernDecisionPill :decision="run.decision" /></td>
-              <td class="hidden min-[1100px]:table-cell">
-                <span v-if="run.evidence" class="inline-flex items-center gap-1 text-xs text-fg-2">
-                  <BadgeCheck v-if="run.evidence === 'certified'" :size="12" :stroke-width="1.9" class="text-ok" aria-hidden="true" />
-                  <ScanLine v-else :size="12" :stroke-width="1.9" class="text-accent" aria-hidden="true" />
-                  {{ run.evidence === "certified" ? "Certified" : "Sampled" }}
-                </span>
-                <GovernEmptyValue v-else reason="No evidence record joined to this decision" />
-              </td>
-              <td class="hidden min-[1260px]:table-cell">
-                <span class="text-xs" :class="run.provenance === 'partial' ? 'text-warn' : 'text-fg-2'">{{ run.provenance === "partial" ? "Partial" : "Complete" }}</span>
-              </td>
-              <td>
-                <NuxtLink
-                  :to="runHref(run.runId)"
-                  class="inline-flex size-6 items-center justify-center rounded text-fg-3 transition-colors hover:bg-raised hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
-                  :aria-label="`Open run ${run.runId}`"
-                >
-                  <ArrowUpRight :size="13" :stroke-width="1.9" aria-hidden="true" />
-                </NuxtLink>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <IxDataTable
+        :columns="fireColumns"
+        :rows="rows"
+        label="Runs that fired this rule"
+        :row-key="fireKey"
+        title-key="run"
+      >
+        <template #cell-time="{ row }">
+          <span class="text-xs text-fg-2" :title="formatGovernStamp((row as PolicyRunDecision).at)">
+            {{ formatGovernRelative((row as PolicyRunDecision).at, GOVERN_NOW) }}
+          </span>
+        </template>
+        <template #cell-run="{ row }">
+          <NuxtLink
+            :to="runHref((row as PolicyRunDecision).runId)"
+            class="font-mono text-[0.6875rem] text-fg-1 underline-offset-3 hover:text-accent-memory hover:underline"
+          >
+            {{ (row as PolicyRunDecision).runId }}
+          </NuxtLink>
+          <span
+            class="mt-0.5 block max-w-64 truncate text-[0.625rem] text-fg-3"
+            :title="(row as PolicyRunDecision).summary"
+          >{{ (row as PolicyRunDecision).summary }}</span>
+        </template>
+        <template #cell-agent="{ row }">
+          <span class="block truncate text-xs text-fg-2">{{ (row as PolicyRunDecision).agent }}</span>
+          <span class="block font-mono text-[0.625rem] text-fg-3">{{ (row as PolicyRunDecision).agentVersion }}</span>
+        </template>
+        <template #cell-decision="{ row }">
+          <GovernDecisionPill :decision="(row as PolicyRunDecision).decision" />
+        </template>
+        <template #cell-evidence="{ row }">
+          <span v-if="(row as PolicyRunDecision).evidence" class="inline-flex items-center gap-1 text-xs text-fg-2">
+            <BadgeCheck
+              v-if="(row as PolicyRunDecision).evidence === 'certified'"
+              :size="12"
+              :stroke-width="1.9"
+              class="text-ok"
+              aria-hidden="true"
+            />
+            <ScanLine v-else :size="12" :stroke-width="1.9" class="text-accent" aria-hidden="true" />
+            {{ (row as PolicyRunDecision).evidence === "certified" ? "Certified" : "Sampled" }}
+          </span>
+          <GovernEmptyValue v-else reason="No evidence record joined to this decision" />
+        </template>
+        <template #cell-provenance="{ row }">
+          <span
+            class="text-xs"
+            :class="(row as PolicyRunDecision).provenance === 'partial' ? 'text-warn' : 'text-fg-2'"
+          >{{ (row as PolicyRunDecision).provenance === "partial" ? "Partial" : "Complete" }}</span>
+        </template>
+        <template #cell-open="{ row }">
+          <NuxtLink
+            :to="runHref((row as PolicyRunDecision).runId)"
+            class="inline-flex size-6 items-center justify-center rounded text-fg-3 transition-colors hover:bg-raised hover:text-fg-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-memory"
+            :aria-label="`Open run ${(row as PolicyRunDecision).runId}`"
+          >
+            <ArrowUpRight :size="13" :stroke-width="1.9" aria-hidden="true" />
+          </NuxtLink>
+        </template>
+      </IxDataTable>
     </div>
   </div>
 </template>

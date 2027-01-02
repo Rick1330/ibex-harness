@@ -1,0 +1,80 @@
+
+> @ibex/console@0.1.0 lint /home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console
+> nuxt prepare && eslint .
+
+◆ Types generated in .nuxt.
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ix/IxDataTable.vue
+  93:5  warning  Prop 'selectedKey' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/breadcrumb/BreadcrumbLink.vue
+  7:59  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/button/Button.vue
+  10:3  warning  Prop 'variant' requires default value to be set  vue/require-default-prop
+  11:3  warning  Prop 'size' requires default value to be set     vue/require-default-prop
+  12:3  warning  Prop 'class' requires default value to be set    vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/card/Card.vue
+  6:3  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/chart/ChartLegendContent.vue
+   9:3  warning  Prop 'nameKey' requires default value to be set  vue/require-default-prop
+  12:3  warning  Prop 'class' requires default value to be set    vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/chart/ChartTooltipContent.vue
+  11:3  warning  Prop 'nameKey' requires default value to be set         vue/require-default-prop
+  12:3  warning  Prop 'labelKey' requires default value to be set        vue/require-default-prop
+  13:3  warning  Prop 'labelFormatter' requires default value to be set  vue/require-default-prop
+  14:3  warning  Prop 'valueFormatter' requires default value to be set  vue/require-default-prop
+  17:3  warning  Prop 'class' requires default value to be set           vue/require-default-prop
+  18:3  warning  Prop 'color' requires default value to be set           vue/require-default-prop
+  19:3  warning  Prop 'x' requires default value to be set               vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/dropdown-menu/DropdownMenuContent.vue
+  17:44  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/dropdown-menu/DropdownMenuItem.vue
+  9:3  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/scroll-area/ScrollBar.vue
+  8:69  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/select/SelectContent.vue
+  19:38  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/select/SelectTrigger.vue
+  11:38  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/separator/Separator.vue
+  9:22  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/sheet/SheetContent.vue
+  18:3  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/sidebar/SidebarMenuAction.vue
+  9:3  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/sidebar/SidebarMenuButton.vue
+  14:3  warning  Prop 'tooltip' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/sidebar/SidebarMenuButtonChild.vue
+  13:3  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/sidebar/SidebarMenuSubButton.vue
+  10:3  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/sidebar/SidebarProvider.vue
+  12:3  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/table/TableEmpty.vue
+  9:3  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/tabs/TabsList.vue
+  11:3  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+/home/rick/.local/share/opencode/worktree/v1-blitz/rq1-p0-05-console-mutations/services/console/app/components/ui/tooltip/TooltipContent.vue
+  12:64  warning  Prop 'class' requires default value to be set  vue/require-default-prop
+
+✖ 30 problems (0 errors, 30 warnings)
+

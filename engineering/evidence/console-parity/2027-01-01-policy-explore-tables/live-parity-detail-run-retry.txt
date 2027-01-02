@@ -1,0 +1,22 @@
+[WebServer] (node:2606570) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  (node:2606594) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use node --trace-warnings ... to show where the warning was created)
+[WebServer] 
+
+Running 9 tests using 1 worker
+
+(node:2607041) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 e2e/live-parity-detail.spec.ts:154:1 › live parity: session detail tabs stay live, axe-clean and hold at 390 (40.8s)
+  ✓  2 e2e/live-parity-detail.spec.ts:181:1 › live parity: memory detail tabs stay live, axe-clean and hold at 390 (33.6s)
+  ✓  3 e2e/live-parity-detail.spec.ts:218:1 › live parity: agent detail tabs stay live and hold at 390 (36.7s)
+  ✓  4 e2e/live-parity-detail.spec.ts:251:1 › live parity: compact display is browser-local, persists across reload and clears (11.0s)
+  ✓  5 e2e/live-parity-detail.spec.ts:311:1 › live parity: directive detail loads, keeps tab URLs and holds at 390 (7.5s)
+  ✓  6 e2e/live-parity-detail.spec.ts:352:1 › live parity: evidence deliveries and erasure receipt stay live and hold at 390 (14.2s)
+  ✓  7 e2e/live-parity-detail.spec.ts:374:1 › live parity: explore trace detail and policy preview detail routes hold at 390 (1.1m)
+  ✓  8 e2e/live-parity-detail.spec.ts:445:1 › live parity: explore run assembly fixture reflows from table to cards (8.0s)
+  ✓  9 e2e/live-parity-detail.spec.ts:468:1 › live parity: platform preview surfaces and explore run detail hold at 390, axe-clean (1.0m)
+
+  9 passed (5.2m)

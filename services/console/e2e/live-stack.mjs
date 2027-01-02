@@ -44,6 +44,7 @@ const ORG_A = {
   slug: "live-workspace",
   pat: "pat-live-workspace-fixture",
   runId: "11111111-1111-4111-8111-111111111111",
+  toolRunId: "11111111-1111-4111-8111-111111111112",
   traceId: "trace-live-1",
   agentId: "33333333-3333-4333-8333-333333333333",
   agentSlug: "support-agent",
@@ -726,6 +727,30 @@ function fixtureBodies(org) {
     tools: [],
     score_schema_note: null,
   }
+  // A recorded tool-call run so the Tools tab renders rows instead of the
+  // "unavailable"/"no calls" states; the stamps exercise the compact card
+  // layout at narrow widths.
+  const traceToolDetail = {
+    ...traceDetail,
+    run_id: org.toolRunId,
+    tools: [
+      {
+        tool_name: "lookup_order",
+        status: "ok",
+        error_code: null,
+        started_at: observedAt,
+        ended_at: observedAt,
+      },
+      {
+        tool_name: "refund_quote",
+        status: "error",
+        error_code: "upstream_timeout",
+        started_at: observedAt,
+        ended_at: observedAt,
+      },
+    ],
+    unavailable_sections: traceDetail.unavailable_sections.filter((section) => section !== "tools"),
+  }
   const agent = {
     id: org.agentId,
     slug: org.agentSlug,
@@ -884,6 +909,7 @@ function fixtureBodies(org) {
     },
     traces: traceList,
     traceDetail,
+    traceToolDetail,
   }
 }
 
@@ -1140,6 +1166,9 @@ function resolveFixtureBody(pathname, org, searchParams) {
   if (pathname === "/v1/operator/traces") return { status: 200, payload: bodies.traces }
   if (pathname === `/v1/operator/traces/runs/${org.runId}`) {
     return { status: 200, payload: bodies.traceDetail }
+  }
+  if (org.toolRunId && pathname === `/v1/operator/traces/runs/${org.toolRunId}`) {
+    return { status: 200, payload: bodies.traceToolDetail }
   }
   if (pathname === `/v1/operator/traces/${org.traceId}`) return { status: 200, payload: bodies.traces }
   if (pathname.startsWith("/v1/operator/traces/")) {
