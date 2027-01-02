@@ -88,8 +88,10 @@ function rowKey(row: never): string {
         :label="groups.length > 1 ? `Directives grouped by ${group.label}` : 'Directives'"
         :row-key="rowKey"
         :selectable="!loading"
+        :decorative-rows="loading"
         :selected-key="props.selectedId"
         max-height="calc(100dvh - 22rem)"
+        yield-at-ends
         @update:selected-key="emit('select', $event ?? '')"
         @open="emit('open', ($event as DirectiveRow).id)"
       >

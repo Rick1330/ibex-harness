@@ -30,6 +30,49 @@ export function directivePageFixture(org) {
   }
 }
 
+/** Second directive id used by the grouped Directives navigation toggle. */
+export const GROUPED_DIRECTIVE_INACTIVE_ID = "66666666-6666-4666-8666-666666666667"
+
+/** Third grouped directive: a second active row so the edge is not the first row. */
+export const GROUPED_DIRECTIVE_SECOND_ACTIVE_ID = "66666666-6666-4666-8666-666666666668"
+
+/**
+ * Three directives, two active and one inactive, so grouping by state renders
+ * two nonempty groups for cross-group keyboard navigation, and the active group
+ * has a last row that is not the first row overall (Escape-then-j from it).
+ */
+export function groupedDirectivePageFixture(org) {
+  return {
+    data: [
+      directiveSummaryFixture(org),
+      {
+        ...directiveSummaryFixture(org),
+        id: GROUPED_DIRECTIVE_SECOND_ACTIVE_ID,
+        is_active: true,
+        updated_at: "2026-09-26T16:30:00Z",
+      },
+      {
+        ...directiveSummaryFixture(org),
+        id: GROUPED_DIRECTIVE_INACTIVE_ID,
+        agent_id: "33333333-3333-4333-8333-333333333334",
+        agent_name: "Triage Agent",
+        agent_slug: "triage-agent",
+        is_active: false,
+        injection_mode: "system_append",
+        active_version_num: null,
+        version_count: 1,
+        updated_at: "2026-09-26T16:00:00Z",
+      },
+    ],
+    pagination: { has_more: false, next_cursor: null, prev_cursor: null, total_count: 3 },
+    observed_at: OBSERVED_AT,
+  }
+}
+
+export function groupedDirectiveDetailFixture(org, rawRange, id = GROUPED_DIRECTIVE_INACTIVE_ID) {
+  return { ...directiveDetailFixture(org, rawRange), id }
+}
+
 const DIRECTIVE_RANGE_MS = {
   "24h": 24 * 60 * 60 * 1000,
   "7d": 7 * 24 * 60 * 60 * 1000,
@@ -165,6 +208,69 @@ export function evidenceFixtures(org, rawRange) {
     },
   }
   return { summary, deletions }
+}
+
+export function groupedAgentPageFixture(agentPage, agent) {
+  return {
+    ...agentPage,
+    data: [
+      agent,
+      {
+        ...agent,
+        id: "33333333-3333-4333-8333-333333333334",
+        slug: "triage-agent",
+        name: "Triage Agent",
+        description: "Routes incoming questions to the right specialist.",
+        tags: ["triage"],
+        total_sessions: 18,
+        total_memories: 54,
+        total_tokens_used: 120334,
+        last_active_at: "2026-09-26T16:42:00Z",
+      },
+      {
+        ...agent,
+        id: "33333333-3333-4333-8333-333333333335",
+        slug: "billing-agent",
+        name: "Billing Agent",
+        description: "Reconciles invoices from the memory store.",
+        default_provider: "anthropic",
+        default_model: "claude-3-5-sonnet",
+        tags: ["billing"],
+        total_sessions: 9,
+        total_memories: 21,
+        total_tokens_used: 44120,
+        last_active_at: "2026-09-26T15:30:00Z",
+      },
+    ],
+    pagination: { has_more: false, next_cursor: null, prev_cursor: null, total_count: 3 },
+  }
+}
+
+export function recallCandidateFixture() {
+  return [
+    {
+      memory_id: "44444444-4444-4444-8444-444444444444",
+      retrieval_rank: 3,
+      final_rank: 2,
+      delta_rank: 1,
+      category: "preference",
+      token_estimate: 612,
+      exclusion: "included",
+      score_schema: "composite.v1",
+      composite_score: 0.91,
+    },
+    {
+      memory_id: "45454545-4545-4545-8545-454545454545",
+      retrieval_rank: 5,
+      final_rank: null,
+      delta_rank: -2,
+      category: null,
+      token_estimate: null,
+      exclusion: "budget",
+      score_schema: "composite.v1",
+      composite_score: 0.41,
+    },
+  ]
 }
 
 export function memoryPageWithSession(org, memory) {

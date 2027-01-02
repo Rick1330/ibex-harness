@@ -1,0 +1,24 @@
+[WebServer] (node:3806583) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] 
+[WebServer]  ERROR  (node:3806635) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use node --trace-warnings ... to show where the warning was created)
+[WebServer] 
+
+Running 11 tests using 1 worker
+
+(node:3807075) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 e2e/live-parity-detail.spec.ts:143:1 › live parity: session detail tabs stay live, axe-clean and hold at 390 (40.7s)
+  ✓   2 e2e/live-parity-detail.spec.ts:170:1 › live parity: memory detail tabs stay live, axe-clean and hold at 390 (33.7s)
+  ✓   3 e2e/live-parity-detail.spec.ts:207:1 › live parity: agent detail tabs stay live and hold at 390 (37.1s)
+  ✓   4 e2e/live-parity-detail.spec.ts:240:1 › live parity: compact display is browser-local, persists across reload and clears (11.2s)
+  ✓   5 e2e/live-parity-detail.spec.ts:300:1 › live parity: directive detail loads, keeps tab URLs and holds at 390 (7.6s)
+  ✓   6 e2e/live-parity-detail.spec.ts:341:1 › live parity: evidence deliveries and erasure receipt stay live and hold at 390 (14.9s)
+  ✓   7 e2e/live-parity-detail.spec.ts:363:1 › live parity: explore trace detail and policy preview detail routes hold at 390 (1.1m)
+  ✓   8 e2e/live-parity-detail.spec.ts:439:1 › live parity: explore run assembly fixture reflows from table to cards (8.5s)
+  ✓   9 e2e/live-parity-detail.spec.ts:466:1 › live parity: recall explainability table keeps every column at 1280 and 1600 (8.1s)
+  ✓  10 e2e/live-parity-detail.spec.ts:506:1 › live parity: explore tool-call stamps stay unclipped at 390 and 360, axe-clean (9.7s)
+  ✓  11 e2e/live-parity-detail.spec.ts:570:1 › live parity: platform preview surfaces and explore run detail hold at 390, axe-clean (1.0m)
+
+  11 passed (5.5m)

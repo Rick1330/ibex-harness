@@ -240,7 +240,10 @@ test("a clean browser signs in, reads a live page, rotates an access cookie, and
     await page.goto("/agents")
     await waitForHydration(page)
     await expect(
-      page.locator("[data-agent-row]").filter({ hasText: tenant.agentName }),
+      page
+        .getByRole("grid", { name: "Agent inventory" })
+        .getByRole("row")
+        .filter({ hasText: tenant.agentName }),
       "the signed-in agents list serves this tenant's agent",
     ).toHaveCount(1)
 
@@ -268,7 +271,7 @@ test("a clean browser signs in, reads a live page, rotates an access cookie, and
     await expect(
       page.getByRole("heading", { name: "An operator session is required to read agents" }),
     ).toBeVisible()
-    await expect(page.locator("[data-agent-row]")).toHaveCount(0)
+    await expect(page.getByRole("grid", { name: "Agent inventory" })).toHaveCount(0)
     await expect(page.getByText(tenant.agentName, { exact: true })).toHaveCount(0)
     await expect(page.getByText(tenant.name, { exact: true })).toHaveCount(0)
   } finally {

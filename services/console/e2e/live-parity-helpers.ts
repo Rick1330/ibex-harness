@@ -71,6 +71,65 @@ export async function expectNoHorizontalOverflow(page: Page, label: string): Pro
   }
 }
 
+/**
+ * Assert one live core list rendered by `IxDataTable` in the shape for the
+ * current viewport: at desktop the accessible table carries its column headers
+ * and the card list is absent; below the compact breakpoint the same rows render
+ * as cards (with their field labels) and the table is absent, so the record stays
+ * reachable without horizontal scrolling.
+ */
+export function expectedListShape(page: Page): "table" | "cards" {
+  return (page.viewportSize()?.width ?? 0) >= 1280 ? "table" : "cards"
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+export async function expectListShape(
+  page: Page,
+  options: { label: string; header: string; cardLabel: string },
+): Promise<void> {
+  const expected = expectedListShape(page)
+  const grid = page.getByRole("grid", { name: options.label })
+  await expect(grid).toBeVisible()
+  const tag = await grid.evaluate((element) => element.tagName)
+  expect(tag, `list shape for ${options.label} at ${page.viewportSize()?.width}px`).toBe(
+    expected === "table" ? "TABLE" : "DIV",
+  )
+  if (expected === "table") {
+    await expect(grid.locator("thead")).toBeVisible()
+    await expect(grid.getByRole("columnheader", { name: options.header, exact: true })).toBeVisible()
+    await expect(page.locator(".ix-card-list")).toHaveCount(0)
+    return
+  }
+  await expect(grid).toHaveClass(/ix-card-list/)
+  const card = grid.locator(".ix-card").first()
+  await expect(card).toBeVisible()
+  // Assert the field label element itself, not the whole card's text: a card
+  // that mentions the same word in a value must not pass when its label is gone.
+  const fieldLabel = card
+    .locator(".ix-card-label")
+    .filter({ hasText: new RegExp(`^${escapeRegExp(options.cardLabel)}$`) })
+  await expect(fieldLabel, `card field label ${options.cardLabel}`).toHaveCount(1)
+  await expect(fieldLabel).toBeVisible()
+  await expect(page.locator("table.ix-data-table")).toHaveCount(0)
+}
+
+/**
+ * Assert the total number of data rows in a live list at the current shape. A
+ * `data-key` locator only proves the expected record exists; this catches an
+ * extra row the fixture does not have.
+ */
+export async function expectListRowCount(page: Page, label: string, count: number): Promise<void> {
+  const grid = page.getByRole("grid", { name: label })
+  if (expectedListShape(page) === "table") {
+    await expect(grid.locator("tbody tr")).toHaveCount(count)
+  } else {
+    await expect(grid.locator(".ix-card")).toHaveCount(count)
+  }
+}
+
 export async function expectNoAxeViolations(page: Page): Promise<void> {
   // Inject axe once per document; repeated theme/state checks on the same page
   // otherwise add a new copy each time and exhaust the renderer's resources.
@@ -150,3 +209,41 @@ export const THEMES = [
   { name: "light", dark: false, canvas: "#f8fbf9", fg1: "#131714", mark: "ibex-mark-light.png" },
   { name: "dark", dark: true, canvas: "#131615", fg1: "#f0f3f1", mark: "ibex-mark-dark.png" },
 ] as const
+
+/** Resolve any CSS colour expression to the sRGB hex the canvas paints. */
+export async function readPalette(page: Page) {
+  return page.evaluate(() => {
+    const canvas = document.createElement("canvas")
+    canvas.width = 1
+    canvas.height = 1
+    const context = canvas.getContext("2d")
+    if (!context) throw new Error("2d canvas unavailable")
+    // Paint one pixel with the colour so oklch()/rgb()/hex all normalise to sRGB.
+    const normalize = (value: string): string => {
+      context.clearRect(0, 0, 1, 1)
+      context.fillStyle = "#000000"
+      context.fillStyle = value
+      context.fillRect(0, 0, 1, 1)
+      const [r, g, b] = context.getImageData(0, 0, 1, 1).data
+      return `#${[r!, g!, b!].map((channel) => channel.toString(16).padStart(2, "0")).join("")}`
+    }
+    const probe = (expression: string): string => {
+      const element = document.createElement("span")
+      element.style.color = expression
+      document.body.appendChild(element)
+      const value = getComputedStyle(element).color
+      element.remove()
+      return normalize(value)
+    }
+    const token = (name: string): string => normalize(getComputedStyle(document.documentElement).getPropertyValue(name))
+    return {
+      canvas: normalize(getComputedStyle(document.body).backgroundColor),
+      surface: token("--ix-surface"),
+      line: token("--ix-line"),
+      accent: probe("var(--ix-accent)"),
+      fg1: probe("var(--ix-fg-1)"),
+      oxide: probe("var(--ix-oxide)"),
+      signal: probe("var(--ix-signal)"),
+    }
+  })
+}

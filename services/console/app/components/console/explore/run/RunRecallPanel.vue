@@ -38,8 +38,8 @@ const recallColumns: IxTableColumn<never>[] = [
   { key: "category", header: "Category", width: "7rem", value: (row) => (row as RunRecallRow).category ?? "Not recorded" },
   { key: "memory", header: "Memory", width: "7.5rem", value: (row) => (row as RunRecallRow).shortId },
   { key: "score", header: "Composite score", value: (row) => (row as RunRecallRow).scoreLabel },
-  { key: "tokens", header: "Tokens", width: "4rem", align: "right", value: (row) => recallTokens(row as RunRecallRow) },
-  { key: "outcome", header: "Outcome", width: "6.5rem", value: (row) => (row as RunRecallRow).outcomeLabel },
+  { key: "tokens", header: "Tokens", width: "5rem", align: "right", value: (row) => recallTokens(row as RunRecallRow) },
+  { key: "outcome", header: "Outcome", width: "7rem", value: (row) => (row as RunRecallRow).outcomeLabel },
   { key: "why", header: "Why", width: "8rem", value: (row) => (row as RunRecallRow).why },
 ]
 

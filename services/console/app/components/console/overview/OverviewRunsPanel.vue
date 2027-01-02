@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { computed } from "vue"
 import { ArrowUpRight } from "@lucide/vue"
 import IxBadge from "@/components/ix/IxBadge.vue"
+import IxDataTable, { type IxTableColumn } from "@/components/ix/IxDataTable.vue"
 import IxDot from "@/components/ix/IxDot.vue"
 import IxPanel from "@/components/ix/IxPanel.vue"
 import GovernEmptyState from "@/components/console/govern/primitives/GovernEmptyState.vue"
@@ -13,8 +15,10 @@ import type { OverviewRunRow } from "@/lib/overview-view"
  * Metadata only: trace, agent, status, duration, evidence state and when. Each
  * row links to the run page, where the served payload is read. A failed read
  * shows the failure and a retry — never rows from an earlier page or a fixture.
+ * Rows come from `IxDataTable`: the desktop table at ≥1280, the standard card
+ * list below, with one focusable scroll region owned by the primitive.
  */
-defineProps<{
+const props = defineProps<{
   rows: OverviewRunRow[]
   loading: boolean
   failed: boolean
@@ -37,6 +41,23 @@ const EVIDENCE_TONE = {
   crit: "crit",
   neutral: "neutral",
 } as const
+
+const columns: IxTableColumn<never>[] = [
+  { key: "trace", header: "Trace", width: "7rem" },
+  { key: "agent", header: "Agent" },
+  { key: "status", header: "Status", width: "5.5rem" },
+  { key: "duration", header: "Duration", width: "7.5rem" },
+  { key: "evidence", header: "Evidence", width: "7rem" },
+  { key: "at", header: "At", width: "8rem" },
+]
+
+const skeleton = computed(() => props.loading && props.rows.length === 0)
+const skeletonRows = Array.from({ length: 6 }, (_, index) => ({ id: `skeleton-${index}` }))
+const tableRows = computed<unknown[]>(() => (skeleton.value ? skeletonRows : props.rows))
+
+function recentRunKey(row: never): string {
+  return (row as { id: string }).id
+}
 
 function agentLabel(row: OverviewRunRow): string {
   if (row.agentName) return row.agentName
@@ -87,120 +108,70 @@ function agentLabel(row: OverviewRunRow): string {
       />
     </div>
 
-    <div v-else class="ix-scroll min-w-0 overflow-auto">
-      <table class="recent-table w-full min-w-[46rem] table-fixed border-separate border-spacing-0">
-        <caption class="sr-only">
-          The newest runs this page read, metadata only. Agent names are joined from the agents read; a run whose agent
-          is outside that page shows the agent id.
-        </caption>
-        <colgroup>
-          <col class="w-[7rem]">
-          <col>
-          <col class="w-[5.5rem]">
-          <col class="w-[6rem]">
-          <col class="w-[6.5rem]">
-          <col class="w-[3.5rem]">
-        </colgroup>
-        <thead>
-          <tr>
-            <th scope="col">Trace</th>
-            <th scope="col">Agent</th>
-            <th scope="col">Status</th>
-            <th scope="col">Duration</th>
-            <th scope="col">Evidence</th>
-            <th scope="col">At</th>
-          </tr>
-        </thead>
-        <tbody>
-          <template v-if="loading && rows.length === 0">
-            <tr v-for="index in 6" :key="`skeleton-${index}`" aria-hidden="true">
-              <td><span class="block h-3 w-14 animate-pulse rounded bg-raised" /></td>
-              <td><span class="block h-3 w-2/3 animate-pulse rounded bg-raised" /></td>
-              <td><span class="block h-3 w-10 animate-pulse rounded bg-raised" /></td>
-              <td><span class="block h-3 w-12 animate-pulse rounded bg-raised" /></td>
-              <td><span class="block h-3 w-14 animate-pulse rounded bg-raised" /></td>
-              <td><span class="block h-3 w-8 animate-pulse rounded bg-raised" /></td>
-            </tr>
-          </template>
-          <template v-else>
-            <tr v-for="row in rows" :key="row.id" :data-run-row="row.id">
-              <td class="font-mono text-xs">
-                <NuxtLink :to="`/explore/r/${encodeURIComponent(row.id)}?return=%2F`" class="ix-link" :title="row.id">
-                  {{ row.shortId }}
-                </NuxtLink>
-              </td>
-              <td class="min-w-0">
-                <span class="block truncate" :title="row.agentId ?? row.agentName ?? undefined">{{ agentLabel(row) }}</span>
-              </td>
-              <td>
-                <span class="flex items-center gap-1.5 text-xs" :class="row.status === 'error' ? 'text-crit' : 'text-fg-2'">
-                  <IxDot :tone="row.status === 'error' ? 'crit' : 'ok'" />
-                  {{ row.statusLabel }}
-                </span>
-              </td>
-              <td class="font-mono text-xs tabular-nums">{{ row.durationLabel }}</td>
-              <td>
-                <IxBadge :tone="EVIDENCE_TONE[row.evidenceTone]">{{ row.completenessLabel }}</IxBadge>
-              </td>
-              <td class="font-mono text-xs text-fg-3" :title="formatGovernStamp(row.startedAt)">{{ row.atLabel }}</td>
-            </tr>
-            <tr v-if="rows.length === 0">
-              <td colspan="6" class="recent-empty">
-                <span class="block text-sm text-fg-2">No runs were returned</span>
-              </td>
-            </tr>
-          </template>
-        </tbody>
-      </table>
-    </div>
+    <IxDataTable
+      v-else
+      :columns="columns"
+      :rows="tableRows"
+      label="Recent runs"
+      :row-key="recentRunKey"
+      :decorative-rows="skeleton"
+      title-key="trace"
+      min-width="46rem"
+      empty-label="No runs were returned"
+    >
+      <template #cell-trace="{ row }">
+        <span v-if="skeleton" class="block h-3 w-14 animate-pulse rounded bg-raised" aria-hidden="true" />
+        <NuxtLink
+          v-else
+          :to="`/explore/r/${encodeURIComponent((row as OverviewRunRow).id)}?return=%2F`"
+          class="ix-link font-mono text-xs"
+          :title="(row as OverviewRunRow).id"
+        >
+          {{ (row as OverviewRunRow).shortId }}
+        </NuxtLink>
+      </template>
 
+      <template #cell-agent="{ row }">
+        <span v-if="skeleton" class="block h-3 w-2/3 animate-pulse rounded bg-raised" aria-hidden="true" />
+        <span
+          v-else
+          class="block truncate"
+          :title="(row as OverviewRunRow).agentId ?? (row as OverviewRunRow).agentName ?? undefined"
+        >{{ agentLabel(row as OverviewRunRow) }}</span>
+      </template>
+
+      <template #cell-status="{ row }">
+        <span v-if="skeleton" class="block h-3 w-10 animate-pulse rounded bg-raised" aria-hidden="true" />
+        <span
+          v-else
+          class="flex items-center gap-1.5 text-xs"
+          :class="(row as OverviewRunRow).status === 'error' ? 'text-crit' : 'text-fg-2'"
+        >
+          <IxDot :tone="(row as OverviewRunRow).status === 'error' ? 'crit' : 'ok'" />
+          {{ (row as OverviewRunRow).statusLabel }}
+        </span>
+      </template>
+
+      <template #cell-duration="{ row }">
+        <span v-if="skeleton" class="block h-3 w-12 animate-pulse rounded bg-raised" aria-hidden="true" />
+        <span v-else class="font-mono text-xs tabular-nums">{{ (row as OverviewRunRow).durationLabel }}</span>
+      </template>
+
+      <template #cell-evidence="{ row }">
+        <span v-if="skeleton" class="block h-3 w-14 animate-pulse rounded bg-raised" aria-hidden="true" />
+        <IxBadge v-else :tone="EVIDENCE_TONE[(row as OverviewRunRow).evidenceTone]">
+          {{ (row as OverviewRunRow).completenessLabel }}
+        </IxBadge>
+      </template>
+
+      <template #cell-at="{ row }">
+        <span v-if="skeleton" class="block h-3 w-8 animate-pulse rounded bg-raised" aria-hidden="true" />
+        <span
+          v-else
+          class="font-mono text-xs text-fg-3"
+          :title="formatGovernStamp((row as OverviewRunRow).startedAt)"
+        >{{ (row as OverviewRunRow).atLabel }}</span>
+      </template>
+    </IxDataTable>
   </IxPanel>
 </template>
-
-<style scoped>
-.recent-table {
-  font-size: 0.84375rem;
-}
-
-.recent-table thead th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  height: var(--ix-table-header-height);
-  border-bottom: 1px solid var(--ix-line);
-  padding: 0 0.75rem;
-  background: var(--ix-surface);
-  color: var(--ix-fg-3);
-  font-size: 0.75rem;
-  font-weight: 500;
-  text-align: left;
-  white-space: nowrap;
-}
-
-.recent-table tbody td {
-  height: var(--ix-table-row-height);
-  border-bottom: 1px solid var(--ix-line-subtle);
-  padding: 0.25rem 0.75rem;
-  vertical-align: middle;
-  color: var(--ix-fg-2);
-  white-space: nowrap;
-}
-
-.recent-table tbody td:nth-child(2) {
-  white-space: normal;
-}
-
-.recent-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.recent-table tbody tr[data-run-row]:hover {
-  background: var(--ix-raised);
-}
-
-.recent-empty {
-  height: auto;
-  padding: 1.5rem 1rem;
-  white-space: normal;
-}
-</style>

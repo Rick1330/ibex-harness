@@ -93,6 +93,13 @@ export function useGovernShortcuts(options: {
 
   function onKeydown(event: KeyboardEvent): void {
     if (event.metaKey || event.ctrlKey || event.altKey) return
+    // A component (e.g. the shared grid) already handled the key. Defer instead
+    // of running the page shortcut a second time, and drop a pending `g` chord:
+    // a grid-handled key must not leave the chord armed for the next key press.
+    if (event.defaultPrevented) {
+      cancelChord()
+      return
+    }
 
     /*
      * A dialog owns Escape. `reka-ui` closes the layer and restores focus, but

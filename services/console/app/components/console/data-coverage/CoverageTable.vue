@@ -39,6 +39,7 @@ function rowKey(row: never): string {
     :rows="loading ? skeletonRows : rows"
     label="Contracts"
     :row-key="rowKey"
+    :decorative-rows="loading"
     empty-label="No contracts"
   >
     <template #cell-contract="{ row }">

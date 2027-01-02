@@ -3,10 +3,13 @@ import type { BrowserContext, Page } from "@playwright/test"
 
 import {
   THEMES,
+  apiOrigin,
   directiveId,
   captureParity,
+  expectListShape,
   expectNoAxeViolations,
   expectNoHorizontalOverflow,
+  expectedListShape,
   resetFixtureApi,
   seedOperatorCookies,
   sessionId,
@@ -30,41 +33,6 @@ async function seedParityContext(context: BrowserContext): Promise<void> {
 
 const DIRECTIVE_VERSIONS_LABEL =
   "Directive versions from operator.directives.read.v1. Change notes and per-version p95 are not in the contract and are marked not exposed."
-
-/**
- * Assert one live core detail list rendered by `IxDataTable` in the shape for
- * the current viewport: at desktop the accessible table carries its column
- * headers and the card list is absent; below the compact breakpoint the same
- * rows render as cards (with their field labels) and the table is absent, so
- * the record stays reachable without horizontal scrolling.
- */
-function expectedListShape(page: Page): "table" | "cards" {
-  return (page.viewportSize()?.width ?? 0) >= 1280 ? "table" : "cards"
-}
-
-async function expectListShape(
-  page: Page,
-  options: { label: string; header: string; cardField: string },
-): Promise<void> {
-  const expected = expectedListShape(page)
-  const grid = page.getByRole("grid", { name: options.label })
-  await expect(grid).toBeVisible()
-  const tag = await grid.evaluate((element) => element.tagName)
-  expect(tag, `list shape for ${options.label} at ${page.viewportSize()?.width}px`).toBe(
-    expected === "table" ? "TABLE" : "DIV",
-  )
-  if (expected === "table") {
-    await expect(grid.locator("thead")).toBeVisible()
-    await expect(grid.getByRole("columnheader", { name: options.header, exact: true })).toBeVisible()
-    await expect(page.locator(".ix-card-list")).toHaveCount(0)
-    return
-  }
-  await expect(grid).toHaveClass(/ix-card-list/)
-  const card = grid.locator(".ix-card").first()
-  await expect(card).toBeVisible()
-  await expect(card).toContainText(options.cardField)
-  await expect(page.locator("table.ix-data-table")).toHaveCount(0)
-}
 
 /**
  * Numeric column headers stay right-aligned with their cells at desktop
@@ -256,13 +224,13 @@ test("live parity: agent detail tabs stay live and hold at 390", async ({ contex
       await expect(page.getByText("Agent not found")).toHaveCount(0)
       await expect(page.getByText("Agent record unavailable")).toHaveCount(0)
       if (route.name === "agent-behavior") {
-        await expectListShape(page, { label: "Recent sessions", header: "Session", cardField: "External id" })
+        await expectListShape(page, { label: "Recent sessions", header: "Session", cardLabel: "External id" })
       }
       if (route.name === "agent-directive") {
         await expectListShape(page, {
           label: DIRECTIVE_VERSIONS_LABEL,
           header: "Version",
-          cardField: "Published",
+          cardLabel: "Published",
         })
       }
     })
@@ -401,7 +369,7 @@ test("live parity: explore trace detail and policy preview detail routes hold at
     await expectListShape(page, {
       label: "Runs in this trace",
       header: "Certification",
-      cardField: "Completeness",
+      cardLabel: "Completeness",
     })
     await expect(page.getByText("Trace runs unavailable")).toHaveCount(0)
     await expect(page.getByText("No trace record for trace-live-1")).toHaveCount(0)
@@ -412,40 +380,40 @@ test("live parity: explore trace detail and policy preview detail routes hold at
     path: string
     name: string
     heading: string
-    list?: { label: string; header: string; cardField: string; rightHeaders?: string[] }
+    list?: { label: string; header: string; cardLabel: string; rightHeaders?: string[] }
   }> = [
     { path: "/policies/rules/tools.approval", name: "policy-rule", heading: "Refund approval threshold" },
     {
       path: "/policies/rules/tools.approval?tab=fires",
       name: "policy-rule-fires",
       heading: "Refund approval threshold",
-      list: { label: "Runs that fired this rule", header: "Decision", cardField: "Agent" },
+      list: { label: "Runs that fired this rule", header: "Decision", cardLabel: "Agent" },
     },
     { path: "/policies/snapshots/pol_2026_10_27_03", name: "policy-snapshot", heading: "pol_2026_10_27_03" },
     {
       path: "/policies/snapshots/pol_2026_10_27_03?tab=rules",
       name: "policy-snapshot-rules",
       heading: "pol_2026_10_27_03",
-      list: { label: "Rules in this snapshot", header: "Effect", cardField: "Area", rightHeaders: ["Fired 7d"] },
+      list: { label: "Rules in this snapshot", header: "Effect", cardLabel: "Area", rightHeaders: ["Fired 7d"] },
     },
     {
       path: "/policies/snapshots/pol_2026_10_27_03?tab=runs",
       name: "policy-snapshot-runs",
       heading: "pol_2026_10_27_03",
-      list: { label: "Runs in this snapshot", header: "Decision", cardField: "Provenance" },
+      list: { label: "Runs in this snapshot", header: "Decision", cardLabel: "Provenance" },
     },
     { path: "/policies/compare", name: "policy-compare", heading: "Compare snapshots" },
     {
       path: "/policies/resolve?run=run_77b031",
       name: "policy-resolve",
       heading: "Resolve a run",
-      list: { label: "Resolved rules", header: "Status", cardField: "Effect", rightHeaders: ["#", "Rev"] },
+      list: { label: "Resolved rules", header: "Status", cardLabel: "Effect", rightHeaders: ["#", "Rev"] },
     },
     {
       path: `/policies/resolve?at=${encodeURIComponent("2026-10-27T03:00:00Z")}`,
       name: "policy-resolve-at",
       heading: "Resolve a run",
-      list: { label: "Rules in force at the chosen time", header: "Status", cardField: "Mode", rightHeaders: ["#", "Rev"] },
+      list: { label: "Rules in force at the chosen time", header: "Status", cardLabel: "Mode", rightHeaders: ["#", "Rev"] },
     },
   ]
 
@@ -484,7 +452,7 @@ test("live parity: explore run assembly fixture reflows from table to cards", as
       await expectListShape(page, {
         label: "Assembly stage timings table",
         header: "Recorded",
-        cardField: "Share of reported total",
+        cardLabel: "Share of reported total",
       })
       await expectRightAlignedHeaders(page, {
         label: "Assembly stage timings table",
@@ -493,6 +461,46 @@ test("live parity: explore run assembly fixture reflows from table to cards", as
       await expect(page.getByText("Stages summed", { exact: true })).toBeVisible()
     },
   )
+})
+
+test("live parity: recall explainability table keeps every column at 1280 and 1600", async ({ page }) => {
+  test.setTimeout(120_000)
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  const enabled = await page.request.post(`${apiOrigin}/__test/recall-candidates`)
+  expect(enabled.ok()).toBe(true)
+
+  for (const width of [1280, 1600]) {
+    await page.setViewportSize({ width, height: 1000 })
+    await page.goto(`/explore/r/${runId}`)
+    await waitForHydration(page)
+    const grid = page.getByRole("grid", { name: "Retrieval candidates" })
+    await expect(grid).toBeVisible()
+    await expect(grid.locator("tbody tr")).toHaveCount(2)
+
+    const clipped = await page.evaluate(() => {
+      const table = document.querySelector<HTMLTableElement>('table[aria-label="Retrieval candidates"]')
+      if (!table) return ["missing table"]
+      return [...table.querySelectorAll("th, tbody td")]
+        .map((cell) => ({
+          text: cell.textContent?.trim() ?? "",
+          scroll: cell.scrollWidth,
+          client: cell.clientWidth,
+        }))
+        .filter((cell) => cell.scroll > cell.client + 1)
+    })
+    expect(clipped, `clipped cells at ${width}px`).toEqual([])
+
+    // The caller leaves `Composite score` undeclared; fixed layout must keep its
+    // share instead of evicting the column to 0 when the track is narrow.
+    const scoreWidth = await grid.evaluate((table) => {
+      const headers = [...table.querySelectorAll("thead th")]
+      const index = headers.findIndex((header) => header.textContent?.trim() === "Composite score")
+      return index === -1 ? 0 : headers[index].getBoundingClientRect().width
+    })
+    expect(scoreWidth, `Composite score width at ${width}px`).toBeGreaterThan(120)
+    await expectNoHorizontalOverflow(page, `run detail ${width}`)
+  }
 })
 
 test("live parity: explore tool-call stamps stay unclipped at 390 and 360, axe-clean", async ({ context }) => {

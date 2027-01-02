@@ -823,3 +823,105 @@ final position; `ExploreRunToolsPanel` lets the Started/Ended stamps wrap in com
 converted tables' numeric headers in `live-parity-detail.spec.ts`.
 
 Evidence: `engineering/evidence/console-parity/2027-01-01-policy-explore-tables/`.
+
+## 24. Console-demo parity (PR 15 — live core list tables on `IxDataTable`)
+
+Operator directive (2027-01-01): close the remaining §6 list parity gap for the three live core
+list surfaces that still rendered hand-rolled tables with no compact card reflow — `/agents`,
+`/explore` and `/` (overview Recent runs). Each now uses `IxDataTable`, so the desktop table
+renders at ≥1280 and the standard card list below, with one focusable scroll region owned by the
+primitive. No route, contract, data read, fixture, surface status/tier or breakpoint changed.
+
+**Changes.**
+
+- `services/console/app/components/console/agent/list/AgentListView.vue` — the Agents inventory is
+  now `IxDataTable` (label `Agent inventory`, `density="tall"`, `title-key="agent"`): every column
+  and width, the sr-only Status column, spark cells, mono counters, directive three-way honesty,
+  provider/model/last, the Columns menu (filtered `columns` prop), `AgentAvatar`, links, group
+  headers (one labelled table per group when grouped, matching `DirectiveTable`), skeleton rows
+  and the empty/error verdicts are preserved. Row selection/activation uses the grid's
+  `selectable`/`selected-key`/`open`/`escape`; page-level `j`/`k`/`Enter` defer to the grid while
+  it holds focus. The hand-rolled table, wrapper, bespoke roving tabindex and all `agent-table`
+  scoped CSS (including the sticky header) are removed.
+- `services/console/app/components/console/explore/ExploreRunTable.vue` — Runs in this organization
+  is `IxDataTable` (label `Runs in this organization`, `title-key="trace"`): same columns, widths,
+  right-aligned Recall/Tools headers, mono trace/duration/At cells, duration bar, status dot,
+  evidence badge, not-exposed dashes with their titles, group headers, skeleton rows and loading
+  state are preserved. Selection/open/escape use the grid; the Explore page owns the preview-open
+  and navigation intent and its `j`/`k`/`Enter` defer to the grid while focused. The manual scroll
+  wrapper, sticky/pinned status/trace column CSS, bespoke roving tabindex and table CSS are
+  removed (the pinned status/trace columns are the intentional difference below).
+- `services/console/app/components/console/overview/OverviewRunsPanel.vue` — Recent runs is
+  `IxDataTable` (label `Recent runs`, `title-key="trace"`): same six columns/widths, run links,
+  agent label/title, status dot and label, duration, evidence badge, timestamp title, skeleton
+  rows and `No runs were returned` empty text are preserved. The error/refusal branch and panel
+  header/actions are unchanged. The manual `ix-scroll` wrapper and `recent-table` CSS are removed.
+- `services/console/app/lib/ix-table.ts` — `isRowControlTarget` now requires the matched control to
+  be nested *inside* the row. The grid's own focusable `<table tabindex="0">` is an ancestor of
+  every row and matched the generic `[tabindex]:not([data-key])` clause, so the table shape
+  swallowed every row key (Enter/j/k/Escape) that originated on a row or cell. Regression case
+  added to `services/console/tests/ix-table.test.ts`.
+- `services/console/e2e/live-parity-helpers.ts` — `expectedListShape`/`expectListShape` moved here
+  from `live-parity-detail.spec.ts` (same assertions) and are imported by both detail and
+  live-parity specs.
+- `services/console/e2e/live-parity.spec.ts` — list-shape assertions added inside the existing
+  overview, explore and agents tests at 1600 (grid TABLE, expected column header, no
+  `.ix-card-list`) and 390 (grid DIV `.ix-card-list`, field label, no `table.ix-data-table`), with
+  the routes' existing both-theme axe and overflow checks unchanged. Locators for the converted
+  rows moved from `[data-agent-row]`/`[data-run-row]` to the grid row's `data-key` (and the agents
+  columns menu/grid-role checks remain). `live-d1.spec.ts` and
+  `real-clean-browser-journey.spec.ts` use the same `data-key`/grid locators.
+- No assertion was weakened and no axe exclusion was added.
+
+**Intentional differences.** Cells adopt `IxDataTable`'s standard sticky header, padding, density
+and horizontal scroll region (with the named `"<label>, scrollable"` section). The accessible list
+names are `Agent inventory`, `Runs in this organization` and `Recent runs` (the old long captions'
+explanatory prose is not duplicated as a label). Cards lead with the identity column (`Agent`,
+`Trace`) and render every other column as a `label: value` field. Explore's status and trace
+columns are no longer pinned on horizontal scroll (the primitive's standard scroll region
+supersedes that bespoke CSS); Explore cards show all optional columns as labelled fields because
+the table shape only exists at ≥1280 where they were already shown. Agent grouping renders one
+labelled grid per group instead of one table with `<tr>` group headers, because a group header
+inside an ARIA grid would break column semantics.
+
+**Remaining hand-rolled tables (follow-up, unchanged in this pass).** Policy list tabs and tables
+(`PolicyRulesTab`, `PolicyDecisionsTab`, `PolicySnapshotsTab`), the drift/audit/access tables
+(`DriftSignalView`, `DriftMetricsTable`, `DriftBaselinesView`, `DriftBaselineView`,
+`DriftMonitorsView`, `AuditIntegrityView`, `AccessView`), and the remaining chart-data tables
+(`OverviewChartData`, `GovernBandChart`) are still plain tables and outside this target.
+
+**Verification.** `pnpm --filter @ibex/console test` passed (106 files, 1204 tests); typecheck
+passed; lint had 0 errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests).
+`live-parity.spec.ts` passed (22 tests, 3.6m — one earlier run failed the agents list Enter
+assertion on the `isRowControlTarget` table-ancestor defect fixed above; the rerun passed all 22),
+`live-parity-detail.spec.ts` passed (10 tests, 5.3m), `console-boundaries.spec.ts` passed (37
+tests, 4.6m, `--workers=1`) and `auth-affordance.spec.ts` passed (4 tests, 42s). No renderer
+crash/retry was needed beyond that assertion fix.
+
+**Review fixes.** `IxDataTable` now handles Space on a focused row (selects it, so the Agents preview opens) while leaving Space on nested controls native, and its row/card click and double-click handlers ignore interactive descendants so an agent link navigates without also selecting/opening the row. Keyboard planning moved into `app/lib/ix-table.ts` (`gridKeyIntent`, `nextGridIndex`, `planGridKey`): an opt-in `yield-at-ends` prop lets the Explore per-group grids release a clamped `j`/`k` without `preventDefault()`, so the Explore page's flattened-row handler (and `useGovernShortcuts`) handles the move across group boundaries and on the table scroll stop; other tables keep clamp/wrap semantics. Grouped Explore navigation is covered by a test-only two-row fixture toggle (`/__test/grouped-traces`, cleared on reset) and a new live-parity case. Tables with declared column widths now use `table-layout: fixed` (`cssColumnWidth` ignores `auto`/`1fr` hints) so long cells truncate within their column; the three live lists restore their old minimum widths (`78rem` Agents, `74rem` Explore, `46rem` Recent runs) so fixed columns never collapse the flexible identity column, while tables declaring no widths keep content-based auto layout. The live-parity list tests assert each converted list's total row count (table `tbody tr` / card `.ix-card`), the agents test checks the preview opens on Space and that a long value does not widen the table, and the unit suite covers the keyboard plans, control-descendant classification and column-width helper.
+
+**Verification after review fixes.** `pnpm --filter @ibex/console test` passed (106 files, 1214 tests); typecheck passed; lint had 0 errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `live-parity.spec.ts` passed (23 tests, 3.7m), `live-parity-detail.spec.ts` passed (10 tests, 5.7m), `console-boundaries.spec.ts` passed (37 tests, 4.8m, `--workers=1`) and `auth-affordance.spec.ts` passed (4 tests, 31.4s). No renderer crash or retry was needed in the final runs.
+
+**Follow-up review fixes (CodeRabbit round 2).**
+
+- **Grouped Agents keyboard parity.** `AgentListView` now opts into the shared `yield-at-ends` behaviour and uses the same page-level handler as Explore: `nextFlatRowId` (in `app/lib/ix-table.ts`, now shared by both views) moves over the flattened shown rows and `focusSelectedRow` moves DOM focus when the reader was inside `.ix-list-root`. Grouped `j`/`k` cross provider groups and work from the grid's table scroll stop; Enter from the scroll stop opens the flattened selection. A test-only `/__test/grouped-agents` fixture (three agents across anthropic/openai) plus a new live-parity case covers cross-group `j`/`k`/Enter and the `g`-chord cancellation on a grid-handled key.
+- **Shortcut chord reset.** `useGovernShortcuts` calls `cancelChord()` before returning on `event.defaultPrevented`, so `g`, a grid-handled `j` and then `a` no longer leaves the chord armed and open `/audit`.
+- **Decorative skeleton rows.** `IxDataTable` gains `decorative-rows`: loading skeleton rows stay visually rendered but carry `aria-hidden="true"`, drop the row tabindex/selection attributes and no longer contribute to card `aria-rowcount` (the grid is `aria-busy` while loading). All five callers that feed placeholder rows (`ExploreRunTable`, `OverviewRunsPanel`, `AgentListView`, `DirectiveTable`, `CoverageTable`) opt in.
+- **Column widths.** `ExploreRunTable` widens the status, duration, recall, tools and `At` columns (mono `HH:mm UTC` now fits with the shared cell padding); `OverviewRunsPanel` widens `Duration` (for `Not recorded`), `Evidence` and `At`; `AgentListView` widens the sr-only status column and `Last` (for relative labels such as `Age not measured`), with `min-width` raised to `83rem` so the flexible Agent column keeps its share.
+- **Fixed-layout minimum width.** `minimumTableWidth` in `app/lib/ix-table.ts` adds a floor for every undeclared column and emits a CSS `min-width` (combined with any caller `min-width` via `max()`). Undeclared columns are no longer evicted to 0 when declared widths meet or exceed the track; the run recall table (`Composite score`, the undeclared column) scrolls inside its panel at 1280 and keeps its column at 1600. `RunRecallPanel` also widens `Tokens` and `Outcome`; a test-only `/__test/recall-candidates` fixture and a live-parity detail case assert no clipped cell and a non-zero `Composite score` column at 1280 and 1600.
+- **Card field-label assertion.** `expectListShape`'s option is now `cardLabel`: it asserts an exact `.ix-card-label` element instead of matching the whole card's text, so removing the `Agent` label from a card fails even when the value says `Support Agent`. Callers keep the same field names.
+- **Verification after follow-up fixes.** `pnpm --filter @ibex/console test` passed (106 files, 1219 tests); typecheck passed; lint had 0 errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `live-parity.spec.ts` passed (24 tests, 3.8m), `live-parity-detail.spec.ts` passed (11 tests, 5.4m), `console-boundaries.spec.ts` passed (37 tests, 4.5m, `--workers=1`) and `auth-affordance.spec.ts` passed (4 tests, 30.5s). No test assertion was weakened and no axe exclusion was added.
+
+**Follow-up review fixes (CodeRabbit round 3).**
+
+- **Focused row after Escape.** `IxDataTable` now resolves the current row from the key event target's enclosing `[data-key]` via `focusedRowIndex` (`app/lib/ix-table.ts`), falling back to the selection's `activeIndex` only when focus is outside a row (for example the table scroll stop). Escape still clears the visible selection, but subsequent Space/Enter/j/k act on the row that still has DOM focus instead of the fallback first row. Unit tests cover the helper and the Space/Enter/j/k plans after a clear; the grouped Agents live-parity case focuses a row, presses Escape then Space, and asserts that row's preview opens.
+- **Directives cross-group navigation.** `DirectiveTable` opts into `yield-at-ends`, and `DirectiveListView.move()` shares `nextFlatRowId` over the flattened shown rows plus `focusSelectedRow`, so grouped Directives crosses state/injection/agent groups on j/k and moves DOM focus to the destination row despite the `defaultPrevented` shortcut guard. Sessions and Memories use their own tables that do not `preventDefault()` j/k, so they are unaffected. A test-only `/__test/grouped-directives` fixture (two directives across states, cleared on reset) backs a new live-parity case at 1600.
+- **Verification after round 3.** `pnpm --filter @ibex/console test` passed (106 files, 1221 tests); typecheck passed; lint had 0 errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `live-parity.spec.ts` passed (25 tests, 4.0m), `live-parity-detail.spec.ts` passed (11 tests, 5.5m), `console-boundaries.spec.ts` passed (37 tests, 4.6m, `--workers=1`) and `auth-affordance.spec.ts` passed (4 tests, 29.2s). No renderer retry was needed; no assertion was weakened and no axe exclusion was added.
+
+**Follow-up review fixes (CodeRabbit round 4).**
+
+- **Page-level move starts from the focused row.** `currentListRowId` in `app/lib/ix-table.ts` resolves the row id from `document.activeElement`'s enclosing `[data-key]` when focus is inside `.ix-list-root`, falling back to the selected id when focus is outside the list or on the table scroll stop. `DirectiveListView.move()` (and `ExploreView.move()` / `AgentListView.move()` for the same grouped yield-at-ends + Escape path) now start `nextFlatRowId` from that id, so after Escape clears the selection, `j`/`k` move from the focused row rather than the first-row fallback. Unit tests cover focused-row precedence, no focused row, focus outside the list and the scroll stop. The `/__test/grouped-directives` fixture now has two Active rows (`66666666-6666-4666-8666-666666666666`, `…668`) before Inactive `…667`; the grouped Directives live-parity case covers cross-group `j`/`k`, then focus A2 → Escape → `j` to I1 and focus I1 → Escape → `k` to A2 (with the detail route serving the second active id).
+- **Screenshot directory documented.** The live-list-tables evidence command now includes `IBEX_PARITY_SCREENSHOT_DIR=/tmp/console-parity-live-lists`; without it `captureParity` returns early and saves no PNGs.
+- **Verification after round 4.** `pnpm --filter @ibex/console test` passed (106 files, 1225 tests); typecheck passed; lint had 0 errors (30 existing warnings); `check:surfaces` passed (2 files, 16 tests). `live-parity.spec.ts` passed (25 tests, 3.9m), `live-parity-detail.spec.ts` passed (11 tests, 5.5m), `console-boundaries.spec.ts` passed (37 tests, 4.5m, `--workers=1`) and `auth-affordance.spec.ts` passed (4 tests, 29.6s). No renderer retry was needed; no assertion was weakened and no axe exclusion was added.
+
+Evidence: `engineering/evidence/console-parity/2027-01-01-live-list-tables/`.

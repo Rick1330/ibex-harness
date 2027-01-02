@@ -260,7 +260,10 @@ test("live Agents renders the operator inventory and detail with axe coverage", 
   await page.goto("/agents")
   await waitForHydration(page)
   await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible()
-  await expect(page.locator("[data-agent-row]")).toHaveCount(1)
+  await expect(page.locator('[data-key="33333333-3333-4333-8333-333333333333"]')).toHaveCount(1)
+  await expect(
+    page.getByRole("grid", { name: "Agent inventory" }).locator("[data-key]"),
+  ).toHaveCount(1)
   await expect(page.getByRole("link", { name: "Support Agent" })).toBeVisible()
   await expect(page.getByText("support-agent", { exact: true })).toBeVisible()
   await expect(page.getByText("openai · gpt-4.1")).toBeVisible()

@@ -1,11 +1,16 @@
-import { expect, type Page, test } from "@playwright/test"
+import { expect, test } from "@playwright/test"
 
 import {
   THEMES,
+  agentId,
+  apiOrigin,
   captureParity,
+  expectListShape,
+  expectListRowCount,
   expectNoAxeViolations,
   expectNoHorizontalOverflow,
   fixtureRequests,
+  readPalette,
   resetFixtureApi,
   seedOperatorCookies,
   sessionId,
@@ -16,45 +21,7 @@ import {
   archivedMemoryId,
 } from "./live-parity-helpers"
 
-/** Resolve any CSS colour expression to the sRGB hex the canvas paints. */
-async function readPalette(page: Page) {
-  return page.evaluate(() => {
-    const canvas = document.createElement("canvas")
-    canvas.width = 1
-    canvas.height = 1
-    const context = canvas.getContext("2d")
-    if (!context) throw new Error("2d canvas unavailable")
-    // Paint one pixel with the colour so oklch()/rgb()/hex all normalise to sRGB.
-    const normalize = (value: string): string => {
-      context.clearRect(0, 0, 1, 1)
-      context.fillStyle = "#000000"
-      context.fillStyle = value
-      context.fillRect(0, 0, 1, 1)
-      const [r, g, b] = context.getImageData(0, 0, 1, 1).data
-      return `#${[r!, g!, b!].map((channel) => channel.toString(16).padStart(2, "0")).join("")}`
-    }
-    const probe = (expression: string): string => {
-      const element = document.createElement("span")
-      element.style.color = expression
-      document.body.appendChild(element)
-      const value = getComputedStyle(element).color
-      element.remove()
-      return normalize(value)
-    }
-    const token = (name: string): string => normalize(getComputedStyle(document.documentElement).getPropertyValue(name))
-    return {
-      canvas: normalize(getComputedStyle(document.body).backgroundColor),
-      surface: token("--ix-surface"),
-      line: token("--ix-line"),
-      accent: probe("var(--ix-accent)"),
-      fg1: probe("var(--ix-fg-1)"),
-      oxide: probe("var(--ix-oxide)"),
-      signal: probe("var(--ix-signal)"),
-    }
-  })
-}
-
-
+const overviewRunId = "11111111-1111-4111-8111-111111111111"
 
 test("live parity: demo tokens, ink selection, shell geometry and brand mark", async ({ page }) => {
   await resetFixtureApi(page)
@@ -65,6 +32,8 @@ test("live parity: demo tokens, ink selection, shell geometry and brand mark", a
 
   await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible()
   await expect(page.getByText(/Live Workspace · live-workspace/)).toBeVisible()
+  await expectListShape(page, { label: "Recent runs", header: "Trace", cardLabel: "Agent" })
+  await expectListRowCount(page, "Recent runs", 1)
   await expect(page.getByText("Acme Corp")).toHaveCount(0)
   // Both live timeseries reads resolved before the baseline screenshots.
   await expect(page.locator('[data-chart-readout="runs"]')).toBeVisible()
@@ -205,7 +174,9 @@ test("live parity: explore renders the live list, served preview duration and bo
   await waitForHydration(page)
 
   await expect(page.getByRole("heading", { name: "Explore", exact: true })).toBeVisible()
-  const row = page.locator("[data-run-row]")
+  await expectListShape(page, { label: "Runs in this organization", header: "Trace", cardLabel: "Agent" })
+  await expectListRowCount(page, "Runs in this organization", 1)
+  const row = page.locator(`[data-key="${overviewRunId}"]`)
   await expect(row).toHaveCount(1)
   await expect(row).toContainText("trace-live-1")
   await expect(row).toContainText("Support Agent")
@@ -247,7 +218,9 @@ test("live parity: explore holds at the mobile width in both themes", async ({ p
   await waitForHydration(page)
 
   await expect(page.getByRole("heading", { name: "Explore", exact: true })).toBeVisible()
-  await expect(page.locator("[data-run-row]")).toHaveCount(1)
+  await expectListShape(page, { label: "Runs in this organization", header: "Trace", cardLabel: "Agent" })
+  await expectListRowCount(page, "Runs in this organization", 1)
+  await expect(page.locator(`[data-key="${overviewRunId}"]`)).toHaveCount(1)
   await expect(page.locator('[data-chart-readout="runs"]')).toBeVisible()
   const dimensions = await page.evaluate(() => ({
     client: document.documentElement.clientWidth,
@@ -260,6 +233,52 @@ test("live parity: explore holds at the mobile width in both themes", async ({ p
     await captureParity(page, `explore-390-${theme.name}`)
     await expectNoAxeViolations(page)
   }
+})
+
+test("live parity: explore keeps j/k/Enter across grouped rows and on the table scroll stop", async ({ page }) => {
+  test.setTimeout(90_000)
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  const grouped = await page.request.post(`${apiOrigin}/__test/grouped-traces`)
+  expect(grouped.ok()).toBe(true)
+  await page.goto("/explore?group=status")
+  await waitForHydration(page)
+
+  const errorRunId = "11111111-1111-4111-8111-111111111119"
+  const errorGrid = page.getByRole("grid", { name: /grouped by error/ })
+  const okGrid = page.getByRole("grid", { name: /grouped by ok/ })
+  await expect(errorGrid).toBeVisible()
+  await expect(okGrid).toBeVisible()
+  const errorRow = page.locator(`[data-key="${errorRunId}"]`)
+  const okRow = page.locator(`[data-key="${overviewRunId}"]`)
+  await expect(errorRow).toHaveCount(1)
+  await expect(okRow).toHaveCount(1)
+
+  // k on the table scroll stop reaches the page handler and focuses the selected row.
+  await errorGrid.focus()
+  await expect(errorGrid).toBeFocused()
+  await page.keyboard.press("k")
+  await expect(errorRow).toBeFocused()
+
+  // j on the table scroll stop crosses from the last row of one group to the next.
+  await errorGrid.focus()
+  await page.keyboard.press("j")
+  await expect(okRow).toHaveAttribute("data-selected", "true")
+  await expect(okRow).toBeFocused()
+
+  await page.keyboard.press("k")
+  await expect(errorRow).toHaveAttribute("data-selected", "true")
+  await expect(errorRow).toBeFocused()
+
+  await page.keyboard.press("j")
+  await expect(okRow).toHaveAttribute("data-selected", "true")
+  await expect(okRow).toBeFocused()
+
+  // Enter on the table scroll stop opens the selected run through the page handler.
+  await errorGrid.focus()
+  await page.keyboard.press("Enter")
+  await expect(page).toHaveURL(new RegExp(`/explore/r/${overviewRunId}`))
 })
 
 test("live parity: agents detail stays live and axe-clean in both themes", async ({ page }) => {
@@ -293,12 +312,42 @@ test("live parity: agents list saved views, columns, selection and preview stay 
   await waitForHydration(page)
 
   await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible()
-  const row = page.locator("[data-agent-row]")
+  await expectListShape(page, { label: "Agent inventory", header: "Agent", cardLabel: "Provider" })
+  await expectListRowCount(page, "Agent inventory", 1)
+  const row = page.locator(`[data-key="${agentId}"]`)
   await expect(row).toHaveCount(1)
   await expect(page.getByRole("link", { name: "Support Agent" })).toBeVisible()
   await expect(row.getByText("support-agent", { exact: true })).toBeVisible()
   await expect(page.getByText("openai · gpt-4.1")).toBeVisible()
   await expect(row.getByText("42", { exact: true })).toBeVisible()
+
+  // A long cell value truncates inside its declared column instead of widening
+  // the fixed-layout table and pushing later columns into horizontal scroll.
+  const widthProbe = await page.evaluate(() => {
+    const table = document.querySelector<HTMLTableElement>('table[aria-label="Agent inventory"]')
+    const cell = table?.querySelector("tbody tr td:nth-child(2)")
+    const link = cell?.querySelector("a")
+    if (!table || !cell || !link) return null
+    const before = { tableScroll: table.scrollWidth, tableWidth: table.getBoundingClientRect().width }
+    const original = link.textContent
+    link.textContent = "a-very-long-agent-name-that-must-truncate-".repeat(12)
+    const after = { tableScroll: table.scrollWidth, tableWidth: table.getBoundingClientRect().width }
+    const linkRect = link.getBoundingClientRect()
+    const cellRect = cell.getBoundingClientRect()
+    link.textContent = original
+    return {
+      before,
+      after,
+      linkInsideCell: linkRect.right <= cellRect.right + 1,
+      linkWidth: linkRect.width,
+      cellWidth: cellRect.width,
+    }
+  })
+  expect(widthProbe).not.toBeNull()
+  expect(widthProbe!.after.tableScroll).toBe(widthProbe!.before.tableScroll)
+  expect(widthProbe!.after.tableWidth).toBe(widthProbe!.before.tableWidth)
+  expect(widthProbe!.linkInsideCell).toBe(true)
+  expect(widthProbe!.linkWidth).toBeLessThanOrEqual(widthProbe!.cellWidth)
 
   const savedViews = page.getByRole("group", { name: "Saved views" })
   await savedViews.getByRole("button", { name: "Active" }).click()
@@ -356,9 +405,160 @@ test("live parity: agents list saved views, columns, selection and preview stay 
     await expectNoAxeViolations(page)
   }
 
+  // Space on a focused row selects it and opens the preview drawer at drawer width
+  // without scrolling the page (the old row markup handled Space explicitly).
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto("/agents")
+  await waitForHydration(page)
+  await page.locator(`[data-key="${agentId}"]`).focus()
+  await page.keyboard.press("Space")
+  await expect(page.locator('[data-ix-preview="drawer"]')).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(page.locator('[data-ix-preview="drawer"]')).toHaveCount(0)
+
+  await page.setViewportSize({ width: 1600, height: 1000 })
   await row.focus()
   await page.keyboard.press("Enter")
   await expect(page).toHaveURL(/\/agents\/33333333-3333-4333-8333-333333333333/)
+})
+
+test("live parity: grouped agents j/k/Enter cross groups and cancel the g chord", async ({ page }) => {
+  test.setTimeout(90_000)
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  const grouped = await page.request.post(`${apiOrigin}/__test/grouped-agents`)
+  expect(grouped.ok()).toBe(true)
+  await page.goto("/agents")
+  await waitForHydration(page)
+
+  const anthropicGrid = page.getByRole("grid", { name: /grouped by anthropic/ })
+  const openaiGrid = page.getByRole("grid", { name: /grouped by openai/ })
+  await expect(anthropicGrid).toBeVisible()
+  await expect(openaiGrid).toBeVisible()
+  const anthropicRow = page.locator('[data-key="33333333-3333-4333-8333-333333333335"]')
+  const openaiFirst = page.locator(`[data-key="${agentId}"]`)
+  const openaiSecond = page.locator('[data-key="33333333-3333-4333-8333-333333333334"]')
+  await expect(anthropicRow).toHaveCount(1)
+  await expect(openaiFirst).toHaveCount(1)
+  await expect(openaiSecond).toHaveCount(1)
+
+  // k on the table scroll stop reaches the page handler and focuses the selected row.
+  await anthropicGrid.focus()
+  await expect(anthropicGrid).toBeFocused()
+  await page.keyboard.press("k")
+  await expect(anthropicRow).toHaveAttribute("data-selected", "true")
+  await expect(anthropicRow).toBeFocused()
+
+  // j on the last row of a group yields and crosses into the next group.
+  await page.keyboard.press("j")
+  await expect(openaiFirst).toHaveAttribute("data-selected", "true")
+  await expect(openaiFirst).toBeFocused()
+
+  // k at the first row of the second group yields back to the previous group.
+  await page.keyboard.press("k")
+  await expect(anthropicRow).toHaveAttribute("data-selected", "true")
+  await expect(anthropicRow).toBeFocused()
+
+  await page.keyboard.press("j")
+  await expect(openaiFirst).toHaveAttribute("data-selected", "true")
+  await expect(openaiFirst).toBeFocused()
+
+  // j inside one group is handled by the grid and moves to the next row.
+  await page.keyboard.press("j")
+  await expect(openaiSecond).toHaveAttribute("data-selected", "true")
+  await expect(openaiSecond).toBeFocused()
+
+  // g then a grid-handled j (defaultPrevented) must cancel the chord so a later
+  // `a` cannot fire the g-a navigation. Move back inside the group first.
+  await page.keyboard.press("k")
+  await expect(openaiFirst).toBeFocused()
+  const urlBeforeChord = page.url()
+  await page.keyboard.press("g")
+  await page.keyboard.press("j")
+  await expect(openaiSecond).toHaveAttribute("data-selected", "true")
+  await page.keyboard.press("a")
+  await expect(page).toHaveURL(urlBeforeChord)
+
+  // Escape clears the selection while DOM focus stays on the focused row; the
+  // next key acts on that focused row rather than the selection's fallback.
+  await openaiSecond.focus()
+  await expect(openaiSecond).toBeFocused()
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("Space")
+  await expect(openaiSecond).toHaveAttribute("data-selected", "true")
+  await expect(page.locator('[data-ix-preview="column"]')).toContainText("Triage Agent")
+
+  // Enter on the table scroll stop opens the selected agent through the page handler.
+  await openaiGrid.focus()
+  await expect(openaiGrid).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expect(page).toHaveURL(/\/agents\/33333333-3333-4333-8333-333333333334/)
+})
+
+test("live parity: grouped directives j/k cross state groups and keep focus on the row", async ({ page }) => {
+  test.setTimeout(90_000)
+  await resetFixtureApi(page)
+  await seedOperatorCookies(page)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  const grouped = await page.request.post(`${apiOrigin}/__test/grouped-directives`)
+  expect(grouped.ok()).toBe(true)
+  await page.goto("/directives?group=state")
+  await waitForHydration(page)
+
+  const inactiveId = "66666666-6666-4666-8666-666666666667"
+  const secondActiveId = "66666666-6666-4666-8666-666666666668"
+  const activeGrid = page.getByRole("grid", { name: "Directives grouped by Active" })
+  const inactiveGrid = page.getByRole("grid", { name: "Directives grouped by Inactive" })
+  await expect(activeGrid).toBeVisible()
+  await expect(inactiveGrid).toBeVisible()
+  const activeRow = page.locator(`tr[data-key="${directiveId}"]`)
+  const secondActiveRow = page.locator(`tr[data-key="${secondActiveId}"]`)
+  const inactiveRow = page.locator(`tr[data-key="${inactiveId}"]`)
+  await expect(activeRow).toHaveCount(1)
+  await expect(secondActiveRow).toHaveCount(1)
+  await expect(inactiveRow).toHaveCount(1)
+
+  // j on the first group's table scroll stop moves to the group's second row.
+  await activeGrid.focus()
+  await expect(activeGrid).toBeFocused()
+  await page.keyboard.press("j")
+  await expect(secondActiveRow).toHaveAttribute("data-selected", "true")
+  await expect(secondActiveRow).toBeFocused()
+
+  // j on the group's last row yields and crosses into the next group.
+  await page.keyboard.press("j")
+  await expect(inactiveRow).toHaveAttribute("data-selected", "true")
+  await expect(inactiveRow).toBeFocused()
+
+  // k on the second group's only row yields back into the previous row (A2).
+  await page.keyboard.press("k")
+  await expect(secondActiveRow).toHaveAttribute("data-selected", "true")
+  await expect(secondActiveRow).toBeFocused()
+
+  // k inside the first group moves to its first row.
+  await page.keyboard.press("k")
+  await expect(activeRow).toHaveAttribute("data-selected", "true")
+  await expect(activeRow).toBeFocused()
+
+  // Escape clears the selection while focus stays on the group's last row
+  // (A2); j must move from the focused row into the next group, not restart
+  // from the selection's first-row fallback.
+  await secondActiveRow.focus()
+  await expect(secondActiveRow).toBeFocused()
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("j")
+  await expect(inactiveRow).toHaveAttribute("data-selected", "true")
+  await expect(inactiveRow).toBeFocused()
+
+  // Same in reverse: focus I1, Escape, k must move to the previous row (A2),
+  // not to the first row overall.
+  await inactiveRow.focus()
+  await expect(inactiveRow).toBeFocused()
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("k")
+  await expect(secondActiveRow).toHaveAttribute("data-selected", "true")
+  await expect(secondActiveRow).toBeFocused()
 })
 
 test("live parity: agents list holds at the mobile width in both themes", async ({ page }) => {
@@ -369,7 +569,9 @@ test("live parity: agents list holds at the mobile width in both themes", async 
   await waitForHydration(page)
 
   await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible()
-  await expect(page.locator("[data-agent-row]")).toHaveCount(1)
+  await expectListShape(page, { label: "Agent inventory", header: "Agent", cardLabel: "Provider" })
+  await expectListRowCount(page, "Agent inventory", 1)
+  await expect(page.locator(`[data-key="${agentId}"]`)).toHaveCount(1)
   await expect(page.getByRole("button", { name: "Preview" })).toBeVisible()
   const dimensions = await page.evaluate(() => ({
     client: document.documentElement.clientWidth,
@@ -470,6 +672,8 @@ test("live parity: warm canvas and shell hold at the mobile width", async ({ pag
   await page.goto("/")
   await waitForHydration(page)
   await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible()
+  await expectListShape(page, { label: "Recent runs", header: "Trace", cardLabel: "Agent" })
+  await expectListRowCount(page, "Recent runs", 1)
 
   const headerHeight = await page.evaluate(() => {
     const header = document.querySelector("header")
